@@ -22,6 +22,7 @@ import {
 	resolveBilingualDisplay,
 	TagChip,
 } from "../../ui/index.ts";
+import { NameGroups, useGroupJump } from "../NameGroups.tsx";
 import { Detail } from "./Detail.tsx";
 import { implicitPerson, toggle } from "./model.ts";
 import { SearchBar } from "./Search.tsx";
@@ -198,7 +199,11 @@ function useDirectory(props: DirectoryProps) {
 		() => window.matchMedia("(min-width: 1024px)").matches,
 	);
 	const selection = useDirectorySelection();
-	const list = usePeople(query, !question && (desktop || !id));
+	const jump = useGroupJump(query.from);
+	const list = usePeople(
+		{ ...query, from: jump.from, cursor: jump.from ? undefined : query.cursor },
+		!question && (desktop || !id),
+	);
 	const dashboard = useQuery({
 		queryKey: queryKeys.dashboard,
 		queryFn: peopleApi.dashboard,
@@ -214,7 +219,7 @@ function useDirectory(props: DirectoryProps) {
 	const today = dashboard.data?.today;
 	const create = () => go("/people/new");
 	useDirectoryHeader(props, desktop, create);
-	return { query, go, create, online, desktop, list, items, current, today, selection };
+	return { query, go, create, online, desktop, list, jump, items, current, today, selection };
 }
 
 type DirectoryState = ReturnType<typeof useDirectory>;
@@ -259,20 +264,29 @@ function DirectoryResults({ directory }: { directory: DirectoryState }) {
 					</Button>
 				)}
 			</p>
-			<ul className="divide-y divide-hairline">
-				{items.map((person) => (
-					<Row
-						key={person.id}
-						person={person}
-						selected={selected}
-						selecting={selecting || !!selected.length}
-						choose={() => choose(person.id)}
-						active={desktop && person.id === current}
-						due={!!today && !!person.nextFollowupDate && person.nextFollowupDate <= today}
-						open={() => go(peopleUrl(query, person.id))}
-					/>
-				))}
-			</ul>
+			<NameGroups
+				groups={list.data.pages[0]?.groups}
+				jump={directory.jump}
+				items={items}
+				level="h2"
+			>
+				{(members) => (
+					<ul className="divide-y divide-hairline">
+						{members.map((person) => (
+							<Row
+								key={person.id}
+								person={person}
+								selected={selected}
+								selecting={selecting || !!selected.length}
+								choose={() => choose(person.id)}
+								active={desktop && person.id === current}
+								due={!!today && !!person.nextFollowupDate && person.nextFollowupDate <= today}
+								open={() => go(peopleUrl(query, person.id))}
+							/>
+						))}
+					</ul>
+				)}
+			</NameGroups>
 			<LoadMore
 				hasMore={online && list.hasNextPage}
 				autoLoad={false}
@@ -299,6 +313,7 @@ function Directory(props: DirectoryProps) {
 				{selection.selected.length > 0 && (
 					<Selection ids={selection.selected} query={query} clear={selection.clear} />
 				)}
+				{directory.jump.restart}
 				{!question && <DirectoryResults directory={directory} />}
 			</section>
 			{desktop && current && <Detail key={current} id={current} />}

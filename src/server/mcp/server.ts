@@ -59,6 +59,7 @@ const page = {
 // Reuse the interpreted filters on later pages without resending the question to the provider.
 const searchFilters = peopleQuerySchema.omit({
 	status: true,
+	from: true,
 	self: true,
 	cursor: true,
 	limit: true,

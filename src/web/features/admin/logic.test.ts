@@ -385,7 +385,8 @@ it("formats server sizes and timestamps and produces valid HTTP client JSON", ()
 });
 it("preserves filters, groups, ids and archive state independent of pagination", () => {
 	const selection = readFilter(
-		"q=abc&any=one%7Ctwo,three&tagIds=a,b&limit=5&cursor=10&status=archived",
+		// A name group to start from is a place in the list, like the cursor, so it is not exported.
+		"q=abc&any=one%7Ctwo,three&tagIds=a,b&limit=5&cursor=10&from=s4&status=archived",
 	);
 	if (!selection.success) throw selection.error;
 	const link = new URL(exportUrl("v4", selection.data, true), "http://localhost");

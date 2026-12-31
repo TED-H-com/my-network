@@ -245,7 +245,7 @@ it("matches nobody for a malformed required people filter", async () => {
 			const query = new URLSearchParams({ [key]: key === "tagIds" ? `${secondTag.id},${id}` : id });
 			const response = await client.request(`/api/people?${query}`);
 			expect(response.status).toBe(200);
-			expect(await response.json()).toEqual({ items: [], nextCursor: null, total: 0 });
+			expect(await response.json()).toEqual({ items: [], groups: [], nextCursor: null, total: 0 });
 		}
 	}
 	expect(await snapshot(db)).toEqual(before);

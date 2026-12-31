@@ -35,6 +35,7 @@ import {
 	undoMergeIdentities,
 	undoMergePeople,
 } from "../../domain/merge.ts";
+import { listPage } from "../../domain/name-groups.ts";
 import {
 	getPerson,
 	getSelf,
@@ -90,7 +91,7 @@ function checkEdit(edit: PersonEdit) {
 export function registerPeopleRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	app.get("/api/people", async (c) => {
 		const query = peopleQuerySchema.parse(c.req.query());
-		if (!validPeopleFilters(query)) return c.json({ items: [], nextCursor: null, total: 0 });
+		if (!validPeopleFilters(query)) return c.json(listPage([], query));
 		return c.json(personListSchema.parse(await listPeople(ctx, query)));
 	});
 

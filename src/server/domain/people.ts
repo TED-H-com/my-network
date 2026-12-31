@@ -12,6 +12,14 @@ import { containsPattern, likeEscaped, readTransaction, writeTransaction } from 
 import { currentMerge, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { currentPersonId } from "./merge.ts";
+import {
+	type Grouped,
+	groupedNames,
+	type ListOptions,
+	listPage,
+	nameOrder,
+	type Prefer,
+} from "./name-groups.ts";
 import { loadPersonDetails, loadPersonSummaries, snapshotPersonEdit } from "./people-read.ts";
 import { applyPersonEdit } from "./person-edit.ts";
 import { defaultRegion, readSetting } from "./settings.ts";
@@ -110,6 +118,7 @@ interface MatchRow {
 	id: string;
 	name_local: string;
 	name_latin: string;
+	created_at: string;
 	updated_at: string;
 	last_contacted_date: string | null;
 	next_followup_date: string | null;
@@ -127,6 +136,7 @@ async function matchPeople(
 			"person.id as id",
 			"person.name_local as name_local",
 			"person.name_latin as name_latin",
+			"person.created_at as created_at",
 			"person.updated_at as updated_at",
 			"person.last_contacted_date as last_contacted_date",
 			"person.next_followup_date as next_followup_date",
@@ -225,41 +235,23 @@ async function matchPeople(
 	return select.execute();
 }
 
-type Prefer = "local" | "latin";
-
-/** The name a person is filed under: the preferred script first, the other as a fallback. */
-function filingName(row: MatchRow, prefer: Prefer): string {
-	const first = prefer === "local" ? row.name_local : row.name_latin;
-	const second = prefer === "local" ? row.name_latin : row.name_local;
-	return first !== "" ? first : second;
-}
-
 const byNullableDate = (a: string | null, b: string | null, direction: 1 | -1): number => {
 	// People without a date always come last, whichever way the dates run.
 	if (a === null || b === null) return a === b ? 0 : a === null ? 1 : -1;
 	return a < b ? -direction : a > b ? direction : 0;
 };
 
-/**
- * Sorting happens here rather than in SQL so that Chinese names sort the way a Taiwanese reader
- * expects (by stroke count, the `zh-TW` collation) on SQLite and Postgres alike. Only a handful
- * of short columns per person are read, so a few thousand people sort in milliseconds.
- */
 export function sortMatches(
 	rows: MatchRow[],
 	sort: PeopleQuery["sort"],
 	prefer: Prefer,
-): MatchRow[] {
-	const collator = new Intl.Collator(prefer === "local" ? "zh-TW" : "en", {
-		numeric: true,
-		sensitivity: "base",
-	});
-	const byName = (a: MatchRow, b: MatchRow) =>
-		collator.compare(filingName(a, prefer), filingName(b, prefer)) || (a.id < b.id ? -1 : 1);
+): Grouped<MatchRow>[] {
+	if (sort === "name") return groupedNames(rows, prefer);
+	const byName = nameOrder(prefer);
 	const sorted = [...rows];
 	switch (sort) {
-		case "name":
-			return sorted.sort(byName);
+		case "added":
+			return sorted.sort((a, b) => byNullableDate(a.created_at, b.created_at, -1) || byName(a, b));
 		case "recent":
 			return sorted.sort(
 				(a, b) =>
@@ -276,12 +268,6 @@ export function sortMatches(
 	}
 }
 
-export interface ListOptions {
-	sort: PeopleQuery["sort"];
-	limit: number;
-	cursor?: string | undefined;
-}
-
 type ListContext = Pick<AppContext, "db" | "now" | "config">;
 
 /** Ids of everyone a filter selects, in the requested order. For exports and bulk actions. */
@@ -290,9 +276,13 @@ export async function findPeopleIds(
 	filter: PeopleFilter,
 	sort: PeopleQuery["sort"] = "name",
 ): Promise<string[]> {
+	return (await sortedMatches(ctx, filter, sort)).map((row) => row.id);
+}
+
+async function sortedMatches(ctx: ListContext, filter: PeopleFilter, sort: PeopleQuery["sort"]) {
 	const today = localDate(ctx.config.timeZone, ctx.now());
 	const prefer = await preferredScript(ctx.db);
-	return sortMatches(await matchPeople(ctx.db, filter, today), sort, prefer).map((row) => row.id);
+	return sortMatches(await matchPeople(ctx.db, filter, today), sort, prefer);
 }
 
 export async function preferredScript(db: Queryable): Promise<Prefer> {
@@ -302,16 +292,17 @@ export async function preferredScript(db: Queryable): Promise<Prefer> {
 export async function listPeopleByFilter(
 	ctx: ListContext,
 	filter: PeopleFilter,
-	options: ListOptions,
+	options: ListOptions & { sort: PeopleQuery["sort"] },
 ): Promise<PersonList> {
-	const ids = await findPeopleIds(ctx, filter, options.sort);
-	const offset = options.cursor === undefined ? 0 : Number(options.cursor);
-	const page = ids.slice(offset, offset + options.limit);
-	const next = offset + page.length;
+	const rows = await sortedMatches(ctx, filter, options.sort);
+	const page = listPage(rows, options);
+	const people = await loadPersonSummaries(
+		ctx.db,
+		page.items.map((row) => row.id),
+	);
 	return {
-		items: await loadPersonSummaries(ctx.db, page),
-		nextCursor: next < ids.length ? String(next) : null,
-		total: ids.length,
+		...page,
+		items: people.map((person, i) => ({ ...person, group: page.items[i]?.group })),
 	};
 }
 

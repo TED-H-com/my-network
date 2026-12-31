@@ -31,6 +31,9 @@ Use JSON unless stated otherwise. `?` marks optional fields. Send `{}` for an al
 - After validation, invalid `tagIds` or `organizationId` on people and `personId` on cards yield empty pages. Exports skip malformed selections. A malformed or missing scan-sheet card gives 404.
 - Expect 409 for stale role IDs during merge or undo, an invalid nonblank `mergeId` (`stale_merge`), an invalid `base.introducerPersonId` or an obsolete unmatched face. A malformed introducer ID gives 400.
 - People, organizations, cards and Review accept `limit?` (1–200, default 50) and `cursor?`. Pass `nextCursor` until null. People and organizations use decimal offsets (1–9 digits), cards and Review use UUIDv7.
+- With `sort=name`, `GET /api/people` and `GET /api/organizations` return a `group` on each item. The first character of the full name in the preferred script (falling back to the other script) sets the order. Stroke groups such as `{"kind":"strokes","count":4}` come first in ascending order, followed by letters such as `{"kind":"letter","letter":"A"}` from A to Z, then `{"kind":"other"}`. Within a group, names use the preferred collation, with ID breaking ties.
+- Each name-sorted page includes `groups` in that order for all filtered matches. For example, `{"key":"s4","group":{"kind":"strokes","count":4},"count":12}` means 12 matches in the four-stroke group. Keys are `s` followed by the stroke count, an uppercase letter or `other`. Other sorts omit both fields.
+- Send `from=s4` (or another returned key) to begin at that group’s first item. Continue with `cursor=nextCursor` using the returned offset, which takes precedence if you repeat `from`. An invalid key, a group missing from the filtered results or `from` with any other sort gives 400 `bad_request`.
 
 **Responses**
 
@@ -140,7 +143,7 @@ Contact details and edits include bilingual `familyName` and `givenName` (option
 
 - `GET /api/people` accepts optional filters. Use `q` (up to 200 characters, first 12 distinct terms), `organizationId`, comma-separated `tagIds` (all must match, up to 50) or `orgKinds` (up to 8 [kinds](../src/shared/vocab.ts)).
 - `any` matches every comma-separated group (up to 8). Separate alternatives within each group with a vertical bar (`%7C`), up to 8 terms of 80 characters each.
-- `status` (active, archived), `self` (exclude, include, only), `followup` (any, due, scheduled), `face` (any, with, without) and `sort` (name, recent, last_contacted, followup) default to the first choice.
+- `status` (active, archived), `self` (exclude, include, only), `followup` (any, due, scheduled), `face` (any, with, without) and `sort` (name, recent, added, last_contacted, followup) default to the first choice. `added` sorts by creation time, newest first, then by name and ID. `recent` uses the last update time.
 - Use `YYYY-MM-DD`. Both ranges include their endpoints (`receivedFrom` to `receivedTo` for confirmed cards and `contactedFrom` to `contactedTo` for last contact). `notContactedSince` matches contacts with no contact date or a date before the cutoff.
 - `GET /api/people/:id` can include `introducerCounts` and `googleStoppedResourceName` for owners only. `GET /api/self` wraps the active profile in `person` and returns `{"person":null}` if absent.
 - POST (201) and PUT take `{edit, baseUpdatedAt}`. Only POST uses `clientKey?`. Both return contact details. Send the [full edit](../src/shared/edit.ts) on PUT. Omitted rows are removed.
