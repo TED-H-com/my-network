@@ -13,7 +13,6 @@ export function comparisonError(t: TranslateFn, error: Error, language: UiLangua
 	if (!(error instanceof ApiError)) return message;
 	const { missing, field, which, usage, limit, resetsAt } = error.details;
 	if (field === "front" || error.code === "not_found") return t("cards.compare.noFront");
-	if (error.reason === "no_provider") return t("cards.manual");
 	switch (missing) {
 		case "apiKey":
 			return `${message} · ${t("admin.key")}`;

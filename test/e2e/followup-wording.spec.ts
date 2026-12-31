@@ -37,7 +37,7 @@ async function reflow(page: Page, dialog: Locator) {
 }
 for (const language of ["en", "zh-TW"] as const) {
 	const en = language === "en";
-	const toggle = en ? "Suggest follow-up wording with AI" : "用 AI 建議追蹤信用字";
+	const toggle = en ? "Suggest follow-up wording with AI" : "用 AI 建議追蹤信的用字";
 	const label = en ? "Suggest wording with AI" : "用 AI 建議用字";
 	const title = en ? "Write a follow-up email" : "寫跟進信";
 	const use = en ? "Use this wording" : "使用這個用字";
@@ -96,6 +96,37 @@ for (const language of ["en", "zh-TW"] as const) {
 		}
 		return { dialog, button, ask, subject, message, signature, preview, confirm };
 	}
+	test(`wording refusals keep the draft and focus in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		const id = await seed(installation);
+		await page.addInitScript((lang) => localStorage.setItem("my-network.language", lang), language);
+		await settings(page, true);
+		const { dialog, ask, confirm, subject } = await open(page, id);
+		await edit(subject, "Paper sample");
+		for (const [details, text] of [
+			[{ reason: "wording_off" }, en ? "AI wording suggestions are off" : "追蹤信的用字建議已關閉"],
+			[{ feature: "followup_wording" }, en ? "Set up an AI provider" : "請先設定 AI 服務"],
+		] as const) {
+			await page.route(
+				`**${path}`,
+				(route) =>
+					route.fulfill({
+						status: 409,
+						json: { error: { code: "not_configured", message: "Disabled", details } },
+					}),
+				{ times: 1 },
+			);
+			await ask.press("Enter");
+			await confirm();
+			await expect(dialog.getByRole("alert")).toBeVisible();
+			await expect(ask).toBeFocused();
+			expect(await dialog.getByRole("alert").innerText()).toContain(text);
+			await expect(subject).toHaveValue("Paper sample");
+		}
+		expect(installation.mock.control.requests).toEqual([]);
+	});
 	test(`consent, preview, edits, reset, discard and a bad answer in ${language}`, async ({
 		page,
 		installation,
@@ -156,7 +187,9 @@ for (const language of ["en", "zh-TW"] as const) {
 		expect(request.headers()["x-ai-destination"]).toBe(
 			encodeURIComponent(JSON.stringify(["gemini", mock.url])),
 		);
-		await expect(dialog.getByRole("status")).toContainText(en ? "Asking AI" : "正在請 AI");
+		const live = dialog.getByRole("status");
+		await expect(live).toContainText(en ? "Asking AI" : "正在請 AI");
+		await live.evaluate((node) => node.setAttribute("data-held", "yes"));
 		await expect(ask).toBeDisabled();
 		await edit(subject, "Later subject");
 		await edit(message, "Later message");
@@ -164,6 +197,10 @@ for (const language of ["en", "zh-TW"] as const) {
 		await expect(
 			dialog.getByRole("heading", { name: en ? "Suggested wording" : "AI 建議的用字" }),
 		).toBeVisible();
+		expect(await dialog.locator('[data-held="yes"]').allTextContents()).toEqual([
+			en ? "Suggested wording" : "AI 建議的用字",
+		]);
+		await expect(message).toBeFocused();
 		await target(button(use));
 		await target(button(discard));
 		await expect(dialog.getByText(answer.subject, { exact: true })).toBeVisible();
@@ -208,7 +245,7 @@ for (const language of ["en", "zh-TW"] as const) {
 		await page.keyboard.press("Escape");
 		await settings(page, false);
 		await expect(
-			page.getByText(en ? "Follow-up wording" : "追蹤信用字建議", { exact: true }),
+			page.getByText(en ? "Follow-up wording" : "追蹤信的用字建議", { exact: true }),
 		).toBeVisible();
 		await expect((await open(page, id)).ask).toHaveCount(0);
 		expect(mock.control.requests).toHaveLength(3);

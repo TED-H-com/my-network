@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { text } from "node:stream/consumers";
 import { describe, expect, it } from "vitest";
+import { cardsCommand } from "../../src/cli/commands/cards.ts";
 import { hasPassphrase } from "../../src/server/auth/setup.ts";
 import {
 	cancelDuplicateScan,
@@ -11,11 +12,15 @@ import {
 	startDuplicateScan,
 } from "../../src/server/domain/duplicate-scan.ts";
 import { savePerson } from "../../src/server/domain/people.ts";
+import { parseJsonExport } from "../../src/server/export/json.ts";
 import { queueReceive } from "../../src/server/google/jobs.ts";
 import { claimJob, getJob } from "../../src/server/jobs/queue.ts";
 import { createJobWorker } from "../../src/server/jobs/worker.ts";
-import { cliDir, cliEnv, cliStorage, localCliRuntime } from "../helpers/cli.ts";
+import { cardListSchema } from "../../src/shared/api.ts";
+import { lookupCards } from "../helpers/card-lookup.ts";
+import { cliDir, cliEnv, cliStorage, localCliRuntime, runCli } from "../helpers/cli.ts";
 import { googleFixture } from "../helpers/google.ts";
+import { signedInApp } from "../helpers/http.ts";
 import { wangDaming } from "../helpers/people.ts";
 import { createTestRuntime } from "../helpers/runtime.ts";
 import { Hold, writesColumn } from "../helpers/staging.ts";
@@ -40,6 +45,76 @@ function launch(dir: string, args: string[] | "terminal setup", env: Record<stri
 	);
 	return { child, done };
 }
+
+it("cards CLI finds unlinked drafts in wall order and prints one line per card", async ({
+	onTestFinished,
+}) => {
+	const runtime = await createTestRuntime();
+	onTestFinished(() => runtime.dispose());
+	const { dataDir, ctx } = runtime;
+	const http = await signedInApp(runtime);
+	const { query, older, newer, confirmed, archived, personId, unlinked } = await lookupCards(ctx);
+	const run = async (...args: string[]) => {
+		const { code, stdout, stderr } = await launch(dataDir, args, cliStorage(dataDir)).done;
+		expect(code, stderr).toBe(0);
+		return stdout;
+	};
+	const contacts = await run("export", "json", "--out", "-", "--query", query);
+	expect(parseJsonExport(contacts).people).toEqual([]);
+	const path = `/api/cards?q=${encodeURIComponent(query)}`;
+	const output = await run("cards", "--query", query, "--json");
+	expect(output.trimEnd()).toBe(await (await http.request(path)).text());
+	const matches = cardListSchema.parse(JSON.parse(output));
+	expect(matches.items.map((c) => c.id)).toEqual([newer, older]);
+	const local = async (...args: string[]) =>
+		(await runCli(cardsCommand, dataDir, ["cards", ...args], cliStorage(dataDir))).stdout;
+	const page = async (args: string[], params: string) => {
+		const response = await http.request(path + params);
+		const result = JSON.parse((await local("--query", query, ...args, "--json")).join(""));
+		expect(result).toEqual(await response.json());
+		return cardListSchema.parse(result);
+	};
+	const drafts = ["--status", "draft", "--limit", "1"];
+	const params = "&status=draft&limit=1";
+	const first = await page(drafts, params);
+	expect(first).toMatchObject({ items: [{ id: newer }], nextCursor: newer });
+	expect(await page([...drafts, "--cursor", newer], `${params}&cursor=${newer}`)).toMatchObject({
+		items: [{ id: older }],
+		nextCursor: null,
+	});
+	expect((await page(["--status", "archived"], "&status=archived")).items).toMatchObject([
+		{ id: archived },
+	]);
+	const linked = JSON.parse((await local("--contact", personId, "--json")).join(""));
+	expect(linked).toEqual(await (await http.request(`/api/cards?personId=${personId}`)).json());
+	expect(linked).toMatchObject({ items: [{ id: confirmed }] });
+	const line = (id: string) => `${id}\tdraft\t雲小星 Kit Cloud\t雲海 Cloud Press\t2026-11-12`;
+	expect(await local("--query", query, ...drafts)).toEqual([line(newer), `Next cursor: ${newer}`]);
+	expect(await local("--query", query, "--status", "draft")).toEqual([line(newer), line(older)]);
+	const other = await local("--query", "Other Draft");
+	expect(other).toEqual([
+		`${unlinked.id}\tdraft\tOther Draft\t—\t${unlinked.createdAt.slice(0, 10)}`,
+	]);
+});
+
+it("cards CLI trims the query and refuses over-limit input", async () => {
+	const dir = await cliDir();
+	const query = "界".repeat(200);
+	const run = (q: string, limit: string) =>
+		launch(dir, ["cards", "--query", q, "--limit", limit, "--json"]).done;
+	const tooLong = await run(`${query}界`, "1");
+	expect(tooLong.code).toBe(1);
+	expect(tooLong.stdout).toBe("");
+	expect(tooLong.stderr).toMatch(/query.*200/i);
+	expect((await run(` ${query} `, "200")).code).toBe(0);
+	for (const limit of ["0", "201"]) {
+		expect(await run(query, limit)).toMatchObject({
+			code: 1,
+			stdout: "",
+			stderr: expect.stringContaining("limit"),
+		});
+	}
+});
 
 it.each([
 	{

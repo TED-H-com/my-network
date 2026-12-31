@@ -814,6 +814,12 @@ test("four picture slots, release on unmount and manual retry after reconnect", 
 	await page.context().setOffline(true);
 	await show.click();
 	await expect(problem).toBeVisible();
+	// Back online, the offline notice closes and the rows move up, so a row that comes near reads its
+	// picture by itself. Only the retry below may reach the server, or such a read could find the
+	// preview gone first and end the review before the click.
+	await page.route("**/picture?*", (route) =>
+		route.request().url().includes("/rows/21/picture?") ? route.continue() : route.abort(),
+	);
 	await page.context().setOffline(false);
 	const file = await current(api);
 	await api.delete(`/api/import/wallet/${file?.token}?digest=${file?.digest}`);

@@ -247,6 +247,11 @@ function Outline({ image, pictures }: { image: CardImage; pictures: PictureState
 			<CornerFrame corners={corners} />
 			<RotationControls rotation={rotation} setRotation={setRotation} busy={busy} />
 			<p className="text-sm text-ink-secondary mb-3">{warning}</p>
+			{pictures.outlineError && (
+				<p role="alert" className="mb-2 text-danger-700">
+					{pictures.outlineError}
+				</p>
+			)}
 			<div className="mb-2 flex flex-wrap justify-center gap-2">
 				<Button ref={reset} variant="secondary" disabled={disabled} onClick={() => restore()}>
 					{t("cards.resetOutline")}
@@ -275,6 +280,7 @@ function Outline({ image, pictures }: { image: CardImage; pictures: PictureState
 }
 
 type PicturesProps = {
+	outlineError: string | null;
 	card: CardDetail;
 	run: (action: () => Promise<CardDetail>) => Promise<boolean>;
 	busy: boolean;
@@ -282,7 +288,7 @@ type PicturesProps = {
 	warning: string;
 };
 
-function usePictures({ card, run, busy, disabled, warning }: PicturesProps) {
+function usePictures({ card, run, busy, disabled, warning, outlineError }: PicturesProps) {
 	const t = useT();
 	const confirm = useConfirm();
 	const [side, setSide] = useState<CardSide>("front");
@@ -323,6 +329,7 @@ function usePictures({ card, run, busy, disabled, warning }: PicturesProps) {
 
 	return {
 		id: card.id,
+		outlineError,
 		run,
 		enhanced,
 		setEnhanced,
@@ -493,14 +500,22 @@ export function Pictures(props: PicturesProps) {
 			/>
 			<PicturePreview pictures={pictures} />
 			{card.status !== "archived" && <PictureActions pictures={pictures} />}
-			{card.codes.map((code) => (
-				<div key={code.id} className="text-sm border-t border-hairline pt-2">
-					<strong>
-						{t(`capture.${code.side}`)} · {code.format}
-					</strong>
-					<p className="whitespace-pre-wrap wrap-anywhere">{code.text}</p>
-				</div>
-			))}
+			{card.codes.map((code) => {
+				const omission = card.extraction?.omittedQrCodes?.find((item) => item.codeId === code.id);
+				return (
+					<div key={code.id} className="text-sm border-t border-hairline pt-2">
+						<strong>
+							{t(`capture.${code.side}`)} · {code.format}
+						</strong>
+						{omission && (
+							<p className="my-1 font-medium">
+								{t("cards.qrTextOmitted", { limit: omission.limit })}
+							</p>
+						)}
+						<p className="whitespace-pre-wrap wrap-anywhere">{code.text}</p>
+					</div>
+				);
+			})}
 		</Card>
 	);
 }

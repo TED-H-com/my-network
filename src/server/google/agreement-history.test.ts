@@ -204,7 +204,7 @@ it.each(["TEXT_PLAIN", "TEXT_HTML", "empty"])(
 			hash: expect.any(String),
 			deferred: false,
 			google: {
-				name: { entries: [{ givenName: "Meiching", familyName: "Lin" }] },
+				name: { entries: [{ givenName: meiching.latin }] },
 				notes: contentType === "TEXT_HTML" ? { entries: [biography] } : (biography.value ?? ""),
 			},
 		});

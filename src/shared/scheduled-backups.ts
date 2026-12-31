@@ -11,6 +11,12 @@ export const scheduledInput = scheduledSettings.extend({
 	retentionAccepted: z.boolean().catch(false).optional(),
 });
 
+const checksum = z.string().regex(/^[0-9a-f]{64}$/);
+export const scheduledRun = z.object({
+	replace: scheduledSettings.extend({ period, sha256: checksum }).optional(),
+});
+export type ScheduledReplacement = z.infer<typeof scheduledRun>["replace"];
+
 export const scheduledFailure = "The scheduled backup could not be completed.";
 const attempt = z.object({ at: z.iso.datetime(), removed: z.array(period) });
 export const scheduledAttempt = z.discriminatedUnion("outcome", [
@@ -24,12 +30,15 @@ export const scheduledAttempt = z.discriminatedUnion("outcome", [
 	}),
 ]);
 export const scheduledStatus = scheduledSettings.extend({
+	currentPeriod: period,
+	damaged: z.array(period),
 	backups: z.array(
 		z.object({
 			period,
 			name: z.string().regex(scheduledName),
 			bytes: z.int().nonnegative(),
-			sha256: z.string().regex(/^[0-9a-f]{64}$/),
+			sha256: checksum,
+			hasPhotos: z.boolean(),
 			createdAt: z.iso.datetime(),
 		}),
 	),
@@ -38,4 +47,3 @@ export const scheduledStatus = scheduledSettings.extend({
 });
 export type ScheduledInput = z.infer<typeof scheduledInput>;
 export type ScheduledStatus = z.infer<typeof scheduledStatus>;
-export type ScheduledAttempt = z.infer<typeof scheduledAttempt>;

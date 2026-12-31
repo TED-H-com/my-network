@@ -17,7 +17,7 @@ import {
 	unmergeRequestSchema,
 	wordingRequestSchema,
 } from "../../../shared/api.ts";
-import { type PersonEdit, personSaveSchema } from "../../../shared/edit.ts";
+import { type PersonSave, personSaveSchema } from "../../../shared/edit.ts";
 import { badRequest } from "../../../shared/errors.ts";
 import { isId } from "../../../shared/ids.ts";
 import { type PersonDetail, personDetailSchema } from "../../../shared/model.ts";
@@ -86,7 +86,7 @@ async function personDetail(db: Queryable, person: PersonDetail, owner: boolean)
 	return personDetailSchema.parse(person);
 }
 
-function checkEdit(edit: PersonEdit) {
+function checkEdit(edit: PersonSave["edit"]) {
 	if (edit.avatarFaceId !== null && !isId(edit.avatarFaceId))
 		throw badRequest("The chosen avatar is not a confirmed face of this person");
 	for (const role of edit.identities) {

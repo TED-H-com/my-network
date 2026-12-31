@@ -9,9 +9,10 @@ import {
 } from "../../../shared/model.ts";
 import { splitExtension } from "../../../shared/phone.ts";
 import type { UiLanguage } from "../../../shared/vocab.ts";
+import { translate } from "../../i18n/index.tsx";
 import { contactActions } from "./model.ts";
 
-type Meeting = Pick<PersonCard, "receivedDate" | "occasion" | "createdAt">;
+type Meeting = Pick<PersonCard, "id" | "receivedDate" | "occasion">;
 type Recipient = { name: Bilingual; cards: readonly Meeting[] };
 export interface Letter {
 	subject: string;
@@ -27,37 +28,44 @@ function spaced(text: string) {
 
 function meetingDate(iso: string, language: UiLanguage) {
 	const day = new Date(iso);
-	if (language === "zh-TW")
-		return `${day.getUTCFullYear()} 年 ${day.getUTCMonth() + 1} 月 ${day.getUTCDate()} 日`;
-	return day.toLocaleDateString("en-GB", { dateStyle: "long", timeZone: "UTC" });
+	return translate(language, "people.letter.template.date", {
+		year: day.getUTCFullYear(),
+		month:
+			language === "en"
+				? day.toLocaleDateString("en-GB", { month: "long", timeZone: "UTC" })
+				: day.getUTCMonth() + 1,
+		day: day.getUTCDate(),
+	});
 }
 
-// The person detail contains only confirmed cards. Never combine facts from different cards.
+// A receipt date alone says nothing about a meeting. Only quote the selected card.
 export function letterTemplate(
 	person: Recipient,
 	language: UiLanguage,
 	signature: string,
 	edits: Partial<Letter> = {},
+	meetingId = "",
 ): Letter {
-	const en = language === "en";
-	const name = displayText(person.name, en ? "latin" : "local").trim();
-	const meeting = person.cards
-		.filter((card) => card.receivedDate || card.occasion.trim())
-		.sort(
-			(a, b) =>
-				(b.receivedDate ?? "").localeCompare(a.receivedDate ?? "") ||
-				b.createdAt.localeCompare(a.createdAt),
-		)[0];
-	const occasion = meeting?.occasion.trim() ?? "";
-	const date = meeting?.receivedDate ? meetingDate(meeting.receivedDate, language) : "";
-	const at = occasion ? ` at ${occasion}` : "";
-	const when = date ? ` on ${date}` : "";
-	const place = occasion ? `在${spaced(occasion)}` : "";
-	const details = date ? `在 ${date}${occasion ? `的${spaced(occasion)}` : ""}` : place;
-	const subject = en ? `Great to meet you${at}` : `很高興${place}認識您`;
-	const message = en
-		? `${name ? `Dear ${name},` : "Hello,"}\n\nIt was a pleasure to meet you${at}${when}.\nI look forward to staying in touch.\n\nBest regards,`
-		: `${name ? `${name} ` : ""}您好：\n\n很高興${details}認識您。\n期待日後有機會進一步交流。\n\n敬祝\n商祺`;
+	const name = displayText(person.name, language === "en" ? "latin" : "local").trim();
+	const greeting = name
+		? translate(language, "people.letter.template.greeting", { name })
+		: translate(language, "people.letter.template.hello");
+	const meeting = person.cards.find((card) => card.id === meetingId);
+	const event = meeting?.occasion.trim();
+	let subject = translate(language, "people.letter.template.subject");
+	let sentence = "";
+	if (event) {
+		const occasion = language === "zh-TW" ? spaced(event) : event;
+		subject = translate(language, "people.letter.template.meetingSubject", { occasion });
+		sentence = meeting?.receivedDate
+			? translate(language, "people.letter.template.datedMeeting", {
+					occasion,
+					date: meetingDate(meeting.receivedDate, language),
+				})
+			: translate(language, "people.letter.template.meeting", { occasion });
+	}
+	const closing = translate(language, "people.letter.template.closing");
+	const message = `${greeting}\n\n${sentence ? `${sentence}\n` : ""}${closing}`;
 	return { subject, message, signature, ...edits };
 }
 
@@ -83,14 +91,9 @@ export function publicSignature(name: Bilingual, role: Identity, language: UiLan
 			case "fax": {
 				// As printed on the card (the page shows the same by default), with the kind named so a fax
 				// number is not taken for a phone number.
-				const en = language === "en";
-				const kind = (
-					en
-						? { phone: "Tel", mobile: "Mobile", fax: "Fax" }
-						: { phone: "電話", mobile: "手機", fax: "傳真" }
-				)[c.kind];
+				const kind = translate(language, `people.letter.template.${c.kind}`);
 				const number = c.extension
-					? `${splitExtension(value).number} ${en ? "ext." : "分機"} ${c.extension}`
+					? `${splitExtension(value).number} ${translate(language, "people.letter.template.extension")} ${c.extension}`
 					: value;
 				phones.push(`${kind} ${number}`);
 				break;

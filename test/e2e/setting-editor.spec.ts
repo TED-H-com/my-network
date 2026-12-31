@@ -11,6 +11,45 @@ async function replace(field: Locator, value: string) {
 
 for (const language of LANGUAGES) {
 	const t = language === "en" ? adminEn : adminZh;
+	for (const schedule of [true, false]) {
+		const reason = schedule ? "scheduled_backups_changed" : "wording_changed";
+		test(`${reason} without stored values focuses the explanation (${language})`, async ({
+			page,
+			installation: _installation,
+		}) => {
+			await setUiLanguage(page, language);
+			const path = schedule ? "scheduled-backups" : "followup-wording";
+			await page.goto(schedule ? "/settings?section=storage" : "/settings?section=ai");
+			const panel = schedule
+				? page.getByRole("region", { name: t.scheduled, exact: true })
+				: page.getByRole("group", { name: t.wording });
+			await panel.getByRole("switch").press("Space");
+			if (schedule)
+				await panel
+					.getByRole("checkbox", { name: language === "en" ? /Keep one complete/ : /每個月在這台/ })
+					.check();
+			await page.route(
+				`**/api/settings/${path}`,
+				(route) =>
+					route.fulfill({
+						status: 409,
+						json: { error: { code: "conflict", message: "Changed", details: { reason } } },
+					}),
+				{ times: 1 },
+			);
+			await panel.getByRole("button", { name: t.save, exact: true }).press("Enter");
+			const alert = panel.getByRole("alert");
+			await expect(alert).toBeFocused();
+			const prefix = schedule
+				? language === "en"
+					? "Scheduled backup settings changed"
+					: "定期備份設定已變更"
+				: language === "en"
+					? "Follow-up wording settings changed"
+					: "追蹤信的用字設定已變更";
+			expect(await alert.innerText()).toContain(prefix);
+		});
+	}
 	for (const section of ["preferences", "face"]) {
 		const face = section === "face";
 		for (const status of [500, 409]) {

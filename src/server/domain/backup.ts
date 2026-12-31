@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { RestoreReport } from "../../shared/api.ts";
 import { readAuthSecret } from "../auth/secrets-store.ts";
-import { type Archive, restoreBackup, writeBackup } from "../backup/index.ts";
+import { type Archive, preflightBackup, restoreBackup, writeBackup } from "../backup/index.ts";
 import type { AppContext } from "../context.ts";
 import { schemaVersion } from "../db/connect.ts";
 import type { Queryable } from "../db/schema.ts";
@@ -16,20 +16,30 @@ import { readSetting, storedLineSchema, writeSetting } from "./settings.ts";
 
 export { schemaVersion };
 
-export async function writeInstallationBackup(
-	ctx: AppContext,
-	output: NodeJS.WritableStream,
-	{ includePhotos = true, ...options }: { includePhotos?: boolean; signal?: AbortSignal } = {},
-) {
+type BackupOptions = { includePhotos?: boolean; signal?: AbortSignal };
+
+async function backupOptions(ctx: AppContext, { includePhotos = true, ...options }: BackupOptions) {
 	// A capture may have written files whose card rows are still pending.
 	await sweepUnreferencedBlobs(ctx);
-	return writeBackup(ctx, output, {
+	return {
 		appVersion: appVersion(),
 		createdAt: ctx.now(),
 		schemaVersion: schemaVersion(ctx.dialect),
 		includeBlobs: includePhotos,
 		...options,
-	});
+	};
+}
+
+export async function preflightInstallationBackup(ctx: AppContext, options: BackupOptions) {
+	await preflightBackup(ctx, await backupOptions(ctx, options));
+}
+
+export async function writeInstallationBackup(
+	ctx: AppContext,
+	output: NodeJS.WritableStream,
+	options: BackupOptions = {},
+) {
+	return writeBackup(ctx, output, await backupOptions(ctx, options));
 }
 
 function readable(ctx: AppContext, encrypted: string | null) {

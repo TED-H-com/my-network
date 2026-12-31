@@ -26,6 +26,7 @@ import {
 	useToast,
 } from "../../ui/index.ts";
 import { sharedFailure } from "../../ui/recoveryFocus.tsx";
+import { TextLimitScope } from "../../ui/textLimits.tsx";
 import { Failure, Loaded, Save, signOutDescription, useAction, useOnline } from "./common.tsx";
 import { deviceLabel, mcpConfig } from "./logic.ts";
 
@@ -173,7 +174,7 @@ export function Tokens() {
 					<Button onClick={() => create.reset()}>{t("admin.done")}</Button>
 				</Card>
 			) : (
-				<>
+				<TextLimitScope>
 					<fieldset
 						disabled={create.isPending}
 						className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2"
@@ -216,7 +217,7 @@ export function Tokens() {
 						}}
 					/>
 					<Failure error={create.error} />
-				</>
+				</TextLimitScope>
 			)}
 			<Loaded query={tokens}>
 				{({ items }) =>
@@ -340,7 +341,7 @@ export function Passphrase() {
 	if (loginMethod === "supabase") return t("auth.setupNotNeeded");
 	const problem = passphraseProblem(next, again, min);
 	return (
-		<>
+		<TextLimitScope>
 			<fieldset className="grid min-w-0 grid-cols-1 gap-4" disabled={change.isPending}>
 				<TextField
 					label={t("admin.current")}
@@ -388,7 +389,7 @@ export function Passphrase() {
 						});
 				}}
 			/>
-		</>
+		</TextLimitScope>
 	);
 }
 

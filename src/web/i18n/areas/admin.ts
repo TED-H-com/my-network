@@ -120,7 +120,7 @@ export const adminZh = {
 	applyResearch: "套用查詢設定",
 	researchData:
 		"本版只有 Claude 和 OpenAI 提供這項功能。你在名片頁面提出查詢時，系統會將聯絡人的姓名，以及名片第一個身分的組織和現任職稱送給你選用的服務。除了 Token 費用，服務供應商可能按每次網頁搜尋另外收費。只有你採用的資料才會加入聯絡人的備註。",
-	wording: "用 AI 建議追蹤信用字",
+	wording: "用 AI 建議追蹤信的用字",
 	wordingData:
 		"每次確認後，只會將信件當下的主旨、內容與信件語言送給你設定的 AI 供應商。不會附上署名、你或收件人的聯絡方式、備註、其他名片或任何其他紀錄。寫在主旨和內容裡的資料都會送出。每次建議算一次 AI 呼叫，計入每月額度。",
 	usageTitle: "用量與額度",
@@ -158,7 +158,7 @@ export const adminZh = {
 		research: "背景資料查詢",
 		search: "AI 搜尋",
 		tags: "標籤建議",
-		letter: "追蹤信用字建議",
+		letter: "追蹤信的用字建議",
 		probe: "測試連線",
 		models: "模型清單",
 		eval: "辨識評測",
@@ -330,6 +330,16 @@ export const adminZh = {
 	scheduledPhotos: "包含照片（檔案較大）",
 	scheduledRestore: "要還原時，先下載備份，再到「匯出與備份」使用還原。",
 	scheduledNow: "立即備份",
+	scheduledReplaceTitle: "取代本月備份？",
+	scheduledReplace: "取代",
+	scheduledReplaceQuestion:
+		"{month} 的備份（{size}）{photos}。要用{next}的新備份取代它嗎？原檔將無法復原。",
+	scheduledHasPhotos: "包含照片",
+	scheduledNoPhotos: "不含照片",
+	scheduledWithPhotos: "包含照片",
+	scheduledWithoutPhotos: "不含照片",
+	scheduledChanged: "本月備份或設定已變更。請確認最新資料後再試。",
+	scheduledDamaged: "{month} 的備份已損毀。伺服器會保留損毀的檔案，不列入三份完整備份。",
 	scheduledStored: "伺服器上的備份",
 	scheduledEmpty: "目前沒有定期備份。",
 	scheduledDownload: "下載",
@@ -889,6 +899,18 @@ export const adminEn = {
 	scheduledPhotos: "Include photos (larger files)",
 	scheduledRestore: "To restore, download a backup, then use Restore under Export & backup.",
 	scheduledNow: "Back up now",
+	scheduledReplaceTitle: "Replace this month’s backup?",
+	scheduledReplace: "Replace",
+	scheduledReplaceQuestion:
+		"The {month} backup ({size}) {photos}. Replace it with a new backup {next}? You cannot recover the original file.",
+	scheduledHasPhotos: "contains photos",
+	scheduledNoPhotos: "contains no photos",
+	scheduledWithPhotos: "with photos",
+	scheduledWithoutPhotos: "without photos",
+	scheduledChanged:
+		"This month’s backup or settings changed. Review the latest details and try again.",
+	scheduledDamaged:
+		"Damaged backup for {month}. The server keeps the damaged files and excludes them from the three complete backups.",
 	scheduledStored: "Backups on this server",
 	scheduledEmpty: "No scheduled backups yet.",
 	scheduledDownload: "Download",

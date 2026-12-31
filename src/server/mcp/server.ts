@@ -18,6 +18,7 @@ import type { AppContext } from "../context.ts";
 import { readTransaction } from "../db/util.ts";
 import { getAiUsage } from "../domain/ai-usage.ts";
 import { askPeople } from "../domain/ask.ts";
+import { cardLookupSchema, lookupCards } from "../domain/card-lookup.ts";
 import { getDashboard } from "../domain/dashboard.ts";
 import { mergeIdentities, undoMergeIdentities } from "../domain/merge.ts";
 import { getOrganization, listOrganizations } from "../domain/organizations.ts";
@@ -134,6 +135,14 @@ export function createMcpServer(ctx: AppContext, { scope, actor }: Access): McpS
 			});
 			return peoplePage(await listPeople(ctx, search));
 		},
+	);
+
+	tool(
+		"search_cards",
+		"read",
+		"Find cards including unlinked drafts, without image bytes. All inputs are optional. Use query (up to 200 characters after trimming), status (active excludes archived cards and is the default, or choose draft, confirmed or archived), and a contact ID for contact. Set limit (1–50, default 20) and pass nextCursor as cursor for the next page.",
+		cardLookupSchema.strict().extend({ limit: page.limit }),
+		async (input) => lookupCards(ctx.db, input),
 	);
 
 	tool(
@@ -336,7 +345,7 @@ export function createMcpServer(ctx: AppContext, { scope, actor }: Access): McpS
 	tool(
 		"create_contact",
 		"write",
-		"Create a separate contact with a local or Latin name. Tell the owner about possible duplicates for review in the app. This never merges people.",
+		"Create a separate contact with name.local or name.latin. Other inputs are optional. Each of familyName and givenName accepts local and latin (up to 500 characters each). Exports use the parts for a single script only when both are present and match the full name. Supply up to 50 current roles, 50 titles per role, 50 personal contacts, 50 tags and a note. No role contacts or extension field. Tell the owner about possible duplicates for review in the app. This never merges people.",
 		newContactSchema,
 		async (input) => {
 			const person = await createContact(ctx, input, actor);

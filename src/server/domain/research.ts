@@ -3,6 +3,7 @@ import { z } from "zod";
 import { personEditSchema, ROLE_LIMITS } from "../../shared/edit.ts";
 import { AppError, badRequest, notFound } from "../../shared/errors.ts";
 import { localDate, newId } from "../../shared/ids.ts";
+import { type ResearchLimit, researchLimitSchema } from "../../shared/research.ts";
 import type { Finding } from "../ai/types.ts";
 import type { AppContext } from "../context.ts";
 import type { CardResearchTable, Queryable } from "../db/schema.ts";
@@ -150,6 +151,7 @@ export async function runResearch(ctx: AppContext, raw: unknown, run: JobRun) {
 	let query: Query | null = null;
 	let findings: Finding[] = [];
 	let reason: string | null = null;
+	let limit: ResearchLimit | undefined;
 	try {
 		const ready = await readTransaction(ctx.db, (db) => prepare(ctx, db, cardId));
 		if (ready.payload.fingerprint !== job.fingerprint)
@@ -164,6 +166,7 @@ export async function runResearch(ctx: AppContext, raw: unknown, run: JobRun) {
 	} catch (error) {
 		if (error instanceof AppError) {
 			reason = typeof error.details?.reason === "string" ? error.details.reason : error.code;
+			if (reason === "incomplete") limit = researchLimitSchema.safeParse(error.details?.stop).data;
 			if (error.code === "quota_exceeded") query = null;
 		} else reason = "internal";
 	}
@@ -193,7 +196,8 @@ export async function runResearch(ctx: AppContext, raw: unknown, run: JobRun) {
 				person_id: personId,
 				version: (prior?.version ?? 0) + 1,
 				status,
-				reason,
+				// Keep only the limit identifier in the existing reason column.
+				reason: limit ? `incomplete:${limit}` : reason,
 				provider,
 				model,
 				query_json: JSON.stringify(query),
@@ -209,12 +213,16 @@ export async function runResearch(ctx: AppContext, raw: unknown, run: JobRun) {
 }
 
 function version(row: CardResearchTable) {
+	const limit = row.reason?.startsWith("incomplete:")
+		? researchLimitSchema.safeParse(row.reason.slice("incomplete:".length)).data
+		: undefined;
 	return {
 		id: row.id,
 		cardId: row.card_id,
 		version: row.version,
 		status: row.status,
-		reason: row.reason,
+		reason: limit ? "incomplete" : row.reason,
+		...(limit && { limit }),
 		provider: row.provider,
 		model: row.model,
 		query: JSON.parse(row.query_json) as Query | null,
@@ -287,8 +295,7 @@ export async function acceptResearch(
 			accepted.add(index);
 			lines.push(finding.text, ...finding.sources.map((source) => source.url));
 		}
-		if (!lines.length)
-			throw conflict("research_accepted", "These findings are already in the note.");
+		if (!lines.length) throw conflict("research_accepted", "These findings were added before.");
 		const before = await snapshotPersonEdit(db, personId);
 		if (!before) throw notFound("Person");
 		const now = ctx.now();

@@ -2,6 +2,24 @@ import type { WidenStrings } from "../types.ts";
 export const peopleZh = {
 	writeLetter: "寫跟進信",
 	letter: {
+		mention: "提到認識的場合",
+		omit: "不提見面",
+		unreadable:
+			"無法讀取已儲存的署名。原有紀錄已保留，暫時無法儲存新署名。你可以清除所有署名紀錄後重新開始。",
+		template: {
+			subject: "保持聯絡",
+			meetingSubject: "很高興在{occasion}認識您",
+			greeting: "{name} 您好：",
+			hello: "您好：",
+			meeting: "很高興在{occasion}認識您。",
+			datedMeeting: "很高興在 {date}的{occasion}認識您。",
+			date: "{year} 年 {month} 月 {day} 日",
+			closing: "期待日後有機會進一步交流。\n\n敬祝\n商祺",
+			phone: "電話",
+			mobile: "手機",
+			fax: "傳真",
+			extension: "分機",
+		},
 		suggest: "用 AI 建議用字",
 		disclosure:
 			"以下文字與信件語言會送給 {provider}，不會附上署名或雙方的聯絡方式。這次會計入每月 AI 額度。",
@@ -350,6 +368,24 @@ export const peopleZh = {
 export const peopleEn = {
 	writeLetter: "Write a follow-up email",
 	letter: {
+		mention: "Mention where we met",
+		omit: "Do not mention a meeting",
+		unreadable:
+			"The saved signatures could not be read. The server has kept them and cannot save new ones. You can clear all saved signatures to start over.",
+		template: {
+			subject: "Staying in touch",
+			meetingSubject: "Great to meet you at {occasion}",
+			greeting: "Dear {name},",
+			hello: "Hello,",
+			meeting: "It was a pleasure to meet you at {occasion}.",
+			datedMeeting: "It was a pleasure to meet you at {occasion} on {date}.",
+			date: "{day} {month} {year}",
+			closing: "I look forward to staying in touch.\n\nBest regards,",
+			phone: "Tel",
+			mobile: "Mobile",
+			fax: "Fax",
+			extension: "ext.",
+		},
 		suggest: "Suggest wording with AI",
 		disclosure:
 			"Send the text below and the letter language to {provider}? The app leaves out your signature and both parties’ contact details. This counts as one monthly AI call.",

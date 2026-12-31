@@ -11,7 +11,12 @@ import {
 } from "./edit.ts";
 import { entityId, lookupId } from "./entity-id.ts";
 import { ERROR_CODES } from "./errors.ts";
-import { cardDraftSchema, cardExtractionSchema, extractedTagSchema } from "./extraction.ts";
+import {
+	cardDraftSchema,
+	extractedTagSchema,
+	omittedQrCodesSchema,
+	storedExtractionSchema,
+} from "./extraction.ts";
 import { quadSchema } from "./geometry.ts";
 import { isIsoDate } from "./ids.ts";
 import { lineViewSchema } from "./line.ts";
@@ -295,7 +300,7 @@ export const cardDetailSchema = cardSummarySchema.extend({
 	/** The working copy. Empty until something has been read or typed. */
 	draft: cardDraftSchema,
 	/** What the AI read, untouched by later edits. Null when nothing was read. */
-	extraction: cardExtractionSchema.nullable(),
+	extraction: storedExtractionSchema.nullable(),
 	relationship: relationshipSchema,
 	codes: z.array(cardCodeSchema),
 	/** Photos of the person taken or chosen with this card. */
@@ -373,6 +378,7 @@ const comparisonItemSchema = z.object({
 	identityIds: z.array(entityId).optional(),
 	differences: z.array(differenceSchema).optional(),
 	uncertain: cardDraftSchema.shape.uncertain.optional(),
+	omittedQrCodes: omittedQrCodesSchema,
 });
 export type ComparisonItem = z.infer<typeof comparisonItemSchema>;
 export const readingComparisonSchema = z.object({
@@ -1206,15 +1212,24 @@ export type ReleaseCheck = z.infer<typeof releaseCheckSchema>;
 
 export const SIGNATURE_LIMIT = 1000;
 export const SIGNATURE_COUNT = 5;
+// Stored history must already be in the writer's format. Never repair a future or
+// damaged row by stripping fields, trimming entries or supplying a missing list.
 const signatureText = z
 	.string()
-	.trim()
 	.min(1)
-	.refine((text) => text.length <= SIGNATURE_LIMIT);
-export const signatureInputSchema = z.strictObject({ text: signatureText });
-export const followupSignaturesSchema = z.object({
-	signatures: z.array(signatureText).max(SIGNATURE_COUNT).default([]),
+	.refine((text) => text.length <= SIGNATURE_LIMIT)
+	.refine((text) => text === text.trim());
+export const signatureInputSchema = z.strictObject({ text: z.string().trim().pipe(signatureText) });
+export const followupSignaturesSchema = z.strictObject({
+	signatures: z
+		.array(signatureText)
+		.max(SIGNATURE_COUNT)
+		.refine((list) => new Set(list).size === list.length),
 });
+export const signatureHistorySchema = z.union([
+	followupSignaturesSchema,
+	z.strictObject({ unreadable: z.literal(true) }),
+]);
 
 export const followupWordingSchema = z.strictObject({ enabled: z.boolean() });
 export const followupWordingPutSchema = followupWordingSchema.extend({

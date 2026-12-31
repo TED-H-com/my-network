@@ -352,7 +352,10 @@ function ImportPreview({ state, query }: { state: GoogleStatus; query: GooglePan
 				(pending.count === 0 ? (
 					<p>{t("admin.googleImportEmpty", { time: timestamp(pending.at, language) })}</p>
 				) : (
-					<Link className="py-2 text-brand-700 underline" href="/export?import=google">
+					<Link
+						className="inline-flex min-h-11 min-w-11 items-center justify-center py-2 text-brand-700 underline"
+						href="/export?import=google"
+					>
 						{t("admin.googleImportReady", {
 							count: pending.count,
 							at: timestamp(pending.at, language),

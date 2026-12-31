@@ -56,6 +56,7 @@ import {
 	useConfirm,
 	useToast,
 } from "../../ui/index.ts";
+import { LimitButton, TextLimitScope } from "../../ui/textLimits.tsx";
 import { Calendar, Devices, Passphrase, Tokens } from "./Access.tsx";
 import {
 	Facts,
@@ -198,7 +199,7 @@ function PreferencesForm({
 	const { value, change, hint, isPending } = editor;
 	const valid = preferencesInputSchema.safeParse(value).success;
 	return (
-		<>
+		<TextLimitScope>
 			{editor.notice}
 			<div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
 				<Select
@@ -247,7 +248,7 @@ function PreferencesForm({
 				disabled={!valid}
 				onSave={() => editor.submit({ ...preferencesInputSchema.parse(value), base: preferences })}
 			/>
-		</>
+		</TextLimitScope>
 	);
 }
 
@@ -567,7 +568,7 @@ function ProviderModelList({ form }: { form: ProviderForm }) {
 	if (!value.provider) return null;
 	return (
 		<>
-			<Button
+			<LimitButton
 				variant="secondary"
 				className="sm:justify-self-start"
 				loading={listing.isPending}
@@ -575,7 +576,7 @@ function ProviderModelList({ form }: { form: ProviderForm }) {
 				onClick={() => listing.mutate(undefined, refreshUsage)}
 			>
 				{t("admin.listModels")}
-			</Button>
+			</LimitButton>
 			{listing.isPending && <Skeleton variant="line" />}
 			{listing.error && (
 				<ErrorState
@@ -675,7 +676,7 @@ function Provider({ view, models, reload }: ProviderProps) {
 	const form = useProviderForm(view);
 	const { locked, save, check } = form;
 	return (
-		<>
+		<TextLimitScope>
 			{locked && (
 				<p className="rounded-xl bg-surface-tint p-3 text-brand-700">{t("admin.environment")}</p>
 			)}
@@ -690,7 +691,7 @@ function Provider({ view, models, reload }: ProviderProps) {
 			<ProviderModelList form={form} />
 			<ProviderActions form={form} reload={reload} />
 			<ProviderCheck form={form} />
-		</>
+		</TextLimitScope>
 	);
 }
 
@@ -993,7 +994,7 @@ function About() {
 							<>
 								{" "}
 								<a
-									className="font-medium text-brand-700 underline"
+									className="inline-flex min-h-11 min-w-11 items-center justify-center font-medium text-brand-700 underline"
 									href={result.latest.url}
 									target="_blank"
 									rel="noopener noreferrer"

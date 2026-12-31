@@ -26,6 +26,7 @@ import {
 	TextArea,
 	useConfirm,
 } from "../../ui/index.ts";
+import { LimitButton, TextLimitScope } from "../../ui/textLimits.tsx";
 import { faceBounds, parseRecent, type Recent, remember } from "./logic.ts";
 import { OrgResults } from "./Organizations.tsx";
 import { FaceNotice, linkStyle, PersonLink, Status, useOnline } from "./Shared.tsx";
@@ -273,12 +274,12 @@ function QuestionSearch({ search }: { search: OverviewSearch }) {
 				<p className="text-sm text-ink-secondary">{t("overview.askHint")}</p>
 			)}
 			{provider ? (
-				<Button
+				<LimitButton
 					disabled={!online || !question.trim()}
 					onClick={() => run({ mode: "ask", text: question.trim() })}
 				>
 					{t("overview.askButton")}
-				</Button>
+				</LimitButton>
 			) : (
 				settings.data && (
 					<Link className={linkStyle} href="/settings">
@@ -333,7 +334,9 @@ export default function Search() {
 			<div className="space-y-5">
 				<KeywordSearch search={search} />
 				<Status query={settings} />
-				<QuestionSearch search={search} />
+				<TextLimitScope>
+					<QuestionSearch search={search} />
+				</TextLimitScope>
 				<RecentSearches search={search} />
 			</div>
 			<Card as="section" className="space-y-3">

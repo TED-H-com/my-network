@@ -309,7 +309,7 @@ for (const language of ["en", "zh-TW"] as const) {
 		const text = page
 			.getByRole("textbox", { name: en ? "Other printed text" : "其他印刷文字", exact: true })
 			.last();
-		await expect(text).toHaveAttribute("maxlength", "4000");
+		await expect(text).not.toHaveAttribute("maxlength");
 		await text.fill("紙".repeat(4000));
 		const name = page
 			.getByRole("group", { name: en ? "Name" : "姓名", exact: true })
@@ -394,12 +394,16 @@ for (const language of ["en", "zh-TW"] as const) {
 			.getByLabel(en ? "Local script" : "中文／原文");
 		await name.fill("編輯測試");
 		const save = page.getByRole("button", { name: en ? "Save draft" : "儲存草稿", exact: true });
+		const attempts: string[] = [];
+		page.on("request", (request) => {
+			if (request.url().endsWith("/draft")) attempts.push(request.url());
+		});
 		await save.click();
-		await expect(
-			page
-				.getByText(en ? /number of items in draft.otherText.0/ : /草稿欄位 draft.otherText.0/)
-				.first(),
-		).toBeVisible();
+		await expect(text).toBeFocused();
+		await expect(text).toHaveAccessibleDescription(
+			en ? /4001 characters.*4000/ : /4001 個字元.*4000/,
+		);
+		expect(attempts).toEqual([]);
 		await expectNoHorizontalOverflow(page);
 		await text.fill(line.slice(1));
 		const saved = page.waitForResponse((r) => r.url().endsWith("/draft"));

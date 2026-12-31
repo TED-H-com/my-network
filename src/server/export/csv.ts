@@ -307,9 +307,10 @@ export function googleFields(person: PersonDetail, prefer: keyof Bilingual, labe
 	}
 	const notes = [googleNotes(person, labels), accounts.join("\n")].filter(Boolean).join("\n\n");
 	return {
-		given,
+		// A lone first N component is the whole name. Google displays it in First Name.
+		given: given || family,
 		middle,
-		family,
+		family: given ? family : "",
 		reading: person.reading,
 		prefix,
 		suffix,

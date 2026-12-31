@@ -394,7 +394,7 @@ async function finishPreparation(ctx: AppContext, cardId: string, rev: number) {
 			updated_at: at,
 		};
 		if (card.status === "draft" && (card.draft_source === "none" || card.draft_source === "qr")) {
-			const facts = await cardQrFacts(tx, cardId);
+			const { facts } = await cardQrFacts(tx, cardId);
 			const found = hasQrFacts(facts);
 			patch.draft_json = found ? JSON.stringify(draftFromQr(facts)) : null;
 			patch.search_text = cardSearchText({ ...card, ...patch }, await defaultRegion(tx));

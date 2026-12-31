@@ -1,6 +1,10 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { bilingual } from "../../../shared/bilingual.ts";
 import type { Contact, Identity } from "../../../shared/model.ts";
+import type { UiLanguage } from "../../../shared/vocab.ts";
+import { LanguageProvider, translate, useLanguage } from "../../i18n/index.tsx";
 import {
 	letterBody,
 	letterTemplate,
@@ -13,8 +17,19 @@ import {
 import { newContact, newRole } from "./model.ts";
 
 const name = bilingual("林範例", "Ari Example");
-const both = { occasion: "交流會", receivedDate: "2026-12-30", createdAt: "2026-12-31" };
+const both = { id: "one", occasion: "交流會", receivedDate: "2026-12-30" };
 const person = { name, cards: [both] };
+
+function Preview({ check }: { check: (ui: UiLanguage) => void }) {
+	check(useLanguage().language);
+	return null;
+}
+
+function withUi(initialLanguage: UiLanguage, check: (ui: UiLanguage) => void) {
+	const props = { initialLanguage, children: createElement(Preview, { check }) };
+	renderToStaticMarkup(createElement(LanguageProvider, props));
+}
+
 describe("letter template", () => {
 	for (const [local, latin] of [
 		["林範例", "Ari Example"],
@@ -26,53 +41,89 @@ describe("letter template", () => {
 		for (const [occasion, receivedDate, zh, en] of [
 			["交流會", "2026-12-30", "在 2026 年 12 月 30 日的交流會", " at 交流會 on 30 December 2026"],
 			["交流會", null, "在交流會", " at 交流會"],
-			["", "2026-01-02", "在 2026 年 1 月 2 日", " on 2 January 2026"],
+			["", "2026-01-02", "", ""],
 			["", null, "", ""],
 		] as const) {
-			const source = { name: who, cards: [{ occasion, receivedDate, createdAt: "2026-12-31" }] };
+			const source = { name: who, cards: [{ id: "one", occasion, receivedDate }] };
 			const label = JSON.stringify([local, latin, occasion, receivedDate]);
 			it(`zh-TW ${label}`, () => {
-				expect(letterTemplate(source, "zh-TW", "")).toEqual({
-					subject: occasion ? "很高興在交流會認識您" : "很高興認識您",
-					message: `${local || latin ? `${local || latin} ` : ""}您好：\n\n很高興${zh}認識您。\n期待日後有機會進一步交流。\n\n敬祝\n商祺`,
+				expect(letterTemplate(source, "zh-TW", "", {}, "one")).toEqual({
+					subject: occasion ? "很高興在交流會認識您" : "保持聯絡",
+					message: `${local || latin ? `${local || latin} ` : ""}您好：\n\n${zh ? `很高興${zh}認識您。\n` : ""}期待日後有機會進一步交流。\n\n敬祝\n商祺`,
 					signature: "",
 				});
 			});
 			it(`en ${label}`, () => {
-				expect(letterTemplate(source, "en", "")).toEqual({
-					subject: occasion ? "Great to meet you at 交流會" : "Great to meet you",
-					message: `${latin || local ? `Dear ${latin || local},` : "Hello,"}\n\nIt was a pleasure to meet you${en}.\nI look forward to staying in touch.\n\nBest regards,`,
+				expect(letterTemplate(source, "en", "", {}, "one")).toEqual({
+					subject: occasion ? "Great to meet you at 交流會" : "Staying in touch",
+					message: `${latin || local ? `Dear ${latin || local},` : "Hello,"}\n\n${en ? `It was a pleasure to meet you${en}.\n` : ""}I look forward to staying in touch.\n\nBest regards,`,
 					signature: "",
 				});
 			});
 		}
 	}
+	it.each(["en", "zh-TW"] as const)(
+		"uses the %s catalog with the opposite UI language",
+		(language) => {
+			const en = language === "en";
+			const second = { id: "two", occasion: "論壇", receivedDate: "2025-01-02" };
+			const imported = {
+				id: "import",
+				occasion: "  ",
+				receivedDate: "2026-11-10",
+				createdAt: "2026-11-10",
+			};
+			withUi(en ? "zh-TW" : "en", (ui) => {
+				expect(ui).not.toBe(language);
+				const draft = (
+					cards: { id: string; occasion: string; receivedDate: string }[],
+					choice?: string,
+				) => letterTemplate({ name, cards }, language, "A", {}, choice);
+				const neutral = draft([]);
+				expect(neutral).toEqual({
+					subject: en ? "Staying in touch" : "保持聯絡",
+					message: en
+						? "Dear Ari Example,\n\nI look forward to staying in touch.\n\nBest regards,"
+						: "林範例 您好：\n\n期待日後有機會進一步交流。\n\n敬祝\n商祺",
+					signature: "A",
+				});
+				expect(draft([imported], "import")).toEqual(neutral);
+				expect(draft([both])).toEqual(neutral);
+				const cards = [both, second];
+				expect(draft(cards)).toEqual(neutral);
+				expect(draft(cards, "missing")).toEqual(neutral);
+				expect(draft(cards, "one")).toEqual(draft([both], "one"));
+				expect(draft(cards, "two").message).toContain(
+					en ? "at 論壇 on 2 January 2025" : "在 2025 年 1 月 2 日的論壇",
+				);
+				expect(draft(cards, "two").subject).toBe(
+					en ? "Great to meet you at 論壇" : "很高興在論壇認識您",
+				);
+				expect(draft(cards, "")).toEqual(neutral);
+			});
+		},
+	);
+	it("uses phone labels from the letter catalog", () => {
+		for (const language of ["en", "zh-TW"] as const) {
+			const signature = publicSignature(name, role, language);
+			expect(signature).toContain(
+				`${translate(language, "people.letter.template.mobile")} 202-555-0102`,
+			);
+		}
+	});
 	it("spaces a Latin or numbered occasion from the Chinese text around it", () => {
-		const card = { occasion: "Computex 2026", receivedDate: "2026-06-02", createdAt: "2026-06-02" };
-		const zh = letterTemplate({ name, cards: [card] }, "zh-TW", "");
-		expect(zh.subject).toBe("很高興在 Computex 2026 認識您");
-		expect(zh.message).toContain("很高興在 2026 年 6 月 2 日的 Computex 2026 認識您。");
+		const card = { ...both, occasion: "Example 2026", receivedDate: "2026-06-02" };
+		const zh = letterTemplate({ name, cards: [card] }, "zh-TW", "", {}, card.id);
+		expect(zh.subject).toBe("很高興在 Example 2026 認識您");
+		expect(zh.message).toContain("很高興在 2026 年 6 月 2 日的 Example 2026 認識您。");
 		const mixed = letterTemplate(
 			{ name, cards: [{ ...card, occasion: "第 3 屆 AI 論壇" }] },
 			"zh-TW",
 			"",
+			{},
+			card.id,
 		);
 		expect(mixed.subject).toBe("很高興在第 3 屆 AI 論壇認識您");
-	});
-	it("orders eligible cards by receipt then creation and never borrows facts", () => {
-		const blank = { ...both, receivedDate: null, occasion: " ", createdAt: "2027-01-01" };
-		const older = { ...both, occasion: "older", createdAt: "2026-12-30" };
-		const undated = { ...older, receivedDate: null };
-		const draft = (cards: (typeof both | typeof blank)[]) =>
-			letterTemplate({ name, cards }, "en", "");
-		expect(draft([blank, undated, { ...blank, receivedDate: "2026-01-01" }, older, both])).toEqual(
-			draft([both]),
-		);
-		expect(draft([older, { ...both, occasion: "" }]).subject).toBe("Great to meet you");
-		expect(draft([blank, undated]).subject).toBe("Great to meet you at older");
-		expect(draft([blank])).toEqual(draft([]));
-		// A dated card whose occasion is only white space names no occasion.
-		expect(draft([{ ...blank, receivedDate: "2026-01-01" }]).subject).toBe("Great to meet you");
 	});
 	it.each(["subject", "message", "signature"] as const)(
 		"preserves only edited %s including empty text and resets to the new template",
@@ -80,7 +131,7 @@ describe("letter template", () => {
 			const next = letterTemplate(person, "en", "Second");
 			for (const value of ["", "mine"]) {
 				const edits = { [field]: value };
-				expect(letterTemplate(person, "zh-TW", "First", edits)[field]).toBe(value);
+				expect(letterTemplate(person, "zh-TW", "First", edits, both.id)[field]).toBe(value);
 				expect(letterTemplate(person, "en", "Second", edits)).toEqual({ ...next, [field]: value });
 				const rest = resetField({ subject: "A", signature: "B", message: "C" }, field);
 				expect(Object.keys(rest)).toHaveLength(2);

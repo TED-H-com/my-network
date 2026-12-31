@@ -39,7 +39,7 @@ My Network is built around the opposite assumptions:
 | Problem | What My Network does |
 |---|---|
 | One company and title per contact | A person has many **roles** (up to 100). Each role has an organization, a department, current and past titles, its own phones, e-mails and addresses, and the cards it came from. |
-| Chinese or English, not both | Every name, organization, department, title and address has a **local-script** and a **Latin-script** field. The AI is told to copy each as printed and never to translate or romanize. Family and given names kept from imports or typed by you are used in exports only when they match the full name; an export that puts both scripts in one field still writes the whole name. |
+| Chinese or English, not both | Every name, organization, department, title and address has a **local-script** and a **Latin-script** field. The AI is told to copy each as printed and never to translate or romanize. Exports use family and given names only when you entered or imported both and they match the full name. Otherwise, or when both scripts share one field, the name stays whole. Google CSV puts the whole name in `First Name` and leaves `Last Name` blank in these cases. |
 | Guessing OCR | The app asks the AI to flag uncertain fields and leave unreadable values blank. The server decodes QR codes locally and can use the data to fill gaps and check readings. [Card reading](#ai-card-reading) sends the decoded data with the pictures. |
 | Duplicates merged behind your back | Likely matches for a new card go to **Review**. You decide whether to merge. The app logs contact edits and merges. You can undo eligible merges. |
 | Cards scattered across apps | A photo of the person's **face** links every card and role to one person, and finds them again from a new photo. |
@@ -235,6 +235,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   in the next 14 days, recent contacts and drafts. Each list shows up to six items. **Contacted today** logs
   the contact and completes the reminder if its date and note still match.
   On a contact’s page, you can draft a follow-up email from saved facts, then open it in your mail app or copy it.
+  The draft mentions a meeting only when you choose an occasion from a card.
   My Network never sends email and remembers up to five signatures on the server.
   AI wording is off by default, and each confirmed request sends only the current subject, message and letter language to your configured provider and counts as one AI call.
   In **Settings → Follow-up calendar**, copy the private ICS link when it appears. You can replace or disable it.
@@ -402,7 +403,10 @@ when available and the current upload limit.
 **Scheduled backups.** Off by default. The owner must accept the retention rule before enabling them.
 Once per calendar month in the installation time zone, the server stores `my-network-YYYY-MM.zip` and its
 whole-file checksum `my-network-YYYY-MM.zip.sha256` in `<data>/backups/scheduled/`. Once a fourth backup is
-complete and checked, only the newest three months are kept. A month the server was off for is skipped.
+complete and checked, the server keeps the newest three verified months. A month the server was off for is skipped.
+The server checks the ZIP against its checksum. It reports and keeps damaged files separately, and the next
+scheduled run makes a fresh backup if this month’s copy is damaged. **Back up now** asks before replacing
+this month’s verified backup and shows its month, size and whether it contains photos.
 If an automatic backup fails for a reason other than server shutdown, the server waits 24 hours before
 retrying, but you can use **Back up now** at any time.
 Turning this off keeps existing backups. Manual downloads are unaffected. To restore, download a backup,
@@ -953,6 +957,7 @@ and `cursor`. Pass `nextCursor` back as `cursor` until it is `null`. Use UUIDv7 
 | Tool | Scope | Inputs | What it does |
 |---|---|---|---|
 | `search_contacts` | read | `query`, `filters`, `tags`, `organization`, `followup`, `sort`, paging | Search either script (up to 200 characters). All supplied tag IDs must match (up to 50). Use an ID for `organization` and `due` or `scheduled` for `followup`. Direct fields override `filters`. |
+| `search_cards` | read | Optional `query`, `status`, `contact`, paging | Find cards, including unlinked drafts, without image bytes. The query allows 200 characters after trimming. Choose `active` (default, excludes archived cards), `draft`, `confirmed` or `archived`. Use a contact ID for `contact`. |
 | `get_contact` | read | `id`, optional `roleId`, paging | Get current and past roles, details, tags, notes, follow-up and card introductions. To continue a role’s titles and details, send its `roleId` and its own `nextCursor` as `cursor`. |
 | `list_organizations` | read | `query`, `kind`, `sort`, paging | Search by keyword (up to 200 characters) or kind and see member counts. |
 | `get_organization` | read | `id`, paging | List members with current and past roles. |
@@ -967,7 +972,7 @@ and `cursor`. Pass `nextCursor` back as `cursor` until it is `null`. Use UUIDv7 
 | `add_tags`, `remove_tags` | write | `personIds`, `tags` | Supply 1–50 people and 1–50 `{name, category}` pairs. Adding creates missing tags. |
 | `merge_roles` | write | `personId`, `keptId`, `mergedId`, `baseUpdatedAt` | Merge roles of one contact. Pass `updatedAt` from `get_contact` as `baseUpdatedAt`. Organization merges are separate. |
 | `undo_merge_roles` | write | `personId`, `mergedId`, `mergeId`, `baseUpdatedAt` | Supply the returned `mergeId` and pass the returned `updatedAt` as `baseUpdatedAt`. Undo stops if the roles changed. |
-| `create_contact` | write | `name`, `roles`, `contacts`, `note`, `tags` | Supply `name.local` or `name.latin`. Other inputs are optional. Up to 50 current roles, 50 titles per role, 50 personal details and 50 tags. No role contacts or extension field. |
+| `create_contact` | write | `name`, `familyName`, `givenName`, `roles`, `contacts`, `note`, `tags` | Supply `name.local` or `name.latin`. Other inputs are optional. Each name part accepts `local` and `latin` (up to 500 characters each). Exports use the parts for a single script only when both are present and match the full name. Up to 50 current roles, 50 titles per role, 50 personal details and 50 tags. No role contacts or extension field. |
 
 `create_contact` saves a separate contact and returns up to 20 matches in `possibleDuplicates` with IDs, names and reasons.
 If the new contact was deleted or merged before the tool could read it back, the result includes `created: true`,
@@ -991,6 +996,7 @@ container, use `docker compose exec my-network mynetwork doctor`. For SQLite res
 | `token list`, `token revoke <id-or-name>` | List includes revoked tokens. Revoke by ID or unique name. |
 | `google status`, `google receive`, `google send-again <person-id>` | Each accepts `--json`. Use the contact ID to resume sending. |
 | `google send` | Prints JSON directly. |
+| `cards` | List local cards, including unlinked drafts. Use `--query <text>` (up to 200 characters after trimming), `--status <status>` (`active` by default, `draft`, `confirmed` or `archived`), `--contact <id>`, `--limit <n>` (1–200, default 50) and `--cursor <cursor>`. Prints one line per card and the next cursor if available. Use `--json` for the same page as `GET /api/cards`. |
 | `export <format>`, `backup [--no-photos]` | Export as `vcf`, `csv`, `google-csv` or `json`. Default files are `contacts.<extension>` and `my-network-backup.zip` (mode 0600). Both accept `--out <file>`, `--out -` for stdout and `--force` to replace a file. |
 | `restore <file> [--yes]` | Inspect a ZIP and restore into an empty installation. `--yes` skips confirmation. |
 | `import <file>` | Preview by default. Use `--encoding <label>` (e.g. `big5`) to override detection and `--apply` to save. `--duplicates skip` (default) skips address book matches and every row in each group of duplicates within the file. `--duplicates new` saves each as a separate contact. A photo can fail after the contact is saved. |

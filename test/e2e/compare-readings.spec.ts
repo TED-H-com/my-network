@@ -123,6 +123,41 @@ for (const language of LANGUAGES) {
 	const start = (page: Page) => button(page, cards.compare.start);
 	const field = (section: Locator, name: RegExp) => section.getByRole("checkbox", { name });
 	const apply = (section: Locator) => button(section, cards.compare.apply);
+	test(`comparison refusals preserve selection and focus in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		await draftCard(installation, "草稿甲");
+		await setUiLanguage(page, language);
+		await page.goto("/cards");
+		await mode(page).press("Enter");
+		const selected = field(page.locator("main"), /草稿甲/);
+		await selected.press("Space");
+		for (const [reason, message] of [
+			["no_provider", cards.manual],
+			["destination_changed", cards.destinationChanged],
+			["not_requested", cards.compare.consent],
+		] as const) {
+			await page.route(
+				"**/api/cards/readings/compare",
+				(route) =>
+					route.fulfill({
+						status: 409,
+						json: {
+							error: {
+								code: reason === "no_provider" ? "not_configured" : "conflict",
+								message: "Refused",
+								details: { reason },
+							},
+						},
+					}),
+				{ times: 1 },
+			);
+			await start(page).press("Enter");
+			await expect(page.getByText(message, { exact: true })).toBeFocused();
+			await expect(selected).toBeChecked();
+		}
+	});
 	test(`compare a draft and a confirmed card, apply only checked fields and undo in ${language}`, async ({
 		page,
 		installation,

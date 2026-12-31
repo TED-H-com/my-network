@@ -24,6 +24,7 @@ import {
 	useConfirm,
 } from "../../ui/index.ts";
 import { Alert, sharedFailure } from "../../ui/recoveryFocus.tsx";
+import { LimitButton, TextLimitScope } from "../../ui/textLimits.tsx";
 import { byCategory } from "./logic.ts";
 import { linkStyle, Problem, Status, useOnline } from "./Shared.tsx";
 
@@ -220,13 +221,13 @@ function TagFields({ editor }: { editor: TagEditor }) {
 					{t("common.cancel")}
 				</Button>
 				{changed || missing ? (
-					<Button disabled={invalid || !online} loading={save.isPending} onClick={submit}>
+					<LimitButton disabled={invalid || !online} loading={save.isPending} onClick={submit}>
 						{t(missing ? "overview.createFromDraft" : "overview.overwriteTag")}
-					</Button>
+					</LimitButton>
 				) : (
-					<Button type="submit" disabled={invalid || !online} loading={save.isPending}>
+					<LimitButton type="submit" disabled={invalid || !online} loading={save.isPending}>
 						{t("overview.save")}
-					</Button>
+					</LimitButton>
 				)}
 			</div>
 		</form>
@@ -333,7 +334,9 @@ function TagForm(props: TagFormProps) {
 	const editor = useTagForm(props);
 	return (
 		<fieldset disabled={editor.busy} className="min-w-0 space-y-3 py-3">
-			<TagFields editor={editor} />
+			<TextLimitScope>
+				<TagFields editor={editor} />
+			</TextLimitScope>
 			{props.item && !editor.changed && <TagActions item={props.item} editor={editor} />}
 		</fieldset>
 	);

@@ -29,6 +29,14 @@ async function signOut(page: Page) {
 	await expect(page).toHaveURL("/login");
 }
 
+// On a wide screen Settings shows every section, and the scheduled-backup panel asks for its status
+// only after the storage facts arrive. Wait for it before the session expires: a read still on its way
+// would meet the expired session first and end it before the action under test.
+async function settingsRead(page: Page) {
+	if ((page.viewportSize()?.width ?? 0) >= 768)
+		await expect(page.getByRole("region", { name: "定期備份", exact: true })).toBeVisible();
+}
+
 async function createPerson({ api }: Installation) {
 	return personDetailSchema.parse(
 		await (
@@ -231,6 +239,7 @@ test("a Settings draft survives expiry in another tab and is discarded by explic
 	await page.goto("/settings?section=tokens");
 	const field = page.getByLabel("權杖名稱");
 	await field.fill("Draft name");
+	await settingsRead(page);
 	await context.clearCookies();
 	await button(other, "儲存").click();
 	await expect(login(other)).toBeVisible();
@@ -256,6 +265,7 @@ test("an expired Settings submission waits for a manual retry", async ({
 	await page.goto("/settings?section=tokens");
 	const field = page.getByLabel("權杖名稱");
 	await field.fill("Draft token");
+	await settingsRead(page);
 	await context.clearCookies();
 	await button(page, "建立權杖").click();
 	await signIn(page);

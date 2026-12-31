@@ -25,6 +25,7 @@ import {
 	useToast,
 } from "../../ui/index.ts";
 import { Alert } from "../../ui/recoveryFocus.tsx";
+import { LimitButton, TextLimitScope } from "../../ui/textLimits.tsx";
 import { Contacts, FollowFields, Pair, RoleFields, useRowRemovalFocus } from "./Fields.tsx";
 import { changedFields, editorChecks, MAX_ROLES, newRole, snapshot, updateRole } from "./model.ts";
 import { NamePartsNotice } from "./NameParts.tsx";
@@ -255,13 +256,13 @@ function EditorActions({ editor }: { editor: PersonEditor }) {
 						{t("common.cancel")}
 					</Button>
 				)}
-				<Button
+				<LimitButton
 					type="submit"
 					disabled={!online || !!problem || reading || !!latest}
 					loading={save.isPending}
 				>
 					{t("people.save")}
-				</Button>
+				</LimitButton>
 			</div>
 		</div>
 	);
@@ -452,7 +453,7 @@ function Form(props: Props) {
 	const editor = usePersonEditor(props);
 	const actions = useEditorScrollPadding(editor.save.error);
 	const { edit, change, save, cancel, problem, online, latest, close } = editor;
-	const form = (
+	const content = (
 		<form
 			className="mx-auto max-w-3xl space-y-4 [overflow-wrap:anywhere]"
 			onSubmit={(event) => {
@@ -480,6 +481,7 @@ function Form(props: Props) {
 			</div>
 		</form>
 	);
+	const form = <TextLimitScope>{content}</TextLimitScope>;
 	return close ? (
 		<Dialog open title={t("people.setReminder")} onClose={close} dismissible={!save.isPending}>
 			{form}

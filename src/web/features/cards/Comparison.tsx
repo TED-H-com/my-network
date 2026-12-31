@@ -149,6 +149,24 @@ function Result({ item, refresh }: { item: ComparisonItem; refresh: Refresh }) {
 				</Link>
 			</h2>
 			<p role="status">{progress(t, item)}</p>
+			{item.omittedQrCodes?.map(({ codeId, limit }) => {
+				const code = card.data?.codes.find((entry) => entry.id === codeId);
+				return (
+					<details key={codeId} className="text-sm">
+						<summary className="min-h-11 cursor-pointer font-medium">
+							{t("cards.qrTextOmitted", { limit })}
+						</summary>
+						{code && (
+							<>
+								<strong>
+									{t(`capture.${code.side}`)} · {code.format}
+								</strong>
+								<p className="whitespace-pre-wrap wrap-anywhere">{code.text}</p>
+							</>
+						)}
+					</details>
+				);
+			})}
 			{item.status === "done" && <Changes current={item} refresh={refresh} />}
 		</Card>
 	);

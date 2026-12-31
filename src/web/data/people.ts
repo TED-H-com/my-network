@@ -37,7 +37,7 @@ export const peopleApi = {
 		headers.set("X-AI-Destination", api.wordingDestination(destination));
 		return request("/api/followup/wording", api.wordingSchema, { ...init, headers });
 	},
-	signatures: () => request(signaturePath, api.followupSignaturesSchema),
+	signatures: () => request(signaturePath, api.signatureHistorySchema),
 	updateSignatures: (text: string | null) =>
 		request(
 			signaturePath,

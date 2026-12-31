@@ -4,7 +4,7 @@ import { googleStatusSchema } from "../../src/shared/google.ts";
 import { timestamp } from "../../src/web/i18n/format.ts";
 import { LANGUAGES, setUiLanguage } from "./support/a11y.ts";
 import { expect, type Installation, test } from "./support/fixtures.ts";
-import { expectNoHorizontalOverflow } from "./support/layout.ts";
+import { expectNoHorizontalOverflow, expectTouchTarget } from "./support/layout.ts";
 
 test.use({ google: true });
 const settings = "/settings?section=google";
@@ -121,6 +121,7 @@ for (const language of LANGUAGES) {
 		await expectNoHorizontalOverflow(page);
 		await button(page, preview).press("Enter");
 		await expect(link).toBeVisible();
+		await expectTouchTarget(link);
 		await expect(stopped).toHaveCount(0);
 		await expect(empty).toHaveCount(0);
 	});

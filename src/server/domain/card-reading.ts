@@ -40,7 +40,7 @@ export async function readPreparedCard(
 		const picture = await ctx.blobs.get(side.cropped_sha ?? side.original_sha);
 		images.push({ mime: "image/jpeg", bytes: (await toModelImage(picture)).bytes });
 	}
-	const qr = await cardQrFacts(ctx.db, cardId);
+	const { facts: qr, omittedQrCodes } = await cardQrFacts(ctx.db, cardId);
 	const { language } = await readSetting(ctx.db, "preferences");
 	const llm = meteredLLM(evalOwner ?? ctx, evalOwner ? "eval" : "card_read", {
 		...settings,
@@ -78,7 +78,16 @@ export async function readPreparedCard(
 		// Settings can change while images load. Dispatch only through the already pinned adapter.
 		if (destination && !sameAiServer(await getAiSettingsView(ctx), destination))
 			return "destination_changed" as const;
-		return await readCard(llm, { images, language, ...(hasQrFacts(qr) ? { qr } : {}), signal });
+		const result = await readCard(llm, {
+			images,
+			language,
+			...(hasQrFacts(qr) ? { qr } : {}),
+			signal,
+		});
+		return {
+			...result,
+			extraction: { ...result.extraction, ...(omittedQrCodes.length > 0 && { omittedQrCodes }) },
+		};
 	} catch (error) {
 		if (stale.signal.aborted && !run.signal.aborted) return null;
 		throw error;
