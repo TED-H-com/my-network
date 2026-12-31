@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { type RecordingLlm, recordingLlm } from "../../../test/helpers/llm.ts";
 import {
 	contact,
+	everyWord,
 	identity,
 	ouyang,
 	PRIVATE,
@@ -9,6 +10,7 @@ import {
 	wangDaming,
 } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { readsTable } from "../../../test/helpers/staging.ts";
 import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
 import { rejection, useMockUpstream } from "../../../tools/mock-upstream/testkit.ts";
 import { type AskResult, askRequestSchema } from "../../shared/api.ts";
@@ -268,12 +270,6 @@ describe("asking for people in your own words", () => {
 		expect(result.query).toMatchObject({ q: "林小美", any: [], tagIds: [], sort: "name" });
 		expect(found(result)).toEqual(["林小美"]);
 
-		// A long question is cut to what the keyword search takes, not refused.
-		const long = `林小美 ${"很".repeat(300)}`;
-		const cut = await ask(recordingLlm(unread), long);
-		expect(cut.query.q).toBe(long.slice(0, 200));
-		expect(found(cut)).toEqual([]);
-
 		// Filters win over the model's own doubt: they are shown, and the owner can remove them.
 		const doubtful = await ask(
 			recordingLlm(answer({ isSearch: false, keywords: groups(["台中"]) })),
@@ -281,6 +277,51 @@ describe("asking for people in your own words", () => {
 		);
 		expect(doubtful.fallback).toBe(false);
 		expect(found(doubtful)).toEqual(["林小美"]);
+	});
+
+	it("requires the thirteenth word in a fallback search", async () => {
+		await open();
+		await add(person({ local: everyWord.query }));
+		await add(person({ local: everyWord.other }));
+		const result = await ask(recordingLlm(answer({ isSearch: false })), everyWord.query);
+		expect(found(result)).toEqual([everyWord.query]);
+	});
+
+	it("searches at the fallback limit and refuses a longer question before reading people", async () => {
+		await open();
+		const exact = `${"林".repeat(198)}𠮷`;
+		await add(person({ local: "星星" }, { note: exact }));
+		let searches = 0;
+		ctx = {
+			...ctx,
+			db: ctx.db.withPlugin({
+				transformQuery({ node }) {
+					if (readsTable("person")(node)) searches++;
+					return node;
+				},
+				async transformResult({ result }) {
+					return result;
+				},
+			}),
+		};
+		const unread = () => recordingLlm(answer({ isSearch: false }));
+		await expect(ask(unread(), exact)).resolves.toMatchObject({
+			fallback: true,
+			query: { q: exact },
+			people: { total: 1, items: [{ name: { local: "星星" } }] },
+		});
+		expect(searches).toBeGreaterThan(0);
+		searches = 0;
+		for (const question of [`${exact}甲`, `${"林".repeat(199)}𠮷`]) {
+			await expect(ask(unread(), question)).rejects.toMatchObject({
+				code: "bad_request",
+				details: { reason: "ask_fallback_length", limit: 200 },
+			});
+			expect(searches).toBe(0);
+		}
+		await expect(
+			ask(recordingLlm(answer({ keywords: groups(["星星"]) })), `${exact}甲`),
+		).resolves.toMatchObject({ fallback: false, people: { total: 1 } });
 	});
 
 	it("gives the provider today's date where the owner lives, their language and their tags, most used first", async () => {
@@ -386,6 +427,45 @@ describe("the filters a reading becomes", () => {
 		});
 	});
 
+	it("rejects an oversized tag filter before querying and keeps exactly 50 tags", () => {
+		const known = Array.from({ length: 51 }, (_, i) => ({ name: `Test ${i}`, id: `t-${i}` }));
+		const find = (count: number) =>
+			queryFromReading(
+				{ ...reading, tags: known.slice(0, count).map(({ name }) => name) },
+				known,
+				20,
+			);
+		expect(find(50).tagIds).toEqual(known.slice(0, 50).map(({ id }) => id));
+		expect(() => find(51)).toThrowError(
+			expect.objectContaining({
+				code: "upstream_failed",
+				details: { reason: "ask_tags", limit: 50 },
+			}),
+		);
+	});
+
+	it("counts an ambiguous tag only once when the same keyword is present", () => {
+		const keywords = Array.from({ length: 7 }, (_, i) => [`group${i}`]);
+		keywords.push(["vip"]);
+		expect(queryFromReading({ ...reading, tags: ["ＶＩＰ"], keywords }, tags, 20).any).toEqual(
+			keywords,
+		);
+	});
+
+	it("includes ambiguous tags in the interpretation group limit", () => {
+		const keywords = Array.from({ length: 8 }, (_, i) => [`group${i}`]);
+		const withTag = { ...reading, tags: ["VIP"], keywords };
+		expect(
+			queryFromReading({ ...withTag, keywords: keywords.slice(1) }, tags, 20).any,
+		).toHaveLength(8);
+		expect(() => queryFromReading(withTag, tags, 20)).toThrowError(
+			expect.objectContaining({
+				code: "upstream_failed",
+				details: { reason: "ask_groups", limit: 8 },
+			}),
+		);
+	});
+
 	it("leaves a date out when the reading has none", () => {
 		const query = queryFromReading(
 			{
@@ -451,6 +531,39 @@ describe("asking through the configured provider", () => {
 			responseStatus: 200,
 		});
 	});
+
+	const words = (n: number) => Array.from({ length: n }, (_, i) => `星團${i}`);
+	it.each([
+		["ask_word_length", 60, (n: number) => [["長".repeat(n)]]],
+		["ask_alternatives", 8, (n: number) => [words(n)]],
+		["ask_groups", 8, (n: number) => words(n).map((word) => [word])],
+		["ask_summary_length", 300, () => [["王"]]],
+	] as const)(
+		"uses the interpretation limit and refuses the whole reply beyond it for %s",
+		async (reason, limit, makeGroups) => {
+			const ctx = await open();
+			const summary = (n: number) => (reason === "ask_summary_length" ? "讀".repeat(n) : "搜尋");
+			const read = (n: number) => {
+				mock().control.enqueue({
+					value: answer({
+						keywords: groups(...makeGroups(n)),
+						understood: summary(n),
+						organizationKinds: ["association"],
+					}),
+				});
+				return askPeople(ctx, askRequestSchema.parse({ question: "誰在協會？" }));
+			};
+			await expect(read(limit)).resolves.toMatchObject({
+				query: { any: makeGroups(limit) },
+				understood: summary(limit),
+			});
+			await expect(read(limit + 1)).rejects.toMatchObject({
+				code: "upstream_failed",
+				details: { reason, limit },
+			});
+			expect(mock().control.requests).toHaveLength(2);
+		},
+	);
 
 	it("tries a failing provider once more and then reports the failure", async () => {
 		const ctx = await open();

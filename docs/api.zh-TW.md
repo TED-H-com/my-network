@@ -134,7 +134,8 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 
 **請求**
 
-- `GET /api/people` 的篩選條件皆可省略。可用 `q`（最多 200 個字元，取前 12 個不重複的詞）、`organizationId`、以逗號分隔的 `tagIds`（須全部符合，最多 50 個）或 `orgKinds`（最多 8 種[類型](../src/shared/vocab.ts)）。
+- `GET /api/people` 的篩選條件皆可省略。可用 `q`（去除頭尾空白後最多 200 個 Unicode 碼位）、`organizationId`、以逗號分隔的 `tagIds`（須全部符合，最多 50 個）或 `orgKinds`（最多 8 種[類型](../src/shared/vocab.ts)）。
+- `q` 以空白分隔，每個不重複的詞都要符合，依條件匯出時也一樣。
 - `any` 須符合每一組關鍵字，以逗號分隔各組（最多 8 組）。組內任一詞符合即可，請用垂直線（`%7C`）分隔，每組最多 8 個詞，每詞最多 80 個字元。
 - `status`（active、archived）、`self`（exclude、include、only）、`followup`（any、due、scheduled）、`face`（any、with、without）及 `sort`（name、recent、added、last_contacted、followup）都預設為第一項。`added` 依建立時間由新到舊排列，同時建立時依姓名、ID 排列。`recent` 使用最後更新時間。
 - 日期格式為 `YYYY-MM-DD`。已確認名片的收件日期（`receivedFrom` 到 `receivedTo`）和最後聯絡日期（`contactedFrom` 到 `contactedTo`）都包含起訖日。`notContactedSince` 會找出沒有聯絡日期或最後聯絡日期早於指定日期的聯絡人。
@@ -382,8 +383,10 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 
 **請求**
 
-- `ask` 傳 `question`（去除頭尾空白後 1–500 個字元）和 `limit?`（1–200，預設 50），回傳 `query`、`understood`、`fallback` 及 `people`。
-- AI 未辨識出搜尋意圖也找不到能縮小範圍的條件時，`fallback` 為 true，會將前 200 個字元當作 `q`。未設定供應商時回傳 409 `not_configured`。
+- `ask` 傳 `question`（去除頭尾空白後 1–500 個 UTF-16 碼元）和 `limit?`（1–200，預設 50），回傳 `query`、`understood`、`fallback` 及 `people`。
+- AI 未辨識出搜尋意圖也找不到能縮小範圍的條件時，`fallback` 為 true，會將完整問題當作 `q`。超過 200 個 UTF-16 碼元時，伺服器會請你縮短問題（400 `bad_request`，原因 `ask_fallback_length`）。未設定供應商時回傳 409 `not_configured`。
+- AI 提供的任一關鍵字超過 60 個 UTF-16 碼元（`ask_word_length`）、同一組有超過 8 種不同寫法（`ask_alternatives`）、關鍵字超過 8 組（`ask_groups`）、篩選標籤超過 50 個（`ask_tags`），或摘要超過 300 個碼元（`ask_summary_length`），就會拒絕整份解讀（502 `upstream_failed`）。先整理空白，並略過空白或範圍過廣的關鍵字。
+- 這兩類超限錯誤都會在 `details.reason` 指出原因，並在 `details.limit` 提供上限數值。此時已呼叫 AI，但未搜尋聯絡人。
 
 ## 總覽
 

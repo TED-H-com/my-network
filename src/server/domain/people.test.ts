@@ -19,6 +19,7 @@ import { archivePerson, deletePerson } from "./lifecycle.ts";
 import { mergePeople } from "./merge.ts";
 import {
 	emptyFilter,
+	filterFromQuery,
 	findPeopleIds,
 	getPerson,
 	getSelf,
@@ -322,6 +323,32 @@ describe("the contact list and keyword search", () => {
 		expect(await names({ q: "_ %" })).toHaveLength(2);
 		expect(await names({ q: "100%" })).toEqual([]);
 		expect(await names()).toHaveLength(2);
+	});
+
+	it("runs one matching statement with 100 word conditions at the query limit", async () => {
+		const words = Array.from({ length: 100 }, (_, i) => String.fromCharCode(0xac00 + i));
+		const q = `${words.join(" ")}星`;
+		expect(q).toHaveLength(200);
+		// Ordinary q counts Unicode code points. The Ask fallback has a UTF-16 boundary.
+		expect(peopleQuerySchema.parse({ q: "𠮷".repeat(200) }).q).toBe("𠮷".repeat(200));
+		expect(peopleQuerySchema.safeParse({ q: `${q}字` }).success).toBe(false);
+		const query = peopleQuerySchema.parse({ q });
+		const wanted = await add(person({ local: "甲" }, { note: q }));
+		await add(person({ local: "乙" }, { note: q.slice(0, -1) }));
+		const statements: string[] = [];
+		const db = ctx.db.withPlugin({
+			transformQuery({ node, queryId }) {
+				if (readsTable("person")(node))
+					statements.push(ctx.db.getExecutor().compileQuery(node, queryId).sql);
+				return node;
+			},
+			async transformResult({ result }) {
+				return result;
+			},
+		});
+		expect(await findPeopleIds({ ...ctx, db }, filterFromQuery(query))).toEqual([wanted]);
+		expect(statements).toHaveLength(1);
+		expect(statements[0]?.match(/"search_text" like /gi)).toHaveLength(100);
 	});
 
 	it("splits what is typed into folded terms", () => {

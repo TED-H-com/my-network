@@ -406,12 +406,15 @@ const splitList = (value: unknown, separator: string): unknown =>
 				.filter((part) => part !== "")
 		: value;
 
+export const MAX_PEOPLE_TAG_FILTERS = 50;
+
 /** A list written in a query string as `a,b,c`. */
 const csvList = z.preprocess(
 	(value) => splitList(value, ","),
-	z.array(z.string()).max(50).default([]),
+	z.array(z.string()).max(MAX_PEOPLE_TAG_FILTERS).default([]),
 );
 
+export const MAX_PEOPLE_QUERY_LENGTH = 200;
 export const MAX_KEYWORD_GROUPS = 8;
 export const MAX_ALTERNATIVES = 8;
 
@@ -465,7 +468,7 @@ export const PEOPLE_SORTS = ["name", "recent", "added", "last_contacted", "follo
 
 export const peopleQuerySchema = z.object({
 	/** Keywords. Every word must appear somewhere in what is stored about the person. */
-	q: z.string().trim().max(200).default(""),
+	q: z.string().trim().max(MAX_PEOPLE_QUERY_LENGTH).default(""),
 	/** People who carry all of these tags. */
 	tagIds: csvList,
 	/** Keyword groups: every group must be found, by any one of its words. */

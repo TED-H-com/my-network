@@ -10,6 +10,15 @@ export const errorsZh = {
 	backupRow: "備份中有一筆資料超過 {limit} 的上限。請檢查過大的紀錄後再試。",
 	backupPicture: "備份中有圖片超過 {limit} 的上限。請取消勾選「包含圖片」後再試。",
 	backupManifest: "備份清單超過 {limit} 的上限。請取消勾選「包含圖片」後再試。",
+	ask: {
+		ask_fallback_length: "問題超過約 {limit} 字，無法用整句當關鍵字搜尋。請縮短問題再試一次。",
+		ask_word_length: "AI 提供的關鍵字有一個超過約 {limit} 字，這次沒有搜尋。請換個說法再試一次。",
+		ask_alternatives:
+			"AI 為同一組關鍵字提供超過 {limit} 種寫法，這次沒有搜尋。請換個說法再試一次。",
+		ask_tags: "AI 提供的篩選標籤超過 {limit} 個，這次沒有搜尋。請換個說法再試一次。",
+		ask_groups: "AI 提供的關鍵字超過 {limit} 組，這次沒有搜尋。請換個說法再試一次。",
+		ask_summary_length: "AI 的搜尋摘要超過約 {limit} 字，這次沒有搜尋。請換個說法再試一次。",
+	},
 	researchLimits: {
 		entries: "AI 的回覆超過 512 個項目，整份回覆都沒有使用。請重新查詢。",
 		text: "AI 的回覆太長（超過約 65,536 字），整份回覆都沒有使用。請重新查詢。",
@@ -151,6 +160,20 @@ export const errorsEn = {
 		"A backup picture exceeds the {limit} limit. Clear “Include pictures” and try again.",
 	backupManifest:
 		"The backup manifest exceeds the {limit} limit. Clear “Include pictures” and try again.",
+	ask: {
+		ask_fallback_length:
+			"The question has more than about {limit} characters, so it cannot be searched in full as keywords. Ask a shorter question.",
+		ask_word_length:
+			"One AI keyword has more than about {limit} characters. No search ran. Please rephrase the question.",
+		ask_alternatives:
+			"The AI gave more than {limit} alternatives for one keyword. No search ran. Please rephrase the question.",
+		ask_tags:
+			"The AI gave more than {limit} tag filters. No search ran. Please rephrase the question.",
+		ask_groups:
+			"The AI gave more than {limit} keyword groups. No search ran. Please rephrase the question.",
+		ask_summary_length:
+			"The AI summary has more than about {limit} characters. No search ran. Please rephrase the question.",
+	},
 	researchLimits: {
 		entries: "The answer had more than 512 items, so none of it was used. Try again.",
 		text: "The answer was too long (more than about 65,536 characters), so none of it was used. Try again.",

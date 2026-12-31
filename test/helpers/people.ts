@@ -60,6 +60,10 @@ export function person(
 	};
 }
 
+/** Only the thirteenth word distinguishes the two contacts. */
+const sharedWords = "台 北 桃 園 新 竹 苗 栗 彰 化 台中 台南";
+export const everyWord = { query: `${sharedWords} 高雄`, other: `${sharedWords} 屏東` };
+
 export function personWithTags(latin: string, count: number): PersonEdit {
 	return person(
 		{ latin },

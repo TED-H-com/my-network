@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
 	MAX_ALTERNATIVES,
 	MAX_KEYWORD_GROUPS,
+	MAX_PEOPLE_TAG_FILTERS,
 	MAX_QUESTION_LENGTH,
 	PEOPLE_SORTS,
 } from "../../shared/api.ts";
@@ -206,13 +207,37 @@ export function questionPrompt(input: QuestionPromptInput): string {
 const MAX_WORD = 60;
 const MAX_UNDERSTOOD = 300;
 
+function interpretationLimit(reason: string, limit: number, message: string): never {
+	throw new AppError("upstream_failed", `${message} No search ran. Please rephrase the question.`, {
+		details: { reason, limit },
+	});
+}
+
+export function checkGroupCount(count: number): void {
+	if (count > MAX_KEYWORD_GROUPS)
+		interpretationLimit(
+			"ask_groups",
+			MAX_KEYWORD_GROUPS,
+			`The AI returned more than ${MAX_KEYWORD_GROUPS} keyword groups.`,
+		);
+}
+
+export function checkTagCount(count: number): void {
+	if (count > MAX_PEOPLE_TAG_FILTERS)
+		interpretationLimit(
+			"ask_tags",
+			MAX_PEOPLE_TAG_FILTERS,
+			`The AI returned more than ${MAX_PEOPLE_TAG_FILTERS} tag filters.`,
+		);
+}
+
 function cleanWord(text: string): string {
-	return text.normalize("NFC").replace(/\s+/g, " ").trim().slice(0, MAX_WORD).trim();
+	return text.normalize("NFC").replace(/\s+/g, " ").trim();
 }
 
 /** One ASCII character matches nearly everyone; a single Chinese character is a real search. */
-function tooBroad(word: string): boolean {
-	return matchKey(word) === "" || /^[\x21-\x7e]$/.test(word);
+function tooBroad(word: string, key: string): boolean {
+	return key === "" || /^[\x21-\x7e]$/.test(word);
 }
 
 function cleanDate(text: string): string | null {
@@ -250,6 +275,13 @@ export function finishQuestion(value: unknown, options: FinishOptions): Question
 		});
 	}
 	const answer = parsed.data;
+	const understood = answer.understood.replace(/\s+/g, " ").trim();
+	if (understood.length > MAX_UNDERSTOOD)
+		interpretationLimit(
+			"ask_summary_length",
+			MAX_UNDERSTOOD,
+			`The AI summary has more than about ${MAX_UNDERSTOOD} characters.`,
+		);
 
 	const known = new Map<string, string>();
 	for (const name of options.tags) {
@@ -272,14 +304,28 @@ export function finishQuestion(value: unknown, options: FinishOptions): Question
 		for (const raw of words) {
 			const word = cleanWord(raw);
 			const key = matchKey(word);
-			if (tooBroad(word) || keys.has(key)) continue;
+			// Empty or overly broad words ask for nothing. Dropping them is intentional,
+			// so only distinct, meaningful alternatives count toward the limits.
+			if (tooBroad(word, key)) continue;
+			if (word.length > MAX_WORD)
+				interpretationLimit(
+					"ask_word_length",
+					MAX_WORD,
+					`An AI keyword has more than about ${MAX_WORD} characters.`,
+				);
+			if (keys.has(key)) continue;
 			keys.add(key);
 			group.push(word);
-			if (group.length === MAX_ALTERNATIVES) break;
+			if (group.length > MAX_ALTERNATIVES)
+				interpretationLimit(
+					"ask_alternatives",
+					MAX_ALTERNATIVES,
+					`The AI returned more than ${MAX_ALTERNATIVES} alternatives in one group.`,
+				);
 		}
 		const signature = [...keys].sort().join("\n");
 		if (group.length === 0 || seenGroups.has(signature)) return;
-		if (keywords.length === MAX_KEYWORD_GROUPS) return;
+		checkGroupCount(keywords.length + 1);
 		seenGroups.add(signature);
 		keywords.push(group);
 	};
@@ -301,7 +347,7 @@ export function finishQuestion(value: unknown, options: FinishOptions): Question
 
 	return {
 		isSearch: answer.isSearch,
-		understood: answer.understood.replace(/\s+/g, " ").trim().slice(0, MAX_UNDERSTOOD),
+		understood,
 		keywords,
 		tags,
 		organizationKinds: [...new Set(answer.organizationKinds)],

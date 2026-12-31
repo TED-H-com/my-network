@@ -232,7 +232,9 @@ Node 預設監聽 `127.0.0.1`。Compose 預設也只在主機的這個位址開�
   關鍵字同時搜尋中英文、電話、電子郵件與備註。可依標籤、組織類型、日期、提醒、人臉篩選，也可以用一句話
   發問，由 AI 轉成同樣的篩選條件。你還能用一張人臉照片找人。搜尋和檢查重複聯絡人時，繁簡中文可互相比對，原文保持不變。
   升級後若搜尋鍵的產生方式有變，或每次還原備份後，系統都會自動重建搜尋鍵。
-  這個瀏覽器會保留「搜尋」中最近 8 筆不重複的關鍵字搜尋與提問。重複的項目會移到最前面。關鍵字最多 200 字，問題最多 500 字。AI 未判定為搜尋且找不到可用的篩選條件時，會用前 200 字搜尋。
+  這個瀏覽器會保留「搜尋」中最近 8 筆不重複的關鍵字搜尋與提問。重複的項目會移到最前面。以空白分隔的每個詞都要符合，依條件匯出時也一樣。
+  關鍵字總長度上限約 200 字，問題約 500 字。AI 未判定為搜尋且找不到可用的篩選條件時，會用完整問題的每個詞搜尋。超過約 200 字時，會請你縮短問題。
+  AI 最多可提供 8 組關鍵字，每組最多 8 種寫法，篩選標籤最多 50 個，每個關鍵字上限約 60 字，摘要約 300 字。超過任一上限就不會搜尋，問題會保留在欄位中，方便你修改。
 - **輸出。** 每個身分的數位名片有三種版型（經典、現代、極簡），可顯示原文、拉丁字母或兩者並列。安裝後可輸出 SVG、PNG（300 或
   600 dpi）或附裁切線的列印頁。QR code 放不下完整的 vCard 時，會先移除社群帳號、「其他」聯絡方式與傳真，再移除網站和地址，
   接著移除部門，姓名、組織和職稱也各只保留一種文字。最精簡的版本保留姓名、組織（若有）、現任職稱、
@@ -768,7 +770,7 @@ curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
 
 | 工具 | 權限 | 輸入 | 用途 |
 |---|---|---|---|
-| `search_contacts` | read | `query`、`filters`、`tags`、`organization`、`followup`、`sort`、分頁 | 搜尋兩種文字（最多 200 字）。最多 50 個標籤 ID，全部都要符合。組織用 ID，提醒可選 `due` 或 `scheduled`。個別欄位會覆寫 `filters`。 |
+| `search_contacts` | read | `query`、`filters`、`tags`、`organization`、`followup`、`sort`、分頁 | 搜尋兩種文字，每個詞都要符合（總長度上限約 200 字）。最多 50 個標籤 ID，全部都要符合。組織用 ID，提醒可選 `due` 或 `scheduled`。個別欄位會覆寫 `filters`。 |
 | `search_cards` | read | 選填 `query`、`status`、`contact`、分頁 | 搜尋名片，包含尚未連結聯絡人的草稿，結果不含圖片內容。搜尋文字去除前後空白後最多 200 字。狀態可選 `active`（預設，排除已封存的名片）、`draft`、`confirmed` 或 `archived`。`contact` 請填聯絡人 ID。 |
 | `get_contact` | read | `id`、選填 `roleId`、分頁 | 查看現任與過去的身分、聯絡方式、標籤、備註、提醒與名片的引介資訊。要繼續讀取某個身分的職稱與聯絡方式，請傳入 `roleId` 並將該身分的 `nextCursor` 填入 `cursor`。 |
 | `list_organizations` | read | `query`、`kind`、`sort`、分頁 | 依關鍵字（最多 200 字）或類型搜尋組織，查看成員人數。 |
@@ -777,7 +779,7 @@ curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
 | `get_dashboard` | read | `{}` | 查看統計、到期與即將到期的提醒、近期聯絡人與各類待確認件數。 |
 | `get_google_sync_status` | read | `{}` | 查看 Google 連線、傳送對象、上次傳送與接收結果、待匯入筆數與預覽時間、Google 待確認件數與停止傳送人數。 |
 | `get_ai_usage` | read | 選填 `month`（`YYYY-MM`，預設本月） | 查看各用途與模型的用量、額度，以及截至指定月份的 12 個月總數。 |
-| `ask_contacts` | write | `question`（1–500 字）、`limit` | AI 搜尋會計費。要在本機翻頁，請呼叫 `search_contacts`，將回傳的 `query` 填入 `filters`，將 `people.nextCursor` 填入 `cursor`，不必再呼叫 AI。 |
+| `ask_contacts` | write | `question`（1–500 字）、`limit` | AI 搜尋會計費。AI 未辨識出搜尋意圖也找不到篩選條件時，會用完整問題搜尋。超過約 200 字時，請縮短問題再問一次。AI 解讀超限時會拒絕整份解讀。要在本機翻頁，請呼叫 `search_contacts`，將回傳的 `query` 填入 `filters`，將 `people.nextCursor` 填入 `cursor`，不必再呼叫 AI。 |
 | `log_contact` | write | `personId`、選填 `date` | 記錄聯絡日期，預設為安裝環境所在時區的今天。 |
 | `set_followup` | write | `personId`、`date`、選填 `note` | 設定提醒日期，傳入 `"date": null` 可清除日期。省略 `note` 保留備註，傳入 `""` 清除，傳入新文字則取代。 |
 | `append_note` | write | `personId`、不可空白的 `text` | 追加註明日期的段落，合併後的備註不得超過 20,000 字。 |
@@ -818,7 +820,7 @@ curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
 | `release-check` | 查詢 GitHub 上最新的正式版本，不必啟動伺服器。成功時輸出一行，結束碼為 0。失敗時將訊息寫入標準錯誤輸出，結束碼為 1。 |
 | `doctor [--json] [--check-ai]` | 選用 AI 連線測試可能產生費用。 |
 
-**匯出選項。** 可用 `--query`、`--any`、可重複的 `--tag`、`--tag-ids`、`--organization`、`--org-kinds`、
+**匯出選項。** 可用 `--query`（每個詞都要符合，總長度上限約 200 字）、`--any`、可重複的 `--tag`、`--tag-ids`、`--organization`、`--org-kinds`、
 `--status`、`--self`、`--followup`、`--face`、`--received-from`、`--received-to`、`--contacted-from`、
 `--contacted-to` 和 `--not-contacted-since` 篩選，用 `--sort` 排序。
 用 `--ids` 依序列出 ID（逗號分隔）時，只套用 `--status` 和 `--self` 篩選。

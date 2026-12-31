@@ -82,6 +82,10 @@ export function errorText(
 			count: Number(details.count),
 		});
 	}
+	if (Object.hasOwn(errorsZh.ask, reason ?? "") && typeof details.limit === "number") {
+		const key = reason as keyof typeof errorsZh.ask;
+		return t(`errors.ask.${key}`, { limit: details.limit });
+	}
 	if (Object.hasOwn(errorsZh.research, reason ?? "")) {
 		const key = reason as keyof typeof errorsZh.research;
 		return t(`errors.research.${key}`);
