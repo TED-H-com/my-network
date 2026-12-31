@@ -456,10 +456,11 @@ it("sends a shared work email move once after taking a sibling deletion", async 
 async function mergeBeforeSend(
 	contacts: ReturnType<typeof contact>[],
 	fields: Record<string, unknown>,
+	identities: ReturnType<typeof identity>[] = [],
 ) {
 	const { ctx, connect, control } = fixture();
 	await connect();
-	const edit = person({ latin: "Wren" }, { contacts });
+	const edit = person({ latin: "Wren" }, { contacts, identities });
 	const { id } = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
 	const name = "people/wren";
 	control.google.edit(name, {
@@ -484,6 +485,91 @@ async function checkMergeSend(name: string, expected: Record<string, unknown>, w
 	expect(await send()).toMatchObject({ unchanged: 1, updated: 0, conflicts: 0, created: 0 });
 	expect(writes()).toHaveLength(write ? 1 : 0);
 }
+
+const sitePair = {
+	roleType: "Team",
+	kind: "website",
+	key: "urls",
+	review: "websites",
+	local: "https://example.test/#/team",
+	remote: "https://example.test/#/profile",
+} as const;
+const emailPair = {
+	roleType: "Team",
+	kind: "email",
+	key: "emailAddresses",
+	review: "emails",
+	local: "same@example.test",
+	remote: "same@example.test",
+} as const;
+it.each([
+	{ ...sitePair, relabel: null },
+	{ ...sitePair, relabel: "home" },
+	{ ...emailPair, relabel: null },
+	// The raw Google type can exactly match the role, while the imported
+	// personal row uses a translated label. The recorded owner still wins.
+	{ ...emailPair, roleType: "home", relabel: null },
+	{ ...emailPair, relabel: "Team" },
+	{ ...emailPair, local: "Wren@example.test", remote: "wren@example.test", relabel: null },
+	{
+		kind: "phone",
+		roleType: "Team",
+		key: "phoneNumbers",
+		review: "phones",
+		local: "+12025550141",
+		remote: "+1 202 555 0141",
+		relabel: null,
+	},
+] as const)(
+	"takes the imported $kind deletion without removing a similar role detail ($local, $roleType, relabel $relabel)",
+	async ({ kind, key, review, local, remote, roleType, relabel }) => {
+		const { ctx, control } = fixture();
+		let imported = { type: !relabel && local === remote ? roleType : "Profile", value: remote };
+		const role = identity({ latin: "Fable" }, [], {
+			isPrimary: true,
+			contacts: [contact(kind, local, { label: roleType })],
+		});
+		const { name, saved } = await mergeBeforeSend(
+			[],
+			{ organizations: [{ name: "Fable" }], [key]: [imported] },
+			[role],
+		);
+		const kept = saved.identities[0]?.contacts[0];
+		const removed = saved.contacts[0];
+		expect.assert(kept && removed);
+		const before = readBaseline((await links())[0]?.baseline_json);
+		expect(before[key]).toMatchObject({
+			contactIds: [kept.id, removed.id],
+			carried: { 1: imported },
+		});
+		if (relabel) {
+			imported = { ...imported, type: relabel };
+			control.google.edit(name, { [key]: [imported] });
+			expect(await takeUpdate()).toMatchObject({ manual: [] });
+			const relabeled = await getPerson(ctx.db, saved.id);
+			expect(relabeled.contacts).toMatchObject([
+				{ id: removed.id, label: relabel === "home" ? "住家" : relabel },
+			]);
+			expect(relabeled.identities[0]?.contacts).toEqual([kept]);
+			expect(readBaseline((await links())[0]?.baseline_json)[key]).toMatchObject({
+				contactIds: [kept.id, removed.id],
+				carried: { 1: imported },
+			});
+		}
+		control.google.edit(name, { [key]: [] });
+		expect(await takeUpdate()).toMatchObject({
+			before: { [review]: { removed: [imported] } },
+			manual: [],
+		});
+		const after = await getPerson(ctx.db, saved.id);
+		expect.soft(after.contacts).toEqual([]);
+		expect.soft(after.identities[0]?.contacts).toEqual([kept]);
+		const json = (await links())[0]?.baseline_json;
+		expect.soft(json).not.toContain(removed.id);
+		expect.soft(readBaseline(json)[key]).toMatchObject({ contactIds: [kept.id], resend: [] });
+		await checkMergeSend(name, { [key]: [{ type: roleType, value: local }] });
+	},
+);
 
 it.each(["unchanged", "move work", "delete local", "correct local"])(
 	"respects pending merge emails after taking a sibling deletion (%s)",

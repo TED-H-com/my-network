@@ -1,5 +1,6 @@
 import { isDeepStrictEqual as equal } from "node:util";
 import type { CountryCode } from "libphonenumber-js/max";
+import { groupBy } from "../db/util.ts";
 import { normalizeContact } from "../domain/normalize.ts";
 import type { Fields } from "./fields.ts";
 
@@ -359,11 +360,11 @@ function primaryChanges(
 export function pool(key: Contact, rows: Rows, region: CountryCode) {
 	const available = new Set(rows);
 	const ids = new Map(rows.map((row) => [row, contactKey(key, row, region)]));
-	function take(probe: Fields, exact = false) {
+	function take(probe: Fields, exact = false, accept?: (row: Fields) => boolean) {
 		const id = contactKey(key, probe, region);
 		let match: Fields | undefined;
 		for (const row of available) {
-			if (ids.get(row) !== id) continue;
+			if (ids.get(row) !== id || (accept && !accept(row))) continue;
 			if (same(key, row, probe)) {
 				match = row;
 				break;
@@ -418,18 +419,46 @@ function contactChanges(
 	const replacements = new Map<Fields, Fields | null>();
 	const additions: Rows = [];
 	let conflict = false;
+	// Reserve each surviving local detail by ID within its normalized value.
+	// A role can precede a personal row even when only the latter was imported.
+	const ids = new Map(mine.map((row, i) => [row, contactIds?.[i]]));
 	const previous = before.mine.map((old, index) => {
-		const snapshot = agreed.take(before.carried?.[index] ?? old);
+		const contactId = before.contactIds?.[index];
+		const snapshot = agreed.take(before.carried?.[index] ?? old, true);
 		const saved = before.carried?.[index] ?? snapshot;
+		const next =
+			contactId && contactIds
+				? local.take(old, false, (row) => ids.get(row) === contactId)
+				: undefined;
 		return {
 			old,
-			contactId: before.contactIds?.[index],
+			contactId,
 			saved,
-			found: saved && remote.take(saved),
-			next: local.take(old),
+			next,
+			// When both sides deleted a duplicate, its surviving twin
+			// needs the one remaining Google occurrence.
+			found: next && saved && remote.take(saved, true),
 			languageOnly: oldLanguage?.take(old, true),
 		};
 	});
+
+	// Older agreements can lack IDs. Reserve unchanged occurrences before
+	// letting a removed sibling claim a normalized match.
+	for (const entry of previous) entry.next ??= local.take(entry.old, true);
+	// Older Keep Google's decisions can lack the imported pairing. If
+	// several rows could own a Google value, show the proposed removal
+	// in Review even when the deleted detail was last in local order.
+	const unmatched = groupBy(
+		previous.filter((entry) => !entry.saved),
+		({ old }) => contactKey(key, old, region),
+	);
+	for (const siblings of unmatched.values()) {
+		siblings.sort((a, b) => Number(!!a.next) - Number(!!b.next));
+		for (const entry of siblings) {
+			entry.saved = agreed.take(entry.old);
+			if (entry.saved && siblings.length > 1) conflict = true;
+		}
+	}
 
 	// A changed contact value has a new identity. Its two halves are a
 	// removal and an addition. Recognize matching additions before deciding
@@ -437,12 +466,16 @@ function contactChanges(
 	const missing = new Set<string | undefined>();
 	const carried: Carried = {};
 	for (const entry of previous) {
-		const { old, contactId, saved, found, languageOnly } = entry;
+		const { old, contactId, saved, languageOnly } = entry;
+		const found = entry.found ?? (saved && remote.take(saved));
 		let next = entry.next;
+		// An imported row deleted before the first send must not absorb
+		// a local-only addition with a different ID.
+		if (!before.resend || !contactId) next ??= local.take(old);
 		// Match unchanged identities first: both scripts of one address can
 		// share its local ID and swap places when the language changes.
 		if (!next && languageOnly && contactId) {
-			next = [...local.available].find((row) => contactIds?.[mine.indexOf(row)] === contactId);
+			next = [...local.available].find((row) => ids.get(row) === contactId);
 			if (next) local.available.delete(next);
 		}
 		if (next && same(key, old, next)) {
@@ -496,7 +529,7 @@ function contactChanges(
 			conflict = true;
 		} else {
 			additions.push(row);
-			if (missing.has(undefined) || missing.has(contactIds?.[mine.indexOf(row)])) conflict = true;
+			if (missing.has(undefined) || missing.has(ids.get(row))) conflict = true;
 		}
 	}
 	return { carried, write: assemble(current, replacements, additions, conflict) };

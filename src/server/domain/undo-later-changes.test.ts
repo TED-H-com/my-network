@@ -658,6 +658,64 @@ async function refuseUndo(
 
 const editable = async (id: string) => editFromDetail(await getPerson(ctx.db, id));
 
+it("refuses the 101st role on undo, then restores the role and the contact after making room", async () => {
+	const client = await signedInApp(runtime);
+	const keeper = await add("Keeper", ...Array.from({ length: 99 }, (_, i) => role(`Desk ${i}`)));
+	const source = await add("Source", role("Bridge", "Director"));
+	const original = await editable(source);
+	const incoming = original.identities[0]?.id;
+	const first = (await editable(keeper)).identities[0]?.id;
+	expect.assert(incoming && first);
+	const contactMerge = await mergePeople(ctx, keeper, source, actor);
+	const fold = await mergeIdentities(ctx, keeper, first, incoming, actor);
+	expect.assert(fold.mergeId);
+	const edit = await editable(keeper);
+	edit.identities.push(role("Later"));
+	await putEdit(client, keeper, edit);
+	const full = await getPerson(ctx.db, keeper);
+	expect(full.identities).toHaveLength(100);
+	await expect(undoMergePeople(ctx, source, actor, contactMerge.mergeId)).rejects.toMatchObject({
+		details: { reason: "later_role_merge", mergeId: fold.mergeId, mergedId: incoming },
+	});
+
+	const undo = (baseUpdatedAt: string, mergeId?: string) =>
+		client.request(`/api/people/${keeper}/identities/${incoming}/unmerge`, {
+			method: "POST",
+			body: JSON.stringify({ baseUpdatedAt, mergeId }),
+		});
+	const before = await snapshot();
+	// Older clients can omit the merge id. The same limit applies.
+	for (const id of [fold.mergeId, undefined]) {
+		const refusal = await undo(full.updatedAt, id);
+		expect(refusal.status).toBe(400);
+		expect(await refusal.json()).toMatchObject({
+			error: {
+				code: "bad_request",
+				details: {
+					reason: "person_merge_limit",
+					operation: "undo",
+					field: "identities",
+					limit: 100,
+				},
+			},
+		});
+		expect(await snapshot()).toEqual(before);
+	}
+
+	const correction = await editable(keeper);
+	expect(correction.identities.pop()?.organization.latin).toBe("Later");
+	await putEdit(client, keeper, correction);
+	expect((await undo(full.updatedAt, fold.mergeId)).status).toBe(409);
+	const current = await getPerson(ctx.db, keeper);
+	expect((await undo(current.updatedAt, fold.mergeId)).status).toBe(200);
+	const restored = await editable(keeper);
+	expect(restored.identities).toHaveLength(100);
+	expect(restored.identities.at(-1)?.id).toBe(incoming);
+	await undoMergePeople(ctx, source, actor, contactMerge.mergeId);
+	expect(await editable(source)).toEqual(original);
+	expect((await editable(keeper)).identities).toHaveLength(99);
+});
+
 async function moveWorkEmails(count: number, ...keeperRoles: IdentityEdit[]) {
 	const contacts = Array.from({ length: count }, (_, i) =>
 		contact("email", `desk${i}@example.org`),

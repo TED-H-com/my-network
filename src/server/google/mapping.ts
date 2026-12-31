@@ -385,6 +385,7 @@ export type Agreement = z.infer<typeof agreement>;
 export type BaselineChange = {
 	// The optional value is Google's spelling after accepting a label-only edit.
 	pendingContacts?: Map<string, string | undefined>;
+	acceptedContacts?: Map<string, Fields>;
 	untouched?: { id: string; local: Fields; original: Fields; sharedWork: boolean }[];
 	sharedWorkIds?: string[];
 	resend?: Rows;
@@ -438,7 +439,14 @@ export function baseline(
 		if (pendingContacts?.size) {
 			resend = mine[key].flatMap<Fields>((row, i) => {
 				const id = mapped.contactIds[key]?.[i] ?? "";
-				if (!pendingContacts.has(id)) return row;
+				if (!pendingContacts.has(id)) {
+					const accepted = change.acceptedContacts?.get(id);
+					if (accepted) {
+						carried ??= {};
+						carried[i] = accepted;
+					}
+					return row;
+				}
 				const spelling = pendingContacts.get(id);
 				return spelling === undefined ? (carried?.[i] ?? []) : { ...row, value: spelling };
 			});
@@ -514,20 +522,24 @@ function membershipChanges(mine: Rows, current: Rows, groups: ManagedGroups, pre
 
 // A merge can add local-only rows among converted entries. The resend
 // comparison starts with just the imported subset, whose indices may differ.
-function resendCarried(key: Field, stored: Agreement, resend: Rows) {
+function resendCopies(key: Field, stored: Agreement, resend: Rows) {
+	const before = { ...stored, mine: resend, contactIds: undefined, carried: undefined };
 	if (key === "organizations" || key === "nicknames")
-		return resend[0] ? { 0: resend[0] } : undefined;
-	if (!stored.carried) return;
+		return { ...before, carried: resend[0] ? { 0: resend[0] } : undefined };
+	if (!stored.carried) return before;
 	const carried: Carried = {};
+	const contactIds: string[] = [];
 	const remaining = new Set(stored.mine.keys());
 	for (const [i, row] of resend.entries()) {
-		const index = [...remaining].find((j) => equal(stored.mine[j], row));
+		const index = [...remaining].find((j) => stored.carried?.[j] && equal(stored.mine[j], row));
 		if (index === undefined) continue;
 		remaining.delete(index);
 		const source = stored.carried[index];
 		if (source) carried[i] = source;
+		const id = stored.contactIds?.[index];
+		if (id) contactIds[i] = id;
 	}
-	return carried;
+	return { ...before, carried, contactIds };
 }
 
 // Replay our writes on the agreement including edits already made on
@@ -604,14 +616,7 @@ export function compare(
 		const verified = mapped.agreedRows(key, saved[key], current, region);
 		const stored = verified?.prior ?? readAgreement(key, saved[key]);
 		if (stored?.sharedWorkIds) accountForMoves(stored, mapped);
-		const before = stored?.resend
-			? {
-					...stored,
-					mine: stored.resend,
-					contactIds: undefined,
-					carried: resendCarried(key, stored, stored.resend),
-				}
-			: stored;
+		const before = stored?.resend ? resendCopies(key, stored, stored.resend) : stored;
 		if (
 			before &&
 			!verified &&

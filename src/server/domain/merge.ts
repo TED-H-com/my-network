@@ -955,7 +955,7 @@ async function logPersonMerge(
 }
 
 /** Validate the real result inside the transaction, after all duplicate checks and fills. */
-async function checkMergeLimits(tx: Tx, personId: string, operation: "merge" | "undo") {
+async function checkMergeLimits(tx: Queryable, personId: string, operation: "merge" | "undo") {
 	// Existing contacts may retain more tag links than a new merge allows.
 	const schema = operation === "undo" ? personEditSchema : importOrMergeEditSchema;
 	const result = schema.safeParse(await snapshotPersonEdit(tx, personId));
@@ -2784,6 +2784,8 @@ async function changeRoles(
 			revertedMergeId = last.group_id;
 			record = JSON.parse(last.after_json) as IdentityMergeRecord;
 			await restoreRoles(tx, personId, mergedId, record);
+			// A later edit can fill the last slot without touching the merged role.
+			await checkMergeLimits(tx, personId, "undo");
 			await restoreReviews(tx, at, record.reviewChanges ?? [], last.group_id);
 		}
 		await tx

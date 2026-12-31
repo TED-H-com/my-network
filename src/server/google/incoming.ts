@@ -66,6 +66,13 @@ export function instant(time: string) {
 	);
 }
 
+// Import can leave a role detail pending before a similar personal one.
+// Reserve recorded pairs first, including when two local rows look identical.
+function recordedFirst<T>(rows: T[], carried: Agreement["carried"]) {
+	const rank = (index: number) => (carried?.[index] ? 0 : 1);
+	return [...rows.entries()].sort(([a], [b]) => rank(a) - rank(b));
+}
+
 function contacts(
 	key: ContactField,
 	prior: Agreement,
@@ -76,9 +83,17 @@ function contacts(
 	const remaining = pool(key, current, region);
 	const saved = pool(key, prior.google, region);
 	const owners = new Map<Fields, number>();
-	for (const [i, old] of prior.mine.entries()) {
-		const match = saved.take(prior.carried?.[i] ?? old);
-		if (match) owners.set(match, i);
+	// After “Keep Google’s”, a recorded row may already be gone from Google.
+	// Reserve exact recorded pairs, then other exact matches, before trying
+	// normalized values that could belong to a different sibling.
+	const unpaired = new Map(recordedFirst(prior.mine, prior.carried));
+	for (const exact of [true, false]) {
+		for (const [i, old] of unpaired) {
+			const match = saved.take(prior.carried?.[i] ?? old, exact);
+			if (!match) continue;
+			owners.set(match, i);
+			unpaired.delete(i);
+		}
 	}
 	// Reserve exact matches first so a changed sibling cannot steal one.
 	const matches: Match[] = prior.google.map((found) => ({
@@ -515,9 +530,15 @@ function reviewField(field: IncomingField, review: IncomingReview, groups: Manag
 		const { index } = pair;
 		const local = !edited && index !== undefined && prior.mine[index];
 		resend.push(local || parts(key, pair.next));
-		if (!local || !prior.carried?.[index]) continue;
+		if (index === undefined || !prior.carried?.[index]) continue;
 		const id = prior.contactIds?.[index];
 		if (!id) continue;
+		if (!local) {
+			// A relabel can be followed by another review before the first send.
+			change.acceptedContacts ??= new Map();
+			change.acceptedContacts.set(id, parts(key, pair.next));
+			continue;
+		}
 		change.untouched ??= [];
 		change.untouched.push({
 			id,
@@ -558,7 +579,7 @@ function prepareKeepMine(
 		const agreed = new Set(prior.resend);
 		const untouched = new Set(change.untouched?.map(({ id }) => id));
 		change.pendingContacts = new Map();
-		for (const [i, id] of prior.contactIds.entries()) {
+		for (const [i, id] of recordedFirst(prior.contactIds, prior.carried)) {
 			const match = [...agreed].find((row) => equal(row, prior.mine[i]));
 			if (match) {
 				agreed.delete(match);

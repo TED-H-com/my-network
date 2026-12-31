@@ -210,6 +210,8 @@ export const peopleZh = {
 	differentOrgs: "兩個身分的組織不同。將沿用「{name}」，組織不會一起合併。",
 	takesOrg: "保留的身分沒有設定組織，將改用「{name}」。",
 	rolesMerged: "已合併身分。",
+	undoRoleLimit:
+		"無法復原合併。每位聯絡人最多可有 {limit} 個身分，資料未變更。請調整其他身分，騰出一個位置，並保留合併後身分的內容和順序。儲存後，按瀏覽器的「上一頁」回來重試。",
 	undoRolePrompt: "將兩個身分還原為合併前的狀態，包括職稱、聯絡方式與名片連結。",
 	roleConflict: "資料已變更，無法合併。請重新開啟身分選單再試一次。",
 	undoRoleConflict: "合併後的資料已變更，無法復原這次合併。",
@@ -595,6 +597,8 @@ export const peopleEn = {
 		"These organizations differ. The role stays with “{name}”. The organizations remain separate.",
 	takesOrg: "The role you keep has no organization and takes “{name}”.",
 	rolesMerged: "Roles merged.",
+	undoRoleLimit:
+		"Cannot undo this merge. A contact can have up to {limit} roles. Nothing changed. Make room for one more role without changing the merged role or its position. Save, then use your browser’s Back button to return here and retry.",
 	undoRolePrompt: "Restore both roles with their original titles, contact details and card links.",
 	roleConflict: "The record changed. Reopen the role menu to review the latest details.",
 	undoRoleConflict: "The merged details have changed. This merge can no longer be undone.",

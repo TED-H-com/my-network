@@ -92,10 +92,19 @@ for (const language of ["zh-TW", "en"]) {
 			"href",
 			readme + (zh ? "api-與-mcp" : "api-and-mcp"),
 		);
-		await expect(page.locator("#install a")).toHaveAttribute(
+		const install = page.locator("#install");
+		const upgrade = install.getByRole("link", {
+			name: zh ? "升級前的準備" : "Before upgrading",
+		});
+		expect(await upgrade.count()).toBe(1);
+		await expect(upgrade).toBeVisible();
+		await expect(upgrade).toHaveAttribute(
 			"href",
-			`https://github.com/TED-H-com/my-network/blob/main/${guide}`,
+			readme + (zh ? "升級前的準備" : "before-upgrading"),
 		);
+		await expect(
+			install.getByRole("link", { name: zh ? "命令列指令與選項" : "Command-line guide" }),
+		).toHaveAttribute("href", `https://github.com/TED-H-com/my-network/blob/main/${guide}`);
 		if (isMobile) {
 			const menu = page.getByRole("button", { name: zh ? "選單" : "Menu" });
 			await menu.click();

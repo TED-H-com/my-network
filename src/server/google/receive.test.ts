@@ -838,6 +838,83 @@ it("sends the local version on a received conflict and remembers Keep Google's o
 	expect(await send()).toMatchObject({ unchanged: 1 });
 	expect(google.contacts.get(resource)?.nicknames).toEqual([{ value: "Theirs" }]);
 });
+
+it.each(["role", "personal", "replaced role"])(
+	"reviews the %s website deletion after keeping Google's earlier removal of its sibling",
+	async (remove) => {
+		const team = { type: "Team", value: "https://example.test/#/team" };
+		const profile = { type: "Profile", value: "https://example.test/#/profile" };
+		const other = { type: "Other", value: "https://journal.test/" };
+		const role = identity({ latin: "Quill" }, [], {
+			isPrimary: true,
+			contacts: [contact("website", team.value, { label: team.type })],
+		});
+		const { ctx, first, patch, detail, google, resource } = await setup(
+			person(
+				{ latin: "Taylor" },
+				{
+					identities: [role],
+					contacts: [profile, other].map(({ type, value }) =>
+						contact("website", value, { label: type }),
+					),
+				},
+			),
+		);
+		const edit = editFromDetail(first);
+		const local = edit.contacts[1];
+		expect.assert(local);
+		local.label = "Mine";
+		const saved = await savePerson(
+			ctx,
+			first.id,
+			{ edit, baseUpdatedAt: first.updatedAt },
+			"owner",
+		);
+		const remote = { ...other, type: "Journal" };
+		const removingRole = remove !== "personal";
+		const last = removingRole ? team : profile;
+		patch({ urls: [last, remote] });
+		expect(await send()).toMatchObject({ conflicts: 1, updated: 0 });
+		const conflict = await question();
+		expect(conflict.action).toBe("google_conflict");
+		await conflict.choose("keep_google");
+		let kept = await detail();
+		expect(kept.contacts).toEqual(saved.contacts);
+		expect(kept.identities[0]?.contacts).toEqual(saved.identities[0]?.contacts);
+		const replaced = remove === "replaced role";
+		if (replaced) {
+			// An identical new detail has no permission to inherit an old deletion.
+			const copy = editFromDetail(kept);
+			const site = copy.identities[0]?.contacts[0];
+			expect.assert(site);
+			site.id = null;
+			kept = await savePerson(
+				ctx,
+				first.id,
+				{ edit: copy, baseUpdatedAt: kept.updatedAt },
+				"owner",
+			);
+			expect(kept.identities[0]?.contacts[0]?.id).not.toBe(saved.identities[0]?.contacts[0]?.id);
+		}
+		patch({ urls: [remote] });
+		expect(await receive()).toMatchObject({ changed: 1 });
+		const update = await question();
+		expect(update.action).toBe("google_update");
+		expect(update.payload.received).toMatchObject({
+			before: { websites: { removed: [last] } },
+			manual: replaced ? ["websites"] : [],
+		});
+		await update.choose("take_google");
+		const after = await detail();
+		expect(after.contacts).toEqual(removingRole ? kept.contacts : kept.contacts.slice(1));
+		expect(after.identities[0]?.contacts).toEqual(
+			remove === "role" ? [] : kept.identities[0]?.contacts,
+		);
+		if (!replaced) expect(await send()).toMatchObject({ unchanged: 1, updated: 0, conflicts: 0 });
+		expect(google.contacts.get(resource)?.urls).toEqual([remote]);
+	},
+);
+
 it("reports Google receive status and the open kind through CLI and read-only MCP", async () => {
 	const { ctx, patch } = await setup();
 	patch({ phoneNumbers: [phone] });

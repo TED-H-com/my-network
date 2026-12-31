@@ -1372,12 +1372,18 @@ function reviewAgreements(
 	const kept = send
 		? []
 		: compare(knownTags(mapped, groups), remote, groups, link.baseline_json, region).changed;
-	return initial.changes.map(({ key, carried, keptPastJob }) => {
+	return initial.changes.map(({ key, carried, keptPastJob, untouched }) => {
 		if (send && plan.writes.has(key)) return { key };
 		const accepted = kept.find((change) => change.key === key)?.kept;
 		return accepted
 			? { key, ...accepted }
-			: { key, ...(carried && { carried }), ...(keptPastJob && { keptPastJob }) };
+			: {
+					key,
+					// Keep the pairing of untouched imported details for the next send.
+					...(!send && untouched && { untouched }),
+					...(carried && { carried }),
+					...(keptPastJob && { keptPastJob }),
+				};
 	});
 }
 

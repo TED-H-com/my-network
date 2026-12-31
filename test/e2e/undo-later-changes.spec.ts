@@ -152,6 +152,64 @@ for (const [language, undo, confirm, additions, skipped] of [
 		await expectNoHorizontalOverflow(page);
 	});
 
+	test(`undo at the role limit can be retried after editing another role in ${language}`, async ({
+		installation: { api },
+		page,
+	}) => {
+		const en = language === "en";
+		const edit = person(
+			{ latin: "Keeper" },
+			{
+				identities: Array.from({ length: 100 }, (_, i) => identity({ latin: `Team ${i}` }, [])),
+			},
+		);
+		const created = await api.post("/api/people", { data: { edit, baseUpdatedAt: null } });
+		const owner = personDetailSchema.parse(await created.json());
+		const path = `/api/people/${owner.id}`;
+		const kept = owner.identities[0];
+		const merged = owner.identities.at(-1);
+		if (!kept || !merged) throw new Error("Missing roles");
+		const fold = await api.post(`${path}/identities/${kept.id}/merge`, {
+			data: { mergedId: merged.id, baseUpdatedAt: owner.updatedAt },
+		});
+		const { mergeId } = roleMergeResultSchema.parse(await fold.json());
+		const current = personDetailSchema.parse(await (await api.get(path)).json());
+		const full = editFromDetail(current);
+		full.identities.push(identity({ latin: "Later" }, []));
+		expect(
+			(await api.put(path, { data: { edit: full, baseUpdatedAt: current.updatedAt } })).ok(),
+		).toBeTruthy();
+		await page.addInitScript((lang) => localStorage.setItem("my-network.language", lang), language);
+		const href = `/people/${owner.id}?mergedRole=${merged.id}&mergeId=${mergeId}`;
+		await page.goto(href);
+		const button = (name: string) => page.getByRole("button", { name, exact: true });
+		const dialog = page.getByRole("dialog");
+		async function tryUndo() {
+			await button(undo).click();
+			await dialog.getByRole("button", { name: confirm, exact: true }).click();
+		}
+		await tryUndo();
+		await expect(
+			page.getByText(
+				en ? /100 roles.*Nothing changed.*position.*retry/ : /100 個身分.*資料未變更.*順序.*重試/,
+			),
+		).toBeVisible();
+		await expectNoHorizontalOverflow(page);
+		await button(en ? "Edit contact" : "編輯聯絡人").click();
+		await button(en ? "Remove Role 100" : "移除身分 100").click();
+		await dialog.getByRole("button", { name: en ? "Remove" : "移除", exact: true }).click();
+		await button(en ? "Save" : "儲存").click();
+		await expect(page).toHaveURL(`/people/${owner.id}`);
+		await page.goBack();
+		await expect(page).toHaveURL(href);
+		await tryUndo();
+		await expect(page).toHaveURL(`/people/${owner.id}`);
+		const restored = personDetailSchema.parse(await (await api.get(path)).json());
+		expect(editFromDetail(restored).identities.map((role) => role.id)).toEqual(
+			owner.identities.map((role) => role.id),
+		);
+	});
+
 	test(`the conflict opens the specific role merge that has to be undone first in ${language}`, async ({
 		installation,
 		page,
