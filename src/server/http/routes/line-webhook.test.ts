@@ -21,6 +21,7 @@ import {
 	testImage,
 	waitFor,
 } from "../../../../tools/mock-upstream/testkit.ts";
+import { settingsSchema } from "../../../shared/api.ts";
 import {
 	lineLinkCodeSchema,
 	lineUnlinkSchema,
@@ -233,6 +234,37 @@ async function capture() {
 		await work.stop();
 	}
 }
+
+it.each(["", "/app", "/old/../my%20network///"])(
+	"delivers an empty verification to the advertised webhook with base path %s",
+	async (prefix) => {
+		runtime.config.publicUrl = `https://cards.example.test${prefix}`;
+		client = await signedInApp(runtime);
+		const { line: settings } = settingsSchema.parse(
+			await (await client.request("/api/settings")).json(),
+		);
+		expect.assert(settings.webhookUrl);
+		const endpoint = new URL(settings.webhookUrl).pathname;
+		const raw = body();
+		const post = (path: string) =>
+			client.anonymous(path, {
+				method: "POST",
+				headers: { "x-line-signature": signature(raw) },
+				body: raw,
+			});
+		expect((await post(endpoint)).status).toBe(prefix ? 404 : 401);
+		await enable();
+		await edit({
+			liff: { enabled: true, loginChannelId: "456", liffId: "456-Abcd1234", userId: null },
+		});
+		expect((await post(endpoint)).status).toBe(200);
+		expect((await post(route)).status).toBe(200);
+		expect((await status()).counts).toEqual({ verified: 2 });
+		expect((await post(`/other${route}`)).status).toBe(404);
+		expect((await client.anonymous(endpoint)).status).toBe(prefix ? 404 : 401);
+		await silence();
+	},
+);
 
 it("matches unknown paths exactly when off, incomplete or unreadable, for anonymous and signed-in callers", async () => {
 	async function compare() {

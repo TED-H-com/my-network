@@ -451,6 +451,12 @@ LINE 預設關閉，從未啟用時一切照舊。備份匯入沒有開關，你
 
 **LINE：需要準備什麼。** 請將 `MYNETWORK_PUBLIC_URL` 設為公開的 HTTPS 網址，不可含帳密、查詢參數或片段。可以保留路徑前綴。系統需要這個網址才能顯示兩個端點網址，或建立任一種開啟方式的選單連結。
 
+<a name="line-proxy"></a>**反向代理設定。** 最簡單的做法是使用 `https://cards.example.test` 這樣的來源網址，將 `/` 和底下所有路徑原樣轉送到「我的人脈」。變更網址後，請重新啟動伺服器，再從「設定」複製更新後的網址。
+
+- 若使用 `/app` 等前綴，仍須在同一來源的根目錄提供網頁應用程式。只轉送 `/app/` 底下的路徑，會漏掉一般登入頁面 `/login`、重新導向的目的頁面、靜態檔案與 `/api/`。
+- 請轉送 `POST /app/api/line/webhook`、`GET /app/line` 及其下的 `/capture`、`/cards`、`/people`，以及 `POST /app/line/session`。這些路徑可以原樣轉送，也可以全部去掉 `/app` 再轉送。請保留請求方法、查詢參數與本文。`/api` 保留給應用程式使用，請選其他前綴。若前綴的第一段是 `/api`，請在代理端去掉前綴。
+- 外部瀏覽器的選單連結也會帶上前綴。請讓瀏覽器將 `/app/capture`、`/app/cards` 和 `/app/people` 重新導向根目錄下的對應路徑，並保留 `?openExternalBrowser=1`。若使用 Google 聯絡人，請將 `/app/api/google/callback` 在代理內部轉送至 `/api/google/callback`，並保留查詢參數。
+
 - 如要接收照片或使用選單，請建立 LINE 官方帳號並啟用 Messaging API。使用該頻道的「訊息頻道 ID」和「頻道密鑰」。管理員可在「Basic settings」分頁找到密鑰。訊息頻道 ID 是否也在這個分頁，仍待確認。
 - 在頻道的「Messaging API」分頁填入「設定 → LINE」顯示的「Webhook 網址」，並開啟「Use webhook」。LINE 只接受 HTTPS 網址，憑證須由廣受信任的憑證機構簽發。新官方帳號預設也會自行傳送歡迎訊息和自動回覆。
 - 如要登入，請從 LINE Login 頻道的「Basic settings」取得「LINE 登入頻道 ID」。在該頻道新增 LIFF 應用程式，取得「LIFF ID」。把「設定 → LINE」顯示的「LIFF 端點網址」填入「Endpoint URL」，並勾選 `openid` 權限。新頻道一開始是「Developing」狀態，依 LINE 的說明，這時只有具 Admin 或 Tester 角色的帳號能使用。你是頻道的 Admin 時，不發布頻道是否就能登入，仍待確認。

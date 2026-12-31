@@ -766,6 +766,15 @@ LINE starts off. `GET /api/settings` includes `line` for sessions and either tok
 Both are null with `urlReason` set to `public_url_unset` or `https_required` unless you configure a public HTTPS base without
 credentials, query or fragment. Use the webhook URL in the LINE console and `liffEndpointUrl` as the LIFF app’s endpoint URL.
 
+The route tables show origin-root paths. With an HTTPS base such as `https://cards.example.test/app`, the server also accepts
+`POST /app/api/line/webhook`, `GET /app/line`, `GET /app/line/capture`, `GET /app/line/cards`, `GET /app/line/people`
+and `POST /app/line/session`. The same switches, limits and checks apply. When disabled, the direct prefixed webhook returns 404.
+Forward those paths unchanged or strip the prefix from all six, preserving method, query and body. The root routes remain available.
+The `/api` namespace is reserved, so prefixes starting with that segment require stripping at the proxy.
+LIFF retry, SDK login and form submission stay under the browser’s entry prefix. Regular sign-in, final redirects, assets and other API routes
+require the same origin’s root. A prefix-only mount will fail. For browser menus, redirect the three prefixed destinations to their root paths
+with the query intact. See [proxy setup](../README.en.md#line-proxy).
+
 PUT accepts this complete shape, with a boolean for each switch.
 
 ```json
@@ -799,7 +808,7 @@ Optional and off by default. Only an explicit menu request contacts LINE. Creati
 
 With both `enabled` and `webhook.enabled` on and a readable channel secret, POST the raw UTF-8 JSON
 `{destination, events}` with `x-line-signature` set to base64 of HMAC-SHA256 over those bytes using the channel secret.
-Otherwise the route behaves like an unknown API path. Enabled webhook responses have empty bodies. The server returns 413 over 128 KiB, 401
+Otherwise the root webhook (including requests with the prefix stripped) behaves like an unknown API path. Enabled webhook responses have empty bodies. The server returns 413 over 128 KiB, 401
 for a missing or invalid signature, 400 for invalid UTF-8, JSON, event structure or more than 100 events, and 503
 when four deliveries (including pending replies) are in progress or the batch cannot be saved. A 200 acknowledges durable queuing or an ignored
 delivery, including an empty verification batch or a destination different from the last checked bot.

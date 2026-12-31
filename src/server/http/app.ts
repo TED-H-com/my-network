@@ -1,13 +1,16 @@
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { getPath } from "hono/utils/url";
 import { healthSchema } from "../../shared/api.ts";
 import { AppError, toErrorBody } from "../../shared/errors.ts";
+import { liffKeys } from "../../shared/line.ts";
 import type { ScryptCost } from "../auth/passphrase.ts";
 import { createLoginLimiter, type LoginLimiter } from "../auth/ratelimit.ts";
 import type { SupabaseAuthDeps } from "../auth/supabase.ts";
 import { readBlob } from "../blobs/blobs.ts";
 import { assertSha256, isPictureMime } from "../blobs/store.ts";
 import type { AppContext } from "../context.ts";
+import { urls } from "../domain/line.ts";
 import { registerMcpRoutes } from "../mcp/http.ts";
 import { appVersion } from "../version.ts";
 import {
@@ -49,8 +52,32 @@ export interface AppOptions {
 	supabaseAuth?: SupabaseAuthDeps;
 }
 
+// Match literal advertised paths, never interpret a configured prefix as a Hono
+// route pattern. Keep the original request (including query and body) intact.
+function lineEntryPath(ctx: AppContext) {
+	const { webhookUrl, liffEndpointUrl } = urls(ctx);
+	if (!webhookUrl || !liffEndpointUrl) return getPath;
+	const entry = new URL(liffEndpointUrl).pathname;
+	if (entry === "/line") return getPath;
+	const webhook = new URL(webhookUrl).pathname;
+	const pages = new Map([[entry, "/line"]]);
+	for (const key of liffKeys) pages.set(`${entry}/${key}`, `/line/${key}`);
+	return (request: Request) => {
+		const path = getPath(request);
+		// Leave the application's API namespace to its own routes.
+		if (path.startsWith("/api/")) return path;
+		const advertised = new URL(request.url).pathname;
+		if (request.method === "POST") {
+			if (advertised === webhook) return "/api/line/webhook";
+			if (advertised === `${entry}/session`) return "/line/session";
+		}
+		if (request.method === "GET" || request.method === "HEAD") return pages.get(advertised) ?? path;
+		return path;
+	};
+}
+
 export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEnv> {
-	const app = new Hono<AppEnv>();
+	const app = new Hono<AppEnv>({ getPath: lineEntryPath(ctx) });
 	const trustedProxies = buildProxyList(ctx.config.trustedProxies);
 
 	app.use("*", securityHeaders());
@@ -67,7 +94,11 @@ export function createApp(ctx: AppContext, options: AppOptions = {}): Hono<AppEn
 		maxSize: ctx.config.maxUploadBytes,
 		onError: () => tooLarge(ctx.config.maxUploadBytes),
 	});
-	const gate = webhookGate(ctx, limitUpload);
+	const gate = webhookGate(ctx, async (c, next) => {
+		// A disabled alias outside /api is still an ordinary unknown POST.
+		if (!getPath(c.req.raw).startsWith("/api/")) return c.notFound();
+		return limitUpload(c, next);
+	});
 	app.use("/api/*", (c, next) => {
 		const { method, path } = c.req;
 		if (method === "POST") {
