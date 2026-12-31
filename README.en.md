@@ -692,6 +692,9 @@ If Google lists several organizations, work details keep their labels and go int
 If you accept a change to another detail in Review and then move a work email to a role, the next send updates that email’s label in Google. Emails you agreed to remove stay deleted.
 The first manual or daily send leaves imported values unchanged in Google, even when names, phone
 numbers or notes look different here. It sends local differences such as a number kept in a merge.
+If the website on a role differs from a personal website only after `#`, removing the role website
+leaves the personal URL and its Google label intact. If an older sync record cannot identify which
+of two similar details to remove, check the proposed removal in **Review**.
 If you accept a Google deletion in Review before the first send, other email addresses and phone
 numbers you kept in the merge still go to Google. If Google changed only an email’s label, accepting
 the label preserves the capitalization you kept here. You can edit or remove these details before sending.
