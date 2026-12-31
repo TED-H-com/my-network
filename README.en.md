@@ -651,6 +651,7 @@ already linked keeps their existing link. If sending has stopped for that contac
 changed in Google since the preview. Preview again to see the latest values. Only labels managed by
 My Network become tags. Birthdays go into notes.
 If Google lists several organizations, work details keep their labels and go into the contact’s personal details because Google does not say which organization they belong to.
+If you accept a change to another detail in Review and then move a work email to a role, the next send updates that email’s label in Google. Emails you agreed to remove stay deleted.
 The first manual or daily send leaves imported values unchanged in Google, even when names, phone
 numbers or notes look different here. It sends local differences such as a number kept in a merge.
 
