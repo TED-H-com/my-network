@@ -26,7 +26,7 @@ test("keyboard search follows only matching drafts through detail, reload, Back 
 	const field = page.getByRole("searchbox", { name: "Search cards" });
 	await expect(field).toHaveAttribute("placeholder", "Name, company, phone, email…");
 	await expect(field).toHaveAttribute("autocomplete", "off");
-	await expect(field).toHaveAttribute("maxlength", "200");
+	await expect(field).not.toHaveAttribute("maxlength");
 	const history = await page.evaluate(() => window.history.length);
 	await field.pressSequentially("Quill");
 	await expect(page).toHaveURL("/cards?q=Quill");

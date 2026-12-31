@@ -9,7 +9,8 @@ import {
 	useState,
 } from "react";
 import { useT } from "../i18n/index.tsx";
-import { cx, fieldBorder } from "./helpers.tsx";
+import { TextField } from "./TextField.tsx";
+import { textLimit } from "./textLimits.tsx";
 
 export interface SearchInputProps
 	extends Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "value" | "defaultValue"> {
@@ -33,6 +34,9 @@ export function SearchInput({
 	disabled = false,
 	className,
 	onKeyDown,
+	maxLength,
+	onCompositionStart,
+	onCompositionEnd,
 	...rest
 }: SearchInputProps) {
 	const t = useT();
@@ -43,6 +47,8 @@ export function SearchInput({
 	const isControlled = value !== undefined;
 	const [internalValue, setInternalValue] = useState(defaultValue);
 	const currentValue = isControlled ? value : internalValue;
+	const [composing, setComposing] = useState(false);
+	const paused = composing || !!textLimit(currentValue.length, maxLength, composing);
 
 	const onSearchRef = useRef(onSearch);
 	onSearchRef.current = onSearch;
@@ -61,14 +67,14 @@ export function SearchInput({
 			mountedRef.current = true;
 			return;
 		}
-		if (onSearchRef.current === undefined) return;
+		if (paused || onSearchRef.current === undefined) return;
 		clearPendingTimer();
 		timerRef.current = setTimeout(() => {
 			timerRef.current = null;
 			onSearchRef.current?.(currentValue);
 		}, debounceMs);
 		return clearPendingTimer;
-	}, [currentValue, debounceMs, clearPendingTimer]);
+	}, [currentValue, debounceMs, clearPendingTimer, paused]);
 
 	const updateValue = (next: string, flushImmediate = false) => {
 		if (!isControlled) setInternalValue(next);
@@ -85,6 +91,11 @@ export function SearchInput({
 	};
 
 	const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+		if (event.nativeEvent.isComposing || composing) return;
+		if (paused && event.key === "Enter") {
+			event.preventDefault();
+			return;
+		}
 		onKeyDown?.(event);
 		if (event.defaultPrevented) return;
 		if (event.key === "Enter") {
@@ -100,45 +111,43 @@ export function SearchInput({
 	const resolvedAriaLabel = label ?? resolvedPlaceholder;
 
 	return (
-		<div className={cx("relative flex items-center", className)}>
-			<Search
-				aria-hidden="true"
-				className="pointer-events-none absolute left-3.5 size-[18px] text-ink-tertiary"
-			/>
-			<input
-				ref={inputRef}
-				id={inputId}
-				type="search"
-				value={currentValue}
-				disabled={disabled}
-				placeholder={resolvedPlaceholder}
-				aria-label={resolvedAriaLabel}
-				onChange={(event) => updateValue(event.target.value)}
-				onKeyDown={handleKeyDown}
-				className={cx(
-					"min-h-11 w-full rounded-[var(--radius-control)] border bg-surface",
-					"py-2.5 pl-10 pr-13 text-base text-ink-primary placeholder:text-ink-tertiary",
-					"transition-colors focus:border-brand-500",
-					fieldBorder,
-					"disabled:bg-surface-subtle disabled:text-ink-tertiary disabled:cursor-not-allowed",
-					"[&::-webkit-search-cancel-button]:hidden",
-				)}
-				{...rest}
-			/>
-			{currentValue !== "" && !disabled && (
-				<button
-					type="button"
-					aria-label={t("common.clear")}
-					title={t("common.clear")}
-					onClick={handleClear}
-					className={cx(
-						"absolute right-1 inline-flex size-11 items-center justify-center rounded-lg",
-						"text-ink-secondary hover:bg-surface-muted hover:text-ink-primary cursor-pointer",
-					)}
-				>
-					<X aria-hidden="true" className="size-4" />
-				</button>
-			)}
-		</div>
+		<TextField
+			{...rest}
+			ref={inputRef}
+			id={inputId}
+			type="search"
+			value={currentValue}
+			disabled={disabled}
+			maxLength={maxLength}
+			placeholder={resolvedPlaceholder}
+			aria-label={resolvedAriaLabel}
+			onValueChange={(next) => updateValue(next)}
+			onCompositionStart={(event) => {
+				clearPendingTimer();
+				setComposing(true);
+				onCompositionStart?.(event);
+			}}
+			onCompositionEnd={(event) => {
+				setComposing(false);
+				onCompositionEnd?.(event);
+			}}
+			onKeyDown={handleKeyDown}
+			containerClassName={className}
+			className="[&::-webkit-search-cancel-button]:hidden"
+			leading={<Search aria-hidden="true" className="size-[18px]" />}
+			trailing={
+				currentValue !== "" && !disabled ? (
+					<button
+						type="button"
+						aria-label={t("common.clear")}
+						title={t("common.clear")}
+						onClick={handleClear}
+						className="inline-flex size-11 items-center justify-center rounded-lg text-ink-secondary hover:bg-surface-muted hover:text-ink-primary cursor-pointer"
+					>
+						<X aria-hidden="true" className="size-4" />
+					</button>
+				) : undefined
+			}
+		/>
 	);
 }

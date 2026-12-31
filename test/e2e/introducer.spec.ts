@@ -274,8 +274,9 @@ test("long names wrap and stay editable at and over the introducer limit", async
 	await pick.click();
 	const field = page.getByLabel("介紹人", { exact: true });
 	await expect(field).toHaveValue(name);
-	await expect(field).toHaveAccessibleDescription("每欄最多 200 個字元");
-	await expect(button(page, "儲存")).toBeDisabled();
+	await expect(field).toHaveAccessibleDescription("已輸入 201 個字元，最多 200 個字元。");
+	await button(page, "儲存").click();
+	await expect(field).toBeFocused();
 	await expectNoHorizontalOverflow(page);
 	await field.fill(name.slice(1));
 	await expect(field).not.toHaveAttribute("aria-invalid", "true");

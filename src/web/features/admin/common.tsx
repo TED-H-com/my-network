@@ -9,8 +9,9 @@ import { useSubmission } from "../../data/submission.ts";
 import { unsentCount } from "../../data/uploads.ts";
 import { joinSentences, type TranslateFn, useT } from "../../i18n/index.tsx";
 import { useFocusOnChange } from "../../ui/focus.ts";
-import { Button, Card, ErrorState, Skeleton, useToast } from "../../ui/index.ts";
+import { Card, ErrorState, Skeleton, useToast } from "../../ui/index.ts";
 import type { ActionError } from "../../ui/recoveryFocus.tsx";
+import { LimitButton } from "../../ui/textLimits.tsx";
 
 function subscribe(listener: () => void) {
 	window.addEventListener("online", listener);
@@ -179,7 +180,7 @@ export function Save({
 	const online = useOnline();
 	const t = useT();
 	return (
-		<Button
+		<LimitButton
 			className="sm:justify-self-start"
 			disabled={!online || disabled}
 			ref={ref}
@@ -187,7 +188,7 @@ export function Save({
 			onClick={onClick}
 		>
 			{label ?? t("admin.save")}
-		</Button>
+		</LimitButton>
 	);
 }
 

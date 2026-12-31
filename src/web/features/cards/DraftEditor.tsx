@@ -243,7 +243,7 @@ function renderContactExtras(
 				!!(
 					contact.label ||
 					contact.valueLatin ||
-					(PHONE_KINDS.includes(contact.kind) && contact.extension) ||
+					contact.extension ||
 					draft.uncertain.some((mark) =>
 						["label", "valueLatin", "extension"].some((key) => mark.path === `${base}.${key}`),
 					)
@@ -268,7 +268,7 @@ function renderContactExtras(
 				change={(label) => patch({ label })}
 			/>
 			{marks(`${base}.label`)}
-			{PHONE_KINDS.includes(contact.kind) && (
+			{(PHONE_KINDS.includes(contact.kind) || contact.extension) && (
 				<TextField
 					label={t("cards.ext")}
 					maxLength={20}

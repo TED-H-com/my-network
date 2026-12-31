@@ -1,6 +1,7 @@
 import { type ReactNode, type Ref, type TextareaHTMLAttributes, useId } from "react";
 import { FormField } from "./FormField.tsx";
 import { cx, fieldBorder } from "./helpers.tsx";
+import { useTextLimit } from "./textLimits.tsx";
 
 export interface TextAreaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {
 	readonly ref?: Ref<HTMLTextAreaElement> | undefined;
@@ -17,7 +18,12 @@ export function TextArea({
 	rows = 3,
 	label,
 	hint,
-	error,
+	error: fieldError,
+	value,
+	defaultValue,
+	maxLength,
+	onCompositionStart,
+	onCompositionEnd,
 	required = false,
 	onValueChange,
 	onChange,
@@ -26,6 +32,17 @@ export function TextArea({
 	"aria-describedby": ariaDescribedBy,
 	...rest
 }: TextAreaProps) {
+	const { message, control: input } = useTextLimit({
+		ref,
+		value,
+		defaultValue,
+		maxLength,
+		onCompositionStart,
+		onCompositionEnd,
+		onChange,
+		onValueChange,
+	});
+	const error = message ?? fieldError;
 	const generatedId = useId();
 	const inputId = id ?? generatedId;
 	const hasError = error !== undefined && error !== null && error !== false && error !== "";
@@ -36,16 +53,12 @@ export function TextArea({
 
 	const control = (
 		<textarea
-			ref={ref}
+			{...input}
 			id={inputId}
 			rows={rows}
 			required={required}
 			aria-invalid={hasError || undefined}
 			aria-describedby={describedBy}
-			onChange={(event) => {
-				onChange?.(event);
-				onValueChange?.(event.target.value);
-			}}
 			className={cx(
 				"min-h-[88px] w-full rounded-[var(--radius-control)] border bg-surface px-3.5 py-2.5",
 				"text-base leading-relaxed text-ink-primary placeholder:text-ink-tertiary",
@@ -58,7 +71,13 @@ export function TextArea({
 		/>
 	);
 
-	if (label === undefined && !hasHint && !hasError) {
+	if (
+		containerClassName === undefined &&
+		maxLength === undefined &&
+		label === undefined &&
+		!hasHint &&
+		!hasError
+	) {
 		return control;
 	}
 

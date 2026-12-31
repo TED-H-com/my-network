@@ -2,9 +2,11 @@ import type { CountryCode } from "libphonenumber-js/max";
 import { matchKey } from "../../shared/bilingual.ts";
 import {
 	type ContactEdit,
+	completeNameParts,
 	type IdentityEdit,
 	PERSON_LIMITS,
 	type PersonEdit,
+	type PersonSave,
 	type TagEdit,
 	type TitleEdit,
 } from "../../shared/edit.ts";
@@ -695,16 +697,21 @@ export async function applyPersonEdit(
 	db: Queryable,
 	at: string,
 	personId: string | null,
-	input: PersonEdit,
+	input: PersonSave["edit"],
 	options: ApplyOptions,
 ): Promise<ApplyResult> {
 	await checkTagSelections(db, input.tags);
-	const edit = preparePersonEdit(input, options.nativeImport);
+	const edit = preparePersonEdit(completeNameParts(input), options.nativeImport);
 	const groupId = options.groupId ?? newId();
 	const change = { groupId, actor: options.actor };
 	const sourceCardId = options.sourceCardId ?? null;
 	const created = personId === null;
 	const base = created ? null : await loadEditBase(db, personId, options.baseUpdatedAt);
+	// Copy after cleaning so even whitespace in a stored part survives an unrelated edit.
+	if (base?.before) {
+		if (input.familyName === undefined) edit.familyName = base.before.familyName;
+		if (input.givenName === undefined) edit.givenName = base.before.givenName;
+	}
 	const id = personId ?? newId();
 	const write = { id, at, sourceCardId, options, change };
 	await validateProfile(db, id, edit, base?.before?.isSelf === true);

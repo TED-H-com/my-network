@@ -328,15 +328,26 @@ it("defaults legacy edits and preserves old creation fingerprints without ignori
 	expect(edit).toMatchObject({ familyName, givenName });
 	const save = { edit, baseUpdatedAt: null, clientKey: "test-key-245" };
 	const { ctx } = runtime;
-	const saved = await savePerson(ctx, null, save, "owner");
+	const saved = await savePerson(ctx, null, { ...save, edit: legacy }, "owner");
+	expect(await readDetail(ctx.db, saved.id)).toMatchObject(none);
+	expect((await savePerson(ctx, null, save, "owner")).id).toBe(saved.id);
 	const keys = Object.keys(legacy).concat("local", "latin").sort();
 	const hash = createHash("sha256").update(JSON.stringify(legacy, keys)).digest("hex");
+	const row = await ctx.db
+		.selectFrom("person")
+		.select("client_key_hash")
+		.where("id", "=", saved.id)
+		.executeTakeFirstOrThrow();
+	const currentKeys = [...keys, "familyName", "givenName"].sort();
+	expect(row.client_key_hash).toBe(
+		createHash("sha256").update(JSON.stringify(edit, currentKeys)).digest("hex"),
+	);
 	await ctx.db
 		.updateTable("person")
 		.set({ client_key_hash: hash })
 		.where("id", "=", saved.id)
 		.execute();
-	expect((await savePerson(ctx, null, save, "owner")).id).toBe(saved.id);
+	expect((await savePerson(ctx, null, { ...save, edit: legacy }, "owner")).id).toBe(saved.id);
 	for (const field of ["familyName", "givenName"] as const)
 		for (const script of ["local", "latin"] as const) {
 			await expect(
@@ -580,4 +591,75 @@ it("round trips even mismatching parts through a native backup", async () => {
 	} finally {
 		await other.dispose();
 	}
+});
+
+it("keeps omitted name parts on a versioned PUT and clears only explicit blanks", async () => {
+	const { db } = runtime.ctx;
+	const client = await signedInApp(runtime);
+	const { familyName, givenName, ...legacy } = person(full, both);
+	const send = (path: string, edit: Partial<PersonEdit>, baseUpdatedAt: string | null) =>
+		client.request(path, {
+			method: baseUpdatedAt === null ? "POST" : "PUT",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ edit, baseUpdatedAt }),
+		});
+	expect(await (await send("/api/people", legacy, null)).json()).toMatchObject(none);
+	const first = await create({ ...legacy, familyName, givenName });
+	const path = `/api/people/${first.id}`;
+	const changed = { ...legacy, note: "Test meeting" };
+	const result = await send(path, changed, first.updatedAt);
+	expect(result.status).toBe(200);
+	const stored = await readDetail(db, first.id);
+	expect(stored).toMatchObject({ ...both, note: changed.note });
+	expect(await result.json()).toMatchObject(both);
+	const history = () =>
+		db
+			.selectFrom("change_log")
+			.select(["before_json", "after_json"])
+			.where("entity_id", "=", first.id)
+			.where("action", "=", "update")
+			.execute();
+	const updates = await history();
+	expect(updates).toHaveLength(1);
+	expect(JSON.parse(updates[0]?.before_json ?? "null")).toEqual(editFromDetail(first));
+	expect(JSON.parse(updates[0]?.after_json ?? "null")).toEqual({
+		...editFromDetail(first),
+		note: changed.note,
+	});
+	const options = { ...exportLabelsFor("en"), version: "4.0", layout: "person" } as const;
+	const vcard = toVCards([stored], options);
+	expect(vcard).toContain(":歐陽;娜娜;;;");
+	expect(vcard).toContain(":Wang;Da-Ming;;;");
+	expect(toGoogleCsv([stored], options).split("\n")[1]).toMatch(/^,,Wang Da-Ming 歐陽娜娜,/);
+	const clear = await send(path, { ...changed, givenName: bilingual() }, stored.updatedAt);
+	expect(await clear.json()).toMatchObject({ familyName, givenName: bilingual() });
+	expect((await send(path, legacy, stored.updatedAt)).status).toBe(409);
+	expect(await readDetail(db, first.id)).toMatchObject({ familyName, givenName: bilingual() });
+	expect(await history()).toHaveLength(2);
+	// An undo uses the complete before document and the latest version.
+	const cleared = await readDetail(db, first.id);
+	const undone = await send(path, editFromDetail(stored), cleared.updatedAt);
+	expect(await undone.json()).toMatchObject(both);
+	const restored = await readDetail(db, first.id);
+	const other = await send(path, { ...changed, familyName: bilingual() }, restored.updatedAt);
+	expect(await other.json()).toMatchObject({ familyName: bilingual(), givenName });
+});
+
+it("does not clean omitted fields again and keeps the single-script Google CSV split", async () => {
+	const { db } = runtime.ctx;
+	const first = await create(person(bilingual(full.local), both));
+	await db
+		.updateTable("person")
+		.set({ family_latin: " Wang ", given_latin: " Da-Ming " })
+		.where("id", "=", first.id)
+		.execute();
+	const { familyName, givenName, ...legacy } = editFromDetail(await readDetail(db, first.id));
+	const saved = await savePerson(
+		runtime.ctx,
+		first.id,
+		{ baseUpdatedAt: first.updatedAt, edit: { ...legacy, note: "Test note" } },
+		"owner",
+	);
+	expect(saved).toMatchObject({ familyName, givenName });
+	expect(toGoogleCsv([saved], exportLabelsFor("en")).split("\n")[1]).toMatch(/^娜娜,,歐陽,/);
 });

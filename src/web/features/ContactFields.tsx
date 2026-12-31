@@ -41,20 +41,24 @@ export function ContactType({
 	);
 }
 
+const TAX_ID_INPUT_LIMIT = 2000;
+
 export function TaxIdField({ value, change }: { value: string; change: (value: string) => void }) {
 	const t = useT();
-	const cleaned = cleanTaxId(value);
+	// An overlong value stays as typed until the owner corrects it.
+	const cleaned = value.length > TAX_ID_INPUT_LIMIT ? value : cleanTaxId(value);
 	const result = checkTaxId(cleaned);
 	return (
 		<TextField
 			label={t("cards.taxId")}
 			inputMode="numeric"
-			maxLength={2000}
+			maxLength={TAX_ID_INPUT_LIMIT}
 			value={value}
 			onValueChange={change}
 			onKeyDown={(event) => {
 				// Enter can submit the person form without blurring the input first.
-				if (event.key === "Enter" && cleaned !== value) change(cleaned);
+				if (!event.nativeEvent.isComposing && event.key === "Enter" && cleaned !== value)
+					change(cleaned);
 			}}
 			onBlur={() => {
 				if (cleaned !== value) change(cleaned);

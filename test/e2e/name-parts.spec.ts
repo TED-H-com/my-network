@@ -47,7 +47,7 @@ for (const language of ["zh-TW", "en"] as const) {
 		await page.keyboard.press("Tab");
 		const family = group.getByLabel(en ? "Family name (Latin)" : "英文姓");
 		await expect(family).toBeFocused();
-		await expect(family).toHaveAttribute("maxlength", "500");
+		await expect(family).not.toHaveAttribute("maxlength");
 		await page.keyboard.type("Wang");
 		await expect(mismatch).toBeVisible();
 		await page.keyboard.press("Tab");
