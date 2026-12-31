@@ -235,6 +235,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   in the next 14 days, recent contacts and drafts. Each list shows up to six items. **Contacted today** logs
   the contact and completes the reminder if its date and note still match.
   On a contact’s page, you can draft a follow-up email from saved facts, then open it in your mail app or copy it.
+  The draft mentions a meeting only when you choose an occasion from a card.
   My Network never sends email and remembers up to five signatures on the server.
   AI wording is off by default, and each confirmed request sends only the current subject, message and letter language to your configured provider and counts as one AI call.
   In **Settings → Follow-up calendar**, copy the private ICS link when it appears. You can replace or disable it.

@@ -4,10 +4,11 @@ import { Link } from "wouter";
 import { SIGNATURE_LIMIT } from "../../../shared/api.ts";
 import { joinBilingual } from "../../../shared/bilingual.ts";
 import type { PersonDetail } from "../../../shared/model.ts";
+import { ApiError } from "../../data/client.ts";
 import { errorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { peopleApi } from "../../data/people.ts";
-import { useLanguage, useT } from "../../i18n/index.tsx";
+import { languageOptions, useLanguage, useT } from "../../i18n/index.tsx";
 import {
 	Button,
 	Dialog,
@@ -43,7 +44,13 @@ function useSignatures() {
 			await client.cancelQueries({ queryKey: historyKey });
 			client.setQueryData(historyKey, data);
 		},
-		onError: (error) => toast.error((t) => errorText(t, error)),
+		onError: (error) => {
+			if (error instanceof ApiError && error.reason === "signatures_unreadable") {
+				// The row may have changed since the composer opened.
+				void client.invalidateQueries({ queryKey: historyKey });
+			}
+			toast.error((t) => errorText(t, error));
+		},
 	});
 	return { history, update };
 }
@@ -84,7 +91,8 @@ function Composer({
 	const toast = useToast();
 	const confirm = useConfirm();
 	const { history, update } = useSignatures();
-	const signatures = history.data?.signatures ?? [];
+	const unreadable = history.data && "unreadable" in history.data;
+	const signatures = history.data && "signatures" in history.data ? history.data.signatures : [];
 	const ui = useLanguage();
 	const [language, setLanguage] = useState(ui.language);
 	const [addresses] = useState(() => recipients(person));
@@ -93,12 +101,15 @@ function Composer({
 	const roles = senderRoles(owner);
 	const [sender, setSender] = useState(roles[0]?.id ?? "");
 	const role = roles.find((r) => r.id === sender);
+	const meetings = person.cards.filter((card) => card.occasion.trim());
+	const [meetingId, setMeetingId] = useState("");
 	const [edits, setEdits] = useState<Partial<Letter>>({});
 	const letter = letterTemplate(
 		person,
 		language,
 		owner && role ? publicSignature(owner.name, role, language) : "",
 		edits,
+		meetingId,
 	);
 	const signature = letter.signature.trim();
 	const invalid = signature.length > SIGNATURE_LIMIT;
@@ -114,7 +125,7 @@ function Composer({
 	}, [manual]);
 
 	function remember() {
-		if (signature) update.mutate(signature);
+		if (signature && !unreadable) update.mutate(signature);
 	}
 	async function copy(part: "subject" | "message") {
 		const text = part === "subject" ? letter.subject : letterBody(letter);
@@ -200,15 +211,21 @@ function Composer({
 					label={t("people.letter.language")}
 					value={language}
 					onValueChange={(value) => setLanguage(value === "en" ? "en" : "zh-TW")}
-				>
-					<option value="zh-TW" lang="zh-TW">
-						中文
-					</option>
-					<option value="en" lang="en">
-						English
-					</option>
-				</Select>
+					options={languageOptions(t)}
+				/>
 			</div>
+			{meetings.length > 0 && (
+				<Select
+					label={t("people.letter.mention")}
+					value={meetingId}
+					placeholder={t("people.letter.omit")}
+					onValueChange={setMeetingId}
+					options={meetings.map((card) => ({
+						value: card.id,
+						label: [card.occasion, card.receivedDate].filter(Boolean).join(" · "),
+					}))}
+				/>
+			)}
 			{field("subject")}
 			{field("message")}
 			<LetterWording
@@ -220,20 +237,28 @@ function Composer({
 				}}
 			/>
 			{field("signature")}
-			<p className="text-sm text-ink-secondary">{t("people.letter.hint")}</p>
+			{unreadable ? (
+				<p role="alert" className="text-sm text-danger-700">
+					{t("people.letter.unreadable")}
+				</p>
+			) : (
+				<p className="text-sm text-ink-secondary">{t("people.letter.hint")}</p>
+			)}
 			<Problem error={history.error} retry={history.refetch} />
-			{signatures.length > 0 && (
+			{(unreadable || signatures.length > 0) && (
 				<div className="flex flex-wrap items-end gap-2">
-					<Select
-						label={t("people.letter.earlier")}
-						containerClassName="min-w-0 flex-1 basis-52"
-						value=""
-						placeholder="—"
-						options={signatures.map((text) => ({ label: text, value: text }))}
-						onValueChange={(text) => {
-							if (text) setEdits((prev) => ({ ...prev, signature: text }));
-						}}
-					/>
+					{signatures.length > 0 && (
+						<Select
+							label={t("people.letter.earlier")}
+							containerClassName="min-w-0 flex-1 basis-52"
+							value=""
+							placeholder="—"
+							options={signatures.map((text) => ({ label: text, value: text }))}
+							onValueChange={(text) => {
+								if (text) setEdits((prev) => ({ ...prev, signature: text }));
+							}}
+						/>
+					)}
 					<Button
 						variant="ghost"
 						size="sm"

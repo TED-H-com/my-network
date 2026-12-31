@@ -6,6 +6,7 @@ import {
 	aiLimitsSchema,
 	faceSettingsSchema,
 	followupSignaturesSchema,
+	jsonTextSchema,
 	preferencesSchema,
 	SIGNATURE_COUNT,
 	sameAiServer,
@@ -38,8 +39,8 @@ export {
 } from "../../shared/api.ts";
 
 /**
- * Settings the owner changes in the app, stored as one JSON value per key. Each key has a schema
- * with defaults, so a missing or older value always reads as a complete, valid object.
+ * Settings the owner changes in the app, stored as one JSON value per key.
+ * Signature history has a dedicated reader because an invalid list must survive hand-off.
  */
 
 const storedAiSchema = z.object({
@@ -111,15 +112,15 @@ const SCHEMAS = {
 type SettingKey = keyof typeof SCHEMAS;
 type SettingValue<K extends SettingKey> = z.infer<(typeof SCHEMAS)[K]>;
 
-export async function readSetting<K extends SettingKey>(
+function settingRow(db: Queryable, key: SettingKey) {
+	return db.selectFrom("setting").select("value_json").where("key", "=", key).executeTakeFirst();
+}
+
+export async function readSetting<K extends Exclude<SettingKey, "followupSignatures">>(
 	db: Queryable,
 	key: K,
 ): Promise<SettingValue<K>> {
-	const row = await db
-		.selectFrom("setting")
-		.select("value_json")
-		.where("key", "=", key)
-		.executeTakeFirst();
+	const row = await settingRow(db, key);
 	let raw: unknown = {};
 	if (row !== undefined) {
 		try {
@@ -149,19 +150,31 @@ export async function writeSetting<K extends SettingKey>(
 		.execute();
 }
 
+export async function readFollowupSignatures(db: Queryable) {
+	const row = await settingRow(db, "followupSignatures");
+	if (!row) return { signatures: [] };
+	const parsed = jsonTextSchema.pipe(followupSignaturesSchema).safeParse(row.value_json);
+	return parsed.success ? parsed.data : { unreadable: true as const };
+}
+
 /** Serialize the read and write so two hand-offs cannot lose a signature. */
 export function updateFollowupSignatures(ctx: AppContext, text: string | null) {
 	return writeTransaction(ctx.db, async (tx) => {
-		const key = "followupSignatures";
-		const { signatures } = await readSetting(tx, key);
-		const next = {
-			signatures:
-				text === null
-					? []
-					: [text, ...signatures.filter((s) => s !== text)].slice(0, SIGNATURE_COUNT),
-		};
-		await writeSetting(tx, ctx.now().toISOString(), key, next);
-		return next;
+		let signatures: string[] = [];
+		if (text !== null) {
+			const history = await readFollowupSignatures(tx);
+			if ("unreadable" in history) {
+				throw new AppError("conflict", "The saved signatures could not be read.", {
+					details: { reason: "signatures_unreadable" },
+				});
+			}
+			signatures = [text, ...history.signatures.filter((s) => s !== text)].slice(
+				0,
+				SIGNATURE_COUNT,
+			);
+		}
+		await writeSetting(tx, ctx.now().toISOString(), "followupSignatures", { signatures });
+		return { signatures };
 	});
 }
 

@@ -638,9 +638,9 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 | POST | `/api/settings/release-check` | owner | 查詢 GitHub 上是否有新版本，不需本文。 |
 | GET | `/api/settings/storage` | read | 查詢資料庫與檔案位置、使用量、可用空間及上傳限制。 |
 | PUT | `/api/settings/followup-wording` | owner | 儲存獨立的 AI 用字建議開關，回傳 `{enabled}`。 |
-| GET | `/api/settings/followup-signatures` | read | 回傳 `{ signatures: string[] }`，最多五筆不同的署名，最近使用的排在最前面。原生備份包含這份清單。 |
-| POST | `/api/settings/followup-signatures` | owner | 傳入 `{ "text": "…" }`。去除頭尾空白後，重複的署名會移到最前面，超過五筆時會移除最舊的一筆，並回傳更新後的清單。去除頭尾空白後若為空字串或超過 1,000 個 UTF-16 碼元，回傳 400 `bad_request`。 |
-| DELETE | `/api/settings/followup-signatures` | owner | 清除所有署名紀錄，回傳 `{ "signatures": [] }`。 |
+| GET | `/api/settings/followup-signatures` | read | 回傳 `{ signatures: string[] }`，最多五筆不同的署名，最近使用的排在最前面。原生備份包含這份清單。沒有紀錄時回傳 `{ "signatures": [] }`。無法讀取紀錄時回傳 200 `{ "unreadable": true }`，不傳回原始內容。 |
+| POST | `/api/settings/followup-signatures` | owner | 傳入 `{ "text": "…" }`。去除頭尾空白後，重複的署名會移到最前面，超過五筆時會移除最舊的一筆，並回傳更新後的清單。去除頭尾空白後若為空字串或超過 1,000 個 UTF-16 碼元，回傳 400 `bad_request`。若無法讀取署名紀錄，回傳 409 `conflict`，`details.reason` 為 `signatures_unreadable`，原有紀錄保持不變。 |
+| DELETE | `/api/settings/followup-signatures` | owner | 清除所有署名紀錄，回傳 `{ "signatures": [] }`。即使無法讀取紀錄，也可清除。 |
 | PUT | `/api/settings/preferences` | owner | 設定匯出與日曆語言、預設電話地區和電話號碼顯示格式。 |
 | GET | `/api/settings/ai/usage` | read | 查詢每月各用途與模型的 AI 用量、額度及近期總數。 |
 | GET | `/api/settings/research` | owner | 取得獨立的公開背景資料查詢同意設定。 |

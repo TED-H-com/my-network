@@ -38,4 +38,3 @@ export const scheduledStatus = scheduledSettings.extend({
 });
 export type ScheduledInput = z.infer<typeof scheduledInput>;
 export type ScheduledStatus = z.infer<typeof scheduledStatus>;
-export type ScheduledAttempt = z.infer<typeof scheduledAttempt>;
