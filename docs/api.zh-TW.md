@@ -47,7 +47,7 @@
 - 413 可能附上 `details.maxBytes`。公開的 POST 上限為 16 KiB，已啟用的 LINE Webhook 則為 128 KiB。一般請求（含 MCP）的本文上限由 `MYNETWORK_MAX_UPLOAD_MB` 設定（預設 25 MiB）。MCP 另有傳輸層限制。備份上傳和名片快手預覽各有獨立的上限。
 - 415 表示不支援該媒體類型。名片影像、照片及匯入檔案請用 `multipart/form-data` 上傳。
 - 429 `rate_limited` 和 503 `busy` 的 `details.retryAfterSeconds` 為數字時會附上 `Retry-After`。收到 `quota_exceeded` 時請勿依賴此標頭。
-- 中止 AI 搜尋、單一聯絡人的標籤建議、AI 模型清單查詢、連線測試或 MCP 請求時，可能回傳沒有本文的 499。連線已中斷時，用戶端可能收不到回應。
+- 中止 AI 搜尋、單一聯絡人的標籤建議、追蹤信用字建議、AI 模型清單查詢、連線測試或 MCP 請求時，可能回傳沒有本文的 499。連線已中斷時，用戶端可能收不到回應。
 
 Google 聯絡人操作可能回傳 503 `busy`，此時若 `details.reason` 為 `google_busy`，請等目前的作業完成後再試。若傳送因忙碌而用完重試次數，Google 狀態會包含 `last.reason` 和 `last.message`。
 Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩邊都可能列出未變更的值，方便辨認項目。刪除聯絡人後，部分內容可能以 `…` 隱藏。回答時請直接使用問題中的 `etag` 和 `hash`。
@@ -126,6 +126,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 | POST | `/api/people/duplicates/scan` | write | 在背景掃描可能重複的聯絡人。 |
 | GET | `/api/people/duplicates/scan` | read | 查詢最近一次掃描，或用查詢參數 `id` 指定掃描作業。 |
 | POST | `/api/people/duplicates/scan/:id/cancel` | write | 取消重複聯絡人掃描。 |
+| POST | `/api/followup/wording` | owner | 請已設定的 AI 供應商建議追蹤信用字。 |
 | POST | `/api/people/:id/tag-suggestions` | write | 請 AI 為一位聯絡人建議標籤，供擁有者確認。 |
 
 **請求**
@@ -152,6 +153,9 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 合併與復原身分時，除上述欄位外還須傳聯絡人的 `baseUpdatedAt`，不可留白。多傳欄位回傳 400，時間戳記過期回傳 409。
 - 回應除 ID 外還有 `updatedAt`、`organizationsDiffer` 和 `organizationMerge`。合併後超過編輯上限時回傳 400（`person_merge_limit` 或 `role_limit`）。
 - 啟動或加入重複聯絡人掃描（202）或依 ID 取消都不需本文。GET 可帶 `id?`，省略時回傳最近一次掃描結果或 `null`。
+- POST `/api/followup/wording` 只接受 JSON `{language, subject, message}`。語言為 `zh-TW` 或 `en`。去除頭尾空白後，主旨限 0–200 個 UTF-16 碼元，內容限 1–4,000 個，兩者都不可含 NUL。格式錯誤回傳 400 `bad_request`。跨網站請求與 API 權杖都會遭拒（403）。
+- 伺服器依序檢查開關（未開啟回傳 409 `not_configured`，`details.reason` 為 `wording_off`）、供應商（未設定回傳 409 `not_configured`，`details.feature` 為 `followup_wording`）及每月額度（用完回傳 429 `quota_exceeded`）。瀏覽器以選填的 `X-AI-Destination` 標頭指定確認過的目的地，值為 `encodeURIComponent(JSON.stringify([provider, baseUrl]))`。若不符，會在預留額度前回傳 409 `conflict`，原因為 `destination_changed`。
+- 只會將去除頭尾空白的文字和信件語言送給供應商，不查詢聯絡人、不附上署名或圖片，也不使用搜尋工具。用途為 `letter`，45 秒內最多重試一次，合計一次呼叫，只儲存用量紀錄。成功時只回傳 `{subject, message}`。若回覆不是有效的 JSON、缺少或多出欄位、型別錯誤、內容空白、含 NUL 或任一欄超長，回傳 502 `upstream_failed`，原因為 `malformed`。供應商的其他錯誤會回傳 502 `upstream_failed`、429 `rate_limited` 或 504 `upstream_timeout`。
 - `tag-suggestions` 不需本文，回傳 `personId`、可為 `null` 的 `reviewItemId` 和 `tags`。已封存的聯絡人會回傳 409。標籤建議需設定 AI 供應商，否則回傳 409 `not_configured`。
 
 ## 名片
@@ -571,6 +575,7 @@ Google 聯絡人則從 `GET /api/google/status` 取得。
 
 - `PUT /api/settings/preferences` 的 `base` 為 `preferences` 中的 `language`、`defaultRegion`、`showLocalNumbers`。衝突原因為 `preferences_changed`。
 - `PUT /api/settings/ai` 的 `base` 僅含 `ai` 中的 `provider`、`model`、`baseUrl`。衝突原因為 `ai_changed`。
+- `PUT /api/settings/followup-wording` 的 `base` 為 `followupWording`（預設為 `{enabled: false}`），另傳新的布林值 `enabled`。衝突原因為 `wording_changed`。原生備份包含此設定。
 - `PUT /api/settings/face` 的 `base` 為 `face` 中的 `suggestThreshold`、`strongThreshold`，套用建議值時也須提供。衝突原因為 `face_changed`。
 - `PUT /api/google/options` 的 `base` 為 `options` 中的 `tagIds`（選取所有使用中的聯絡人時為 `null`，否則為非空的標籤 ID 陣列）及 `daily`。衝突原因為 `google_options_changed`。
 
@@ -606,6 +611,7 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 | GET | `/api/settings` | read | 取得伺服器的 `version` 與 `timeZone`、偏好設定、LINE 與 AI 設定、可選模型與人臉辨識設定及狀態。 |
 | POST | `/api/settings/release-check` | owner | 查詢 GitHub 上是否有新版本，不需本文。 |
 | GET | `/api/settings/storage` | read | 查詢資料庫與檔案位置、使用量、可用空間及上傳限制。 |
+| PUT | `/api/settings/followup-wording` | owner | 儲存獨立的 AI 用字建議開關，回傳 `{enabled}`。 |
 | GET | `/api/settings/followup-signatures` | read | 回傳 `{ signatures: string[] }`，最多五筆不同的署名，最近使用的排在最前面。原生備份包含這份清單。 |
 | POST | `/api/settings/followup-signatures` | owner | 傳入 `{ "text": "…" }`。去除頭尾空白後，重複的署名會移到最前面，超過五筆時會移除最舊的一筆，並回傳更新後的清單。去除頭尾空白後若為空字串或超過 1,000 個 UTF-16 碼元，回傳 400 `bad_request`。 |
 | DELETE | `/api/settings/followup-signatures` | owner | 清除所有署名紀錄，回傳 `{ "signatures": [] }`。 |
@@ -644,7 +650,7 @@ GitHub 回傳 404 時結果為 `none`。本機版本號無效時回傳 `unknown`
 **請求**
 
 - 偏好設定須傳 `language`（`zh-TW` 或 `en`）及 `defaultRegion`（支援的兩碼國家代碼）。布林值 `showLocalNumbers` 控制是否以本地格式顯示該地區的有效國際號碼，儲存的偏好設定、請求或 `base` 省略此欄時預設為 `false`。人臉設定須符合 `0 ≤ suggestThreshold ≤ strongThreshold ≤ 1`。兩種 PUT 都須傳 `base`。
-- GET `ai/usage` 只接受 `month?`（`YYYY-MM`，預設當月）。`months` 包含截至該月的 12 個月。PUT `ai/limits` 傳 `monthlyCalls`、`monthlyTokens`、`warningPercent` 及 `base`。
+- GET `ai/usage` 只接受 `month?`（`YYYY-MM`，預設當月）。`months` 包含截至該月的 12 個月。`byPurpose` 列出 `card_read`、`search`、`tags`、`letter`、`probe`、`models` 及 `eval`。只有 `models` 不計入額度。PUT `ai/limits` 傳 `monthlyCalls`、`monthlyTokens`、`warningPercent` 及 `base`。
 - PUT `ai` 須傳 `provider`（gemini、anthropic、openai、openai-compatible 或 null）、`model`（去除頭尾空白後最多 200 個字元）、`baseUrl`（HTTP 或 HTTPS 網址、空字串或 null）、`apiKey`（最多 500 個字元或 null）及 `base`。
 - `base` 不可含 `apiKey`、`hasApiKey` 或 `fromEnvironment`。只變更金鑰時，比對無法察覺。判斷能否沿用金鑰時，會忽略通訊協定及主機名稱的大小寫與結尾斜線，路徑則區分大小寫。
 - POST `ai/models` 傳不可為 null 的 `provider`，以及 `baseUrl` 和 `apiKey`，回傳 `provider` 和 `models`。

@@ -49,7 +49,7 @@ Success defaults to 200. Application errors use JSON, for example
 - 413 may include `details.maxBytes`. Public POSTs allow 16 KiB, except the enabled LINE webhook (128 KiB). Ordinary requests, including MCP, use `MYNETWORK_MAX_UPLOAD_MB` (default 25 MiB). MCP also has a transport limit. Backup uploads and 名片快手 previews have separate limits.
 - 415 applies to unsupported media. Send card images, photos and import files as `multipart/form-data`.
 - 429 `rate_limited` and 503 `busy` set `Retry-After` when `details.retryAfterSeconds` is numeric. Do not rely on that header for `quota_exceeded`.
-- Aborting AI search, single-contact tag suggestions, AI model listing, connection checks or MCP can produce an empty 499. Disconnected clients may see no response.
+- Aborting AI search, single-contact tag suggestions, follow-up wording, AI model listing, connection checks or MCP can produce an empty 499. Disconnected clients may see no response.
 
 A Google Contacts operation can return 503 `busy` with `details.reason` set to `google_busy`. Wait for the current operation to finish. If a busy send exhausts its retries, Google status includes `last.reason` and `last.message`.
 Google conflict questions compare the proposed write (`mine`) with `google`. Both may show an unchanged value to identify an entry. After you delete a contact, hidden values may appear as `…`. Copy `etag` and `hash` from the question when answering.
@@ -134,6 +134,7 @@ Contact details and edits include bilingual `familyName` and `givenName` (option
 | POST | `/api/people/duplicates/scan` | write | Start a background scan for possible duplicates. |
 | GET | `/api/people/duplicates/scan` | read | Get the latest scan or select one with the `id` query parameter. |
 | POST | `/api/people/duplicates/scan/:id/cancel` | write | Cancel a duplicate scan. |
+| POST | `/api/followup/wording` | owner | Request a follow-up wording suggestion from the configured AI provider. |
 | POST | `/api/people/:id/tag-suggestions` | write | Ask AI to suggest tags for one contact. |
 
 **Requests**
@@ -160,6 +161,9 @@ Contact details and edits include bilingual `familyName` and `givenName` (option
 - Role merge and undo require the same fields plus the contact’s nonblank `baseUpdatedAt`. Extra fields give 400, a stale timestamp gives 409.
 - Both return `updatedAt`, `organizationsDiffer` and `organizationMerge` alongside the IDs. Merges over the editing limits give 400 (`person_merge_limit` or `role_limit`).
 - Start or join a duplicate scan (202) or cancel by ID without a body. GET accepts `id?` and returns the specified scan, or the latest scan (possibly `null`) if omitted.
+- POST `/api/followup/wording` accepts only JSON `{language, subject, message}`. Use `zh-TW` or `en`. After trimming, the subject must contain 0–200 UTF-16 code units and the message 1–4,000. Neither string may contain NUL. Invalid requests return 400 `bad_request`. Cross-site requests and API tokens are refused (403).
+- The server checks the switch first (409 `not_configured`, `details.reason` of `wording_off`), then the provider (409 `not_configured`, `details.feature` of `followup_wording`) and monthly limits (429 `quota_exceeded`). The browser pins the confirmed provider with the optional `X-AI-Destination` header, computed as `encodeURIComponent(JSON.stringify([provider, baseUrl]))`. A mismatch returns 409 `conflict` with reason `destination_changed` before quota reservation.
+- Only the trimmed text and letter language go to the provider. No contact lookup, signature, images or search tools are involved. One call counts under `letter`, including a possible retry within 45 seconds. Only usage metadata is stored. Success returns only `{subject, message}`. Invalid JSON, missing or extra fields, incorrect types, a blank message, NUL or either length limit exceeded return 502 `upstream_failed` with reason `malformed`. Other provider failures return 502 `upstream_failed`, 429 `rate_limited` or 504 `upstream_timeout`.
 - `tag-suggestions` needs no body and returns `personId`, nullable `reviewItemId` and `tags`. An archived contact gives 409. Suggestions require an AI provider (409 `not_configured`).
 
 ## Cards
@@ -582,6 +586,7 @@ Copy the fields below from `GET /api/settings`, or `GET /api/google/status` for 
 
 - For `PUT /api/settings/preferences`, copy `preferences` (`language`, `defaultRegion`, `showLocalNumbers`) into `base`. A conflict reports `preferences_changed`.
 - For `PUT /api/settings/ai`, copy only `provider`, `model` and `baseUrl` from `ai` into `base`. A conflict reports `ai_changed`.
+- For `PUT /api/settings/followup-wording`, copy `followupWording` (`{enabled: false}` by default) into `base` and send the new boolean `enabled`. A conflict reports `wording_changed`. Native backups include this setting.
 - For `PUT /api/settings/face`, copy `face` (`suggestThreshold` and `strongThreshold`) into `base`, including when applying a suggestion. A conflict reports `face_changed`.
 - For `PUT /api/google/options`, copy `options` into `base`. Include `tagIds` (`null` for all active contacts or a nonempty list of tag IDs) and `daily`. A conflict reports `google_options_changed`.
 
@@ -620,6 +625,7 @@ and copy its values for any fields you did not edit.
 | GET | `/api/settings` | read | Get server `version` and `timeZone`, preferences, LINE and AI configuration, model choices and face recognition settings and status. |
 | POST | `/api/settings/release-check` | owner | Check for a newer release on GitHub. No body. |
 | GET | `/api/settings/storage` | read | Check database and file locations, usage, free space and the upload limit. |
+| PUT | `/api/settings/followup-wording` | owner | Save the independent AI wording switch and return `{enabled}`. |
 | GET | `/api/settings/followup-signatures` | read | Return `{ signatures: string[] }` with up to five distinct signatures, newest first. Native backups include this list. |
 | POST | `/api/settings/followup-signatures` | owner | Send `{ "text": "…" }`. Trims whitespace, moves a repeat to the front, drops the oldest beyond five and returns the updated list. Empty text or more than 1,000 UTF-16 code units after trimming returns 400 `bad_request`. |
 | DELETE | `/api/settings/followup-signatures` | owner | Clear all saved signatures and return `{ "signatures": [] }`. |
@@ -658,7 +664,7 @@ Nothing is saved. Tests use a local emulator only. `MYNETWORK_TEST_RELEASES_ORIG
 **Requests**
 
 - Preferences require `language` (`zh-TW` or `en`) and `defaultRegion` (supported two-letter country code). The boolean `showLocalNumbers` controls local display of valid international numbers from that region. It defaults to `false` when omitted from stored preferences, the request or its `base`. Face settings require `0 ≤ suggestThreshold ≤ strongThreshold ≤ 1`. Both PUTs require `base`.
-- GET `ai/usage` accepts only `month?` (`YYYY-MM`, default current month). `months` covers the 12 months ending then. PUT `ai/limits` takes `monthlyCalls`, `monthlyTokens`, `warningPercent` and `base`.
+- GET `ai/usage` accepts only `month?` (`YYYY-MM`, default current month). `months` covers the 12 months ending then. `byPurpose` lists `card_read`, `search`, `tags`, `letter`, `probe`, `models` and `eval`. Only `models` is exempt from quota. PUT `ai/limits` takes `monthlyCalls`, `monthlyTokens`, `warningPercent` and `base`.
 - PUT `ai` requires `provider` (gemini, anthropic, openai, openai-compatible or null), `model` (trimmed, up to 200 characters), `baseUrl` (HTTP or HTTPS URL, empty string or null), `apiKey` (up to 500 characters or null) and `base`.
 - Exclude `apiKey`, `hasApiKey` and `fromEnvironment` from `base`. The comparison cannot detect a key-only change. Key reuse ignores scheme and host case and trailing slashes, but preserves path case.
 - POST `ai/models` takes `provider` (non-null), `baseUrl` and `apiKey` and returns `provider` and `models`.

@@ -22,6 +22,7 @@ import {
 	blobUrl,
 	type FaceSettings,
 	faceSettingsInputSchema,
+	followupWordingSchema,
 	type Preferences,
 	preferencesInputSchema,
 	type Settings as SettingsData,
@@ -287,8 +288,11 @@ function AI() {
 	return (
 		<>
 			<Loaded query={settings}>
-				{({ ai, aiModels }) => (
-					<Provider view={ai} models={aiModels} reload={() => void settings.refetch()} />
+				{({ ai, aiModels, followupWording }) => (
+					<>
+						<Provider view={ai} models={aiModels} reload={() => void settings.refetch()} />
+						<WordingSetting saved={followupWording} />
+					</>
 				)}
 			</Loaded>
 			<div className="grid gap-2 border-t border-hairline pt-4">
@@ -300,6 +304,45 @@ function AI() {
 			<Loaded query={consent}>{({ research }) => <ResearchForm research={research} />}</Loaded>
 			<UsagePanel />
 		</>
+	);
+}
+
+function WordingSetting({ saved }: { saved: SettingsData["followupWording"] }) {
+	const t = useT();
+	const editor = useSettingEditor({
+		section: "followupWording",
+		snapshot: saved,
+		fields: saved,
+		reason: "wording_changed",
+		schema: followupWordingSchema,
+		send: admin.followupWording,
+		refresh: "settings",
+	});
+	const label = t("admin.wording");
+	return (
+		<fieldset aria-label={label} className="grid min-w-0 gap-3 border-t border-hairline pt-4">
+			{editor.notice}
+			<Switch
+				label={label}
+				ariaLabel={label}
+				checked={editor.value.enabled}
+				disabled={editor.isPending}
+				description={
+					<>
+						{t("admin.wordingData")}{" "}
+						{editor.hint("enabled", t(saved.enabled ? "admin.on" : "admin.off"))}
+					</>
+				}
+				onCheckedChange={(enabled) => editor.change({ enabled })}
+			/>
+			<Failure error={editor.error} />
+			{editor.dirty && (
+				<SettingButtons
+					editor={editor}
+					onSave={() => editor.submit({ ...editor.value, base: saved })}
+				/>
+			)}
+		</fieldset>
 	);
 }
 

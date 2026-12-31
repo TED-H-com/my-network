@@ -229,6 +229,20 @@ describe("AI usage", () => {
 		expect((await outcomes()).at(-1)).toEqual({ error_code: "abandoned", outcome: "error" });
 	});
 
+	it("keeps echoed letter text out of model metadata", async () => {
+		const provider = recordingLlm(SAMPLE_VALUE);
+		const llm = meteredLLM(ctx, "letter", {
+			...provider,
+			async generate(input) {
+				return { ...(await provider.generate(input)), model: input.prompt };
+			},
+		});
+		await llm.generate(request);
+		const row = await ctx.db.selectFrom("ai_usage").selectAll().executeTakeFirstOrThrow();
+		expect(row.model).toBe(provider.model);
+		expect(JSON.stringify(row)).not.toContain(request.prompt);
+	});
+
 	it("refuses search and tag suggestions before sending anything", async () => {
 		const person = await savePerson(
 			ctx,

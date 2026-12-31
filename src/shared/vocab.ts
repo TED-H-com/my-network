@@ -131,6 +131,7 @@ export const AI_PURPOSES = [
 	"search",
 	"tags",
 	"research",
+	"letter",
 	"probe",
 	"models",
 	"eval",

@@ -465,7 +465,10 @@ it("shows, sets and clears AI limits and validates usage months", async () => {
 		month: "2026-01",
 		limits: { monthlyCalls: null, monthlyTokens: 1200, warningPercent: 70 },
 	});
-	expect((await cli(["ai", "usage"])).stdout).toContain("0 calls");
+	expect(result.byPurpose).toContainEqual(expect.objectContaining({ purpose: "letter", calls: 0 }));
+	const usage = (await cli(["ai", "usage"])).stdout;
+	expect(usage).toContain("0 calls");
+	expect(usage).toContain("  letter");
 	expect((await cli(["ai", "usage", "--month", "2026-14"], {}, 1)).stderr).toContain("YYYY-MM");
 	await cli([...limits, "--warning", "0"], {}, 1);
 	expect(JSON.parse((await cli([...limits, "--clear", "--json"])).stdout)).toEqual({

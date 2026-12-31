@@ -1150,9 +1150,34 @@ export const followupSignaturesSchema = z.object({
 	signatures: z.array(signatureText).max(SIGNATURE_COUNT).default([]),
 });
 
+export const followupWordingSchema = z.strictObject({ enabled: z.boolean() });
+export const followupWordingPutSchema = followupWordingSchema.extend({
+	base: followupWordingSchema.nullable(),
+});
+
+const letterText = z.string().refine((text) => !text.includes("\0"));
+export const wordingSchema = z.strictObject({
+	subject: letterText.refine((text) => text.length <= 200),
+	message: letterText
+		.refine((text) => text.length <= 4000)
+		.refine((text) => text.trim().length > 0),
+});
+export const wordingRequestSchema = z.strictObject({
+	language: z.enum(UI_LANGUAGES),
+	subject: z.string().trim().pipe(wordingSchema.shape.subject),
+	message: z.string().trim().pipe(wordingSchema.shape.message),
+});
+export type WordingRequest = z.infer<typeof wordingRequestSchema>;
+
+// Bind the browser's confirmation to the exact destination, even across a settings change.
+export function wordingDestination({ provider, baseUrl }: ReadDestination) {
+	return encodeURIComponent(JSON.stringify([provider, baseUrl]));
+}
+
 export const settingsSchema = z.object({
 	version: z.string(),
 	timeZone: z.string(),
+	followupWording: followupWordingSchema,
 	line: lineViewSchema,
 	preferences: preferencesSchema,
 	ai: aiSettingsViewSchema,

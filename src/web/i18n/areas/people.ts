@@ -2,6 +2,14 @@ import type { WidenStrings } from "../types.ts";
 export const peopleZh = {
 	writeLetter: "寫跟進信",
 	letter: {
+		suggest: "用 AI 建議用字",
+		disclosure:
+			"以下文字與信件語言會送給 {provider}，不會附上署名或雙方的聯絡方式。這次會計入每月 AI 額度。",
+		limits: "請填寫內容。主旨最多 200 個字元，內容最多 4,000 個字元。",
+		running: "正在請 AI 建議用字…",
+		suggestion: "AI 建議的用字",
+		use: "使用這個用字",
+		discard: "捨棄",
 		to: "收件人",
 		none: "不指定",
 		sendAs: "寄件身分",
@@ -333,6 +341,14 @@ export const peopleZh = {
 export const peopleEn = {
 	writeLetter: "Write a follow-up email",
 	letter: {
+		suggest: "Suggest wording with AI",
+		disclosure:
+			"Send the text below and the letter language to {provider}? The app leaves out your signature and both parties’ contact details. This counts as one monthly AI call.",
+		limits: "Enter a message. Use up to 200 characters for the subject and 4,000 for the message.",
+		running: "Asking AI for wording…",
+		suggestion: "Suggested wording",
+		use: "Use this wording",
+		discard: "Discard",
 		to: "To",
 		none: "None",
 		sendAs: "Send as",
@@ -346,7 +362,7 @@ export const peopleEn = {
 		confirm: "Clear all saved signatures from the server? The signature in this draft will stay.",
 		missing: "You have no profile or role yet.",
 		cards: "My cards",
-		hint: "When you open your mail app or copy the message, the server remembers your last five signatures. My Network never sends or saves the letter.",
+		hint: "When you open your mail app or copy the message, the server remembers your last five signatures. My Network never sends email or saves the letter.",
 		open: "Open in mail app",
 		noRecipient: "Choose a recipient first or copy the message.",
 		tooLong: "The message is too long to hand to a mail app; copy it instead.",

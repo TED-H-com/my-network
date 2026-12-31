@@ -59,6 +59,12 @@ export const admin = {
 			api.aiModelsResultSchema,
 			jsonBody("POST", api.aiModelsInputSchema.parse(input)),
 		),
+	followupWording: (input: z.infer<typeof api.followupWordingPutSchema>) =>
+		request(
+			"/api/settings/followup-wording",
+			api.followupWordingSchema,
+			jsonBody("PUT", api.followupWordingPutSchema.parse(input)),
+		),
 	face: (input: z.infer<typeof api.faceSettingsPutSchema>) =>
 		request(
 			"/api/settings/face",

@@ -131,11 +131,13 @@ export function meteredLLM(
 	ctx: AppContext,
 	purpose: Exclude<AiPurpose, "models">,
 	source: Source,
+	validate?: (value: unknown) => void,
 ): StructuredLLM;
 export function meteredLLM(
 	ctx: AppContext,
 	purpose: AiPurpose,
 	source: Source,
+	validate?: (value: unknown) => void,
 ): StructuredLLM | Listing {
 	const llm = "generate" in source ? source : createStructuredLLM(source);
 	async function run<T>(kind: AiPurpose, call: (report: UsageListener) => Promise<T>) {
@@ -144,7 +146,12 @@ export function meteredLLM(
 		let counts: Pick<AiUsageTable, "model" | "input_tokens" | "output_tokens"> | undefined;
 		try {
 			return await call(({ model, usage }) => {
-				counts = { model, input_tokens: usage.inputTokens, output_tokens: usage.outputTokens };
+				// Keep the configured model for letters. A provider could echo draft text in metadata.
+				counts = {
+					model: kind === "letter" ? llm.model : model,
+					input_tokens: usage.inputTokens,
+					output_tokens: usage.outputTokens,
+				};
 			});
 		} catch (error) {
 			errorCode = error instanceof AppError ? error.code : "internal";
@@ -173,6 +180,8 @@ export function meteredLLM(
 			run(purpose, async (report) => {
 				const result = await llm.generate(request, report);
 				report(result);
+				// Count a schema failure as a failed call, retaining the reported token usage.
+				validate?.(result.value);
 				return result;
 			}),
 		probe: (signal) => run("probe", (report) => llm.probe(signal, report)),
