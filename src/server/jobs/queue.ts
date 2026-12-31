@@ -97,6 +97,7 @@ export async function enqueueNewJobs(
 	at: string,
 	jobs: (NewJob & { dedupeKey: string })[],
 ) {
+	await requireNoRestore(db);
 	const inserted = await db
 		.insertInto("job")
 		.values(jobs.map((job) => jobRow(at, job)))
