@@ -5,6 +5,7 @@ import { SelectQueryNode, sql } from "kysely";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { relationship, wangFirstCard } from "../../../test/helpers/drafts.ts";
+import { signedInApp } from "../../../test/helpers/http.ts";
 import { renderTestCard } from "../../../test/helpers/images.ts";
 import { insertLegacyTag } from "../../../test/helpers/legacy-tags.ts";
 import {
@@ -33,6 +34,7 @@ import { reviewSubject } from "../../shared/review.ts";
 import type { AppContext } from "../context.ts";
 import * as transactions from "../db/util.ts";
 import { getAiUsage } from "../domain/ai-usage.ts";
+import * as cards from "../domain/cards.ts";
 import { createCard } from "../domain/cards.ts";
 import { confirmCard } from "../domain/confirm.ts";
 import { deletePerson } from "../domain/lifecycle.ts";
@@ -400,6 +402,7 @@ describe("address book MCP tools", () => {
 			expect(tools.map((t) => t.name).sort()).toEqual(
 				[
 					"search_contacts",
+					"search_cards",
 					"get_contact",
 					"list_organizations",
 					"get_organization",
@@ -965,6 +968,101 @@ describe("address book MCP tools", () => {
 			await read(client, tool, args);
 			expect(publish).not.toHaveBeenCalled();
 		}
+	});
+
+	it("search_cards trims before the 200 character limit and rejects invalid pages without side effects", async () => {
+		const client = await connect();
+		const publish = vi.spyOn(ctx.events, "publish");
+		const list = vi.spyOn(cards, "listCards");
+		const query = "界".repeat(200);
+		expect(await read(client, "search_cards", { query: ` ${query} `, limit: 50 })).toEqual({
+			items: [],
+			nextCursor: null,
+		});
+		expect(list).toHaveBeenCalledWith(ctx.db, expect.objectContaining({ q: query, limit: 50 }));
+		list.mockClear();
+		expect(await call(client, "search_cards", { query: `${query}界` }, true)).toContain("200");
+		for (const args of [
+			{ limit: 0 },
+			{ limit: 51 },
+			{ cursor: "1" },
+			{ status: "unknown" },
+			{ contact: "" },
+			{ extra: true },
+		]) {
+			expect(await call(client, "search_cards", args, true)).toContain(Object.keys(args)[0]);
+		}
+		expect(publish).not.toHaveBeenCalled();
+		expect(mock().control.requests).toHaveLength(0);
+		expect(list).not.toHaveBeenCalled();
+	});
+
+	it("search_cards defaults to 20 active cards and returns only the wall fields", async () => {
+		const client = await connect();
+		const list = cards.listCards;
+		using lookup = vi.spyOn(cards, "listCards").mockImplementation(async (db, query) => ({
+			...(await list(db, query)),
+			internal: "private data",
+		}));
+		expect(await read(client, "search_cards")).toEqual({ items: [], nextCursor: null });
+		expect(lookup).toHaveBeenCalledWith(
+			ctx.db,
+			expect.objectContaining({ status: "active", limit: 20 }),
+		);
+	});
+
+	it("round-trips explicit name parts and exports only matching pairs", async () => {
+		const client = await connect("write");
+		const http = await signedInApp(runtime);
+		const save = async (input: Record<string, unknown>) => {
+			const { id } = z
+				.object({ id: z.string() })
+				.parse(await read(client, "create_contact", input));
+			return { id, detail: await read(client, "get_contact", { id }) };
+		};
+		const name = { local: "歐陽雲朵", latin: "Kit Cloud" };
+		const familyName = { local: "歐陽", latin: "Cloud" };
+		const givenName = { local: "雲朵", latin: "Kit" };
+		const both = await save({ name, familyName: { ...familyName, local: " 歐陽 " }, givenName });
+		expect(both.detail).toMatchObject({ name, familyName, givenName });
+		for (const [local, n] of [
+			["歐陽雲朵", "歐陽;雲朵;;;"],
+			["歐陽星星", "歐陽星星;;;;"],
+		] as const) {
+			const parts = {
+				name: { local },
+				familyName: { local: "歐陽" },
+				givenName: { local: "雲朵" },
+			};
+			const { id, detail } = await save(parts);
+			expect(detail).toMatchObject(parts);
+			const vcard = await http.request(`/api/people/${id}/contact.vcf`);
+			expect(await vcard.text()).toContain(`\r\nN:${n}\r\n`);
+		}
+		const empty = { local: "", latin: "" };
+		expect((await save({ name })).detail).toMatchObject({
+			name,
+			familyName: empty,
+			givenName: empty,
+		});
+	});
+
+	it("bounds each explicit name part at 500 characters without saving invalid contacts", async () => {
+		const client = await connect("write");
+		const name = { latin: "Kit Cloud" };
+		const full = { local: "界".repeat(500), latin: "X".repeat(500) };
+		for (const field of ["familyName", "givenName"]) {
+			const created = await read(client, "create_contact", { name, [field]: full });
+			const { id } = z.object({ id: z.string() }).parse(created);
+			expect(await read(client, "get_contact", { id })).toMatchObject({ [field]: full });
+			for (const script of ["local", "latin"]) {
+				const args = { name, [field]: { [script]: "X".repeat(501) } };
+				const failure = await call(client, "create_contact", args, true);
+				expect(failure).toContain("Input validation error");
+				expect(failure).toContain("500");
+			}
+		}
+		expect(await ctx.db.selectFrom("person").select("id").execute()).toHaveLength(3);
 	});
 
 	it("creates a separate person and reports existing matches without merging", async () => {
