@@ -2031,7 +2031,7 @@ describe("Google Contacts", () => {
 		await db.updateTable("person").set({ name_local: "王小明" }).execute();
 		expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
 		expect(control().google.contacts.get(resource)?.names).toMatchObject([
-			{ familyName: "王小明 David Wang" },
+			{ givenName: "王小明 David Wang" },
 		]);
 		await db.updateTable("google_link").set({ baseline_json: "{" }).execute();
 		expect(await send()).toMatchObject({ updated: 1, failed: 0, conflicts: 0 });
@@ -2120,7 +2120,7 @@ describe("Google Contacts", () => {
 		]);
 		expect(JSON.parse((await firstLink()).baseline_json).names).toMatchObject({
 			language: "en",
-			mine: [{ familyName: "David Wang 王小明" }],
+			mine: [{ givenName: "David Wang 王小明" }],
 		});
 		expect(await send()).toMatchObject({ unchanged: 1, conflicts: 0 });
 	});
@@ -2158,7 +2158,7 @@ describe("Google Contacts", () => {
 		const resource = await linkedPerson();
 		const google = control().google;
 		const name = {
-			familyName: "王大明 David Wang",
+			givenName: "王大明 David Wang",
 			phoneticGivenName: "Dei",
 			unstructuredName: "Old name",
 		};
@@ -2170,9 +2170,9 @@ describe("Google Contacts", () => {
 		expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
 		expect(google.contacts.get(resource)?.names).toEqual([
 			{
-				familyName: "王小明 David Wang",
+				givenName: "王小明 David Wang",
 				phoneticGivenName: "Dei",
-				givenName: "",
+				familyName: "",
 				middleName: "",
 				phoneticFamilyName: "",
 				honorificPrefix: "",
@@ -2371,7 +2371,7 @@ describe("Google Contacts", () => {
 		expect(await send()).toMatchObject({ conflicts: 1 });
 		const row = await question();
 		const { google: values, hash, etag } = googleConflictSchema.parse(JSON.parse(row.payload_json));
-		expect(values.name).toEqual({ entries: [{ givenName: "Else", familyName: "" }] });
+		expect(values.name).toEqual({ entries: [{ givenName: "Else" }] });
 		await answerReviewItem(
 			runtime.ctx,
 			row.id,
@@ -2390,9 +2390,9 @@ describe("Google Contacts", () => {
 		expect(await send()).toMatchObject({ conflicts: 1 });
 		const payload = googleConflictSchema.parse(JSON.parse((await question()).payload_json));
 		expect(payload.mine.name).toEqual({
-			entries: [{ givenName: "", familyName: "王小明 Al Wang" }],
+			entries: [{ givenName: "王小明 Al Wang" }],
 		});
-		expect(payload.google.name).toEqual({ entries: [{ givenName: "Else", familyName: "" }] });
+		expect(payload.google.name).toEqual({ entries: [{ givenName: "Else" }] });
 	});
 	describe("Extra Google contacts after a merge", () => {
 		const links = () =>

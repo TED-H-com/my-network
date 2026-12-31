@@ -4,13 +4,13 @@ import { contact, person, role, title } from "../../../test/helpers/person-detai
 import { bilingual } from "../../shared/bilingual.ts";
 import { exportLabels } from "./labels.ts";
 import {
+	addressBookName,
 	detectLocalLanguage,
 	escapeVCardValue,
 	foldVCardLine,
 	identityVCard,
 	parseVCards,
 	relationshipFacts,
-	splitStructuredName,
 	toVCards,
 	type VCardOptions,
 } from "./vcard.ts";
@@ -415,11 +415,23 @@ it("pairs 4.0 alternatives by property, detects scripts and uses preferred order
 	expect(card?.addresses[1]?.params.LABEL).toBe("東京都あ");
 	expect(detectLocalLanguage("日本")).toBe("zh");
 });
-it("splits only names with clear boundaries", () => {
-	expect(splitStructuredName("Mary Jane Wang")).toEqual(["Wang", "Mary Jane", "", "", ""]);
-	expect(splitStructuredName("山田　太郎")).toEqual(["山田", "太郎", "", "", ""]);
-	for (const name of ["歐陽修", "王 David", "金 田 小", "Lee\nWang", ""])
-		expect(splitStructuredName(name)).toEqual([name, "", "", "", ""]);
+it("keeps unconfirmed names whole regardless of spaces or script", () => {
+	for (const name of [
+		"Mary Jane Wang",
+		"山田　太郎",
+		"歐陽修",
+		"王 David",
+		"金 田 小",
+		"Lee\nWang",
+		"",
+	])
+		expect(addressBookName(person({ name: bilingual(name) }), "local")).toEqual([
+			name,
+			"",
+			"",
+			"",
+			"",
+		]);
 });
 it("keeps every past role behind current ones in the complete card", () => {
 	const past = role({ id: "old", isCurrent: false, isPrimary: false });
@@ -711,7 +723,7 @@ it("preserves a whitespace spelling and omits invalid revision and empty relatio
 			},
 		],
 	});
-	expect(splitStructuredName(p.name.local)).toEqual(["   ", "", "", "", ""]);
+	expect(addressBookName(p, "local")).toEqual(["   ", "", "", "", ""]);
 	const text = toVCards([p], options);
 	expect(text).not.toContain("REV:");
 	expect(text).not.toContain("NOTE:");

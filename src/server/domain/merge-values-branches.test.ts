@@ -65,6 +65,29 @@ describe("values carried by a contact merge", () => {
 		expect(columns("names", { familyName: "Lin", givenName: "David" })).toEqual(["givenName"]);
 	});
 
+	it("tracks unsplit Google given names and historical spaced CJK splits for erasure", async () => {
+		const { columns } = project(await merge({ reading: "Kite" }));
+		expect(columns("names", { phoneticFamilyName: "Kite" })).toEqual(["phoneticFamilyName"]);
+		expect(columns("names", { givenName: "David Wang 林美晴" }, { split: 10 })).toEqual([
+			"givenName",
+		]);
+		expect(columns("names", { givenName: "David Wangford" })).toEqual([]);
+		expect(
+			columns("names", { middleName: "David Wang", phoneticFamilyName: "David Wang" }),
+		).toEqual([]);
+		for (const latin of ["Kite\nTest Club", "紙鳶 Club", "Atlas"]) {
+			const saved = project(await merge({ name: bilingual("", latin) }));
+			expect(saved.columns("names", { familyName: "Club", givenName: "Atla" })).toEqual([]);
+		}
+		const previous = project(
+			await merge({ name: bilingual("測試　紙鳶") }, { name: bilingual("", "Kite") }),
+		);
+		expect(previous.columns("names", { familyName: "測試", givenName: "紙鳶" })).toEqual([
+			"familyName",
+			"givenName",
+		]);
+	});
+
 	it("requires a space at the recorded split and whole script boundaries on unmarked names", async () => {
 		const { columns } = project(await merge({}));
 		const family = (familyName: string, split?: number) =>

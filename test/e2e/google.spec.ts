@@ -151,7 +151,7 @@ test("reviews just the differing Google subfields and a deleted contact in both 
 	mock.control.google.edit(resource, {
 		names: [
 			{
-				familyName: "測試聯絡人 Local Contact",
+				givenName: "測試聯絡人 Local Contact",
 				phoneticFamilyName: "Remote reading",
 				phoneticGivenName: "Unchanged reading",
 			},
@@ -202,7 +202,7 @@ test("reviews just the differing Google subfields and a deleted contact in both 
 	expect(mock.control.google.contacts.get(resource)).toMatchObject({
 		names: [
 			{
-				familyName: "測試聯絡人 Local Contact",
+				givenName: "測試聯絡人 Local Contact",
 				phoneticFamilyName: "Local reading",
 				phoneticGivenName: "Unchanged reading",
 			},

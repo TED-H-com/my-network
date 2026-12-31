@@ -13,6 +13,7 @@ import {
 	type DraftIdentity,
 	draftFromExtraction,
 	type ExtractedContact,
+	type ExtractedIdentity,
 } from "../../../shared/extraction.ts";
 import { normalizeContact } from "../../../shared/normalize.ts";
 import { isTaxId } from "../../../shared/tax-id.ts";
@@ -49,6 +50,7 @@ export interface ReadingProposal {
 	script?: keyof Bilingual;
 	role?: number;
 	kind?: ExtractedContact["kind"];
+	newRole?: ExtractedIdentity;
 	value: string;
 	/** Write to a private copy and return the destination path for any review marks. */
 	apply: (next: CardDraft) => string;
@@ -84,6 +86,12 @@ function sameContact(a: ContactKey, b: ContactKey) {
 	);
 }
 
+export function contactText(row: ExtractedContact) {
+	return [row.label, row.value, row.valueLatin, row.extension && `#${row.extension}`]
+		.filter(Boolean)
+		.join(" / ");
+}
+
 function contactProposals(
 	proposals: ReadingProposal[],
 	stored: ExtractedContact[],
@@ -98,14 +106,11 @@ function contactProposals(
 		const key = contactKey(row, region);
 		if (seen.some((existing) => sameContact(existing, key))) continue;
 		seen.push(key);
-		const value = [row.label, row.value, row.valueLatin, row.extension && `#${row.extension}`]
-			.filter(Boolean)
-			.join(" / ");
 		proposals.push({
 			path: `${source}[${i}]`,
 			field: "addContact",
 			kind: row.kind,
-			value,
+			value: contactText(row),
 			...(role === undefined ? {} : { role }),
 			apply(next) {
 				const list =
@@ -241,6 +246,7 @@ export function readingProposals(draft: CardDraft, reading: CardDraft, region: C
 			proposals.push({
 				path,
 				field: "addRole",
+				newRole: incoming,
 				value: [org, ...titles].filter(Boolean).join(" / "),
 				apply(next) {
 					const index = next.identities.length;
