@@ -180,7 +180,7 @@ it("imports all four wallet fields alongside displayed names, skipping incomplet
 		source.close();
 	}
 });
-it("protects edits between wallet picture confirmation and saving parts", async () => {
+it("keeps owner corrections and deletion immediately after wallet picture confirmation", async () => {
 	const { ctx } = runtime;
 	const file = join(runtime.dataDir, "changed.json");
 	const originalImageBase64 = (await renderTestCard()).toString("base64");
@@ -201,7 +201,7 @@ it("protects edits between wallet picture confirmation and saving parts", async 
 		const id = result.personId;
 		ids.push(id);
 		const saved = await readDetail(ctx.db, id);
-		expect(saved).toMatchObject(none);
+		expect(saved).toMatchObject(local);
 		const field = rows[ids.length - 1]?.note;
 		if (field === "deleted") await deletePerson(ctx, id, { deleteCards: false }, "owner");
 		else if (field)
@@ -230,14 +230,21 @@ it("protects edits between wallet picture confirmation and saving parts", async 
 			status,
 		);
 		expect(spy).toHaveBeenCalledTimes(3);
-		expect(status.failed.map((f) => f.reason)).toEqual(["conflict", "conflict", "conflict"]);
-		expect(status.failed[0]?.message).toContain("name parts");
+		expect(status.counts).toMatchObject({ cardsWithContact: 3, failed: 0 });
+		const cards = await ctx.db.selectFrom("card").select(["id", "person_id", "status"]).execute();
+		expect(cards).toHaveLength(3);
+		expect(cards).toContainEqual(expect.objectContaining({ person_id: null, status: "draft" }));
+		for (const card of cards) {
+			if (card.person_id === null) continue;
+			const detached = await confirmations.detachCard(ctx, card.id, { removeAdded: true }, "owner");
+			expect(detached.personRemoved).toBe(false);
+		}
 		expect(await readDetail(ctx.db, ids[0] ?? "")).toMatchObject({
-			...none,
+			...local,
 			familyName: bilingual("改"),
 		});
 		expect(await readDetail(ctx.db, ids[1] ?? "")).toMatchObject({
-			...none,
+			...local,
 			givenName: bilingual("改"),
 		});
 	} finally {
