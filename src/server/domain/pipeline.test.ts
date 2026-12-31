@@ -30,7 +30,7 @@ import { Hold, readsTable, writesColumn } from "../../../test/helpers/staging.ts
 import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
 import { held, useMockUpstream, waitFor } from "../../../tools/mock-upstream/testkit.ts";
 import { AppError } from "../../shared/errors.ts";
-import { draftFromExtraction, emptyDraft } from "../../shared/extraction.ts";
+import { type CardDraft, draftFromExtraction, emptyDraft } from "../../shared/extraction.ts";
 import { parseFailure } from "../../shared/failure.ts";
 import {
 	boxSchema,
@@ -1702,7 +1702,8 @@ describe("the work on a captured card", () => {
 		});
 
 		describe("Read again", () => {
-			const press = (id: string, replaceDraft = false) => reprocessCard(ctx, id, { replaceDraft });
+			const press = (id: string, base?: CardDraft) =>
+				reprocessCard(ctx, id, { replaceDraft: base !== undefined, base });
 			const readJobs = async () => (await jobs()).filter((job) => job.kind === CARD_JOBS.read);
 			const clean = { prepare: 0, read: 0, failed: 0, faces: false };
 
@@ -1744,6 +1745,122 @@ describe("the work on a captured card", () => {
 					apiKey: MOCK_API_KEY,
 				});
 
+			it.each([
+				["ordinary", "before claim"],
+				["ordinary", "in flight"],
+				["ordinary", "before upgrade"],
+				["retaken", "before preparation"],
+				["retaken", "in flight"],
+			])("keeps the other device’s reset for %s replacement %s", async (kind, phase) => {
+				const id = await prepared();
+				expect.assert(runtime);
+				const owner = await signedInApp(runtime);
+				const other = await signedInApp(runtime);
+				const path = `/api/cards/${id}`;
+				const control = mock().control;
+				const running = phase === "in flight";
+				control.enqueue(
+					{ value: reading({ otherText: ["earlier"] }) },
+					{ value: reading({ otherText: ["latest"] }), ...(running && { hold: "latest" }) },
+				);
+				await work?.idle();
+				const earlier = (await getCardDetail(ctx.db, id)).draft;
+				expect(earlier.otherText).toEqual(["earlier"]);
+				const base = draft({ latin: "Ink Example" }, []);
+				await saveCardDraft(ctx, id, base);
+				if (kind === "retaken") await setCardSide(ctx, id, "front", await deskPhoto(4), "owner");
+				const requested = await owner.request(`${path}/reprocess`, {
+					method: "POST",
+					body: JSON.stringify({ replaceDraft: true, base }),
+				});
+				expect(requested.status).toBe(200);
+				expect((await cards.loadCardRow(ctx.db, id)).replace_draft_hash).toBe(
+					sha256Hex(Buffer.from(JSON.stringify(base))),
+				);
+				const pending = running ? work?.idle() : undefined;
+				try {
+					if (running) await held(control, "latest");
+					const reset = await other.request(`${path}/draft`, { method: "DELETE" });
+					expect(reset.status).toBe(200);
+					expect(await reset.json()).toMatchObject({
+						extractionStatus: running ? "running" : "pending",
+						draftSource: "ai",
+						draft: earlier,
+					});
+					if (phase === "before upgrade") {
+						// Previously a reset left only the queued job's version as evidence of the grant.
+						await ctx.db
+							.updateTable("card")
+							.set({ replace_draft_hash: null })
+							.where("id", "=", id)
+							.execute();
+					}
+				} finally {
+					control.release("latest");
+					await (pending ?? work?.idle());
+				}
+				expect(control.requests).toHaveLength(2);
+				expect(await getCardDetail(ctx.db, id)).toMatchObject({
+					extractionStatus: "done",
+					draftSource: "ai",
+					draft: earlier,
+					extraction: { otherText: ["latest"] },
+				});
+				expect((await readJobs()).at(-1)?.result).toMatchObject({ draft: "draft_kept" });
+				expect(await resetCardDraft(ctx, id)).toBe("ai");
+				expect((await getCardDetail(ctx.db, id)).draft.otherText).toEqual(["latest"]);
+				expect((await cards.loadCardRow(ctx.db, id)).replace_draft_hash).toBeNull();
+			});
+
+			it("preserves a blank reset through QR preparation and releases it for the next reading", async () => {
+				const running = await open();
+				const { id } = await createCard(ctx, { front: await photoWithCode(LIN_VCARD) });
+				const base = draft({ latin: "Ink Example" }, []);
+				await saveCardDraft(ctx, id, base);
+				await press(id, base);
+				expect(await resetCardDraft(ctx, id)).toBe("none");
+				mock().control.enqueue({ value: reading() }, { value: reading() });
+				await running.idle();
+				expect(await getCardDetail(ctx.db, id)).toMatchObject({
+					draftSource: "none",
+					draft: emptyDraft(),
+					codes: [{ text: LIN_VCARD }],
+					extractionStatus: "done",
+				});
+				expect((await cards.loadCardRow(ctx.db, id)).replace_draft_hash).toBeNull();
+				await press(id);
+				await running.idle();
+				expect((await getCardDetail(ctx.db, id)).draftSource).toBe("ai");
+			});
+
+			it.each(["before claim", "in flight"])(
+				"keeps an ordinary correction %s even after reverting to the approved text",
+				async (phase) => {
+					const id = await prepared();
+					const base = draft({ latin: "Ink Example" }, []);
+					const newer = draft({ latin: "Quill Example" }, []);
+					await saveCardDraft(ctx, id, base);
+					await press(id, base);
+					const running = phase === "in flight";
+					const control = mock().control;
+					control.enqueue({ value: reading(), ...(running && { hold: "edit" }) });
+					const pending = running ? read() : undefined;
+					try {
+						if (running) await held(control, "edit");
+						await saveCardDraft(ctx, id, newer, base);
+						await saveCardDraft(ctx, id, base, newer);
+					} finally {
+						control.release("edit");
+						await (pending ?? read());
+					}
+					expect(await getCardDetail(ctx.db, id)).toMatchObject({
+						draftSource: "owner",
+						draft: base,
+						extractionStatus: "done",
+					});
+				},
+			);
+
 			it("joins an unclaimed reading", async () => {
 				const id = await prepared();
 				mock().control.enqueue({ value: reading() });
@@ -1784,7 +1901,7 @@ describe("the work on a captured card", () => {
 					await before.reached;
 					if (phase === "before the call") {
 						expect(mock().control.requests).toHaveLength(0);
-						await press(id, true);
+						await press(id, typed);
 					}
 					before.release();
 					if (during) {
@@ -1851,7 +1968,7 @@ describe("the work on a captured card", () => {
 					work.startWorkers();
 					await tail.reached;
 					try {
-						await press(id, replaceDraft);
+						await press(id, replaceDraft ? typed : undefined);
 						await checkWaiting();
 					} finally {
 						const stopped = work.stop();

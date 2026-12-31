@@ -471,7 +471,9 @@ function DraftActions({
 									tone: replacing ? "danger" : "primary",
 								})
 							) {
-								if (await run(() => cardsApi.reprocess(id, replacing))) setReplace(false);
+								const base = replacing ? review.card.draft : undefined;
+								if (await run(() => cardsApi.reprocess(id, replacing, undefined, base)))
+									setReplace(false);
 							}
 						}}
 					>

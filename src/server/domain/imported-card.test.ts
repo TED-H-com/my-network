@@ -1186,6 +1186,7 @@ it("uses the last finished reading while waiting or running and cancels an in-fl
 		const client = await signedInApp(runtime);
 		const destination = target(mock);
 		mock.control.enqueue(
+			{ value: reading("Copper Example") },
 			{ value: reading("Amber Example") },
 			{ value: reading("Cobalt Example") },
 			{ value: reading("Indigo Example"), hold: "replacement" },
@@ -1203,6 +1204,16 @@ it("uses the last finished reading while waiting or running and cancels an in-fl
 				draft: { person: { name: { latin } } },
 			});
 		};
+		await reprocessCard(ctx, id, { replaceDraft: true, base: edited, destination });
+		expect((await loadCardRow(ctx.db, id)).replace_draft_hash).not.toBeNull();
+		await use("pending", "Copper Example");
+		expect((await loadCardRow(ctx.db, id)).replace_draft_hash).toBeNull();
+		await drain();
+		expect(await getCardDetail(ctx.db, id)).toMatchObject({
+			draft: { person: { name: { latin: "Copper Example" } } },
+			extraction: { person: { name: { latin: "Amber Example" } } },
+		});
+		await saveCardDraft(ctx, id, edited);
 		await reprocessCard(ctx, id, { replaceDraft: false, destination });
 		await use("pending", "Amber Example");
 		await drain();
@@ -1227,7 +1238,7 @@ it("uses the last finished reading while waiting or running and cancels an in-fl
 			draft: { person: { name: { latin: "Cobalt Example" } } },
 			extraction: { person: { name: { latin: "Indigo Example" } } },
 		});
-		expect(mock.control.requests).toHaveLength(3);
+		expect(mock.control.requests).toHaveLength(4);
 	});
 });
 

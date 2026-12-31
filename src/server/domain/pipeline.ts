@@ -48,6 +48,7 @@ import { readPreparedCard, sidesOf } from "./card-reading.ts";
 import { cardSearchText } from "./card-search.ts";
 import {
 	cardQrFacts,
+	RESET_DURING_READ,
 	reframePrintedFaces,
 	refreshCardCandidates,
 	refreshDraftCandidates,
@@ -394,7 +395,11 @@ async function finishPreparation(ctx: AppContext, cardId: string, rev: number) {
 			process_error: "",
 			updated_at: at,
 		};
-		if (card.status === "draft" && (card.draft_source === "none" || card.draft_source === "qr")) {
+		if (
+			card.status === "draft" &&
+			card.replace_draft_hash !== RESET_DURING_READ &&
+			(card.draft_source === "none" || card.draft_source === "qr")
+		) {
 			const facts = await cardQrFacts(tx, cardId);
 			const found = hasQrFacts(facts);
 			patch.draft_json = found ? JSON.stringify(draftFromQr(facts)) : null;
@@ -564,12 +569,17 @@ async function finishReading(
 			extraction_error: next || result.status === "done" ? "" : result.error,
 			updated_at: now(ctx),
 		};
-		// Imported and owner-edited drafts require a grant for this job. A later save or reset
-		// revokes it, including when the owner goes back to the same text.
+		// A job queued with a grant still needs it after a reset changes the draft source.
+		// A reset during preparation can also leave us with no version in the job at all.
+		const needsGrant =
+			replaceVersion !== undefined ||
+			current.import_draft_json !== null ||
+			current.draft_source === "owner";
 		const replace =
-			current.import_draft_json !== null || current.draft_source === "owner"
+			current.replace_draft_hash !== RESET_DURING_READ &&
+			(needsGrant
 				? !next && current.replace_draft_hash === replaceVersion
-				: !(next && current.draft_source === "none" && current.draft_json !== null);
+				: !(next && current.draft_source === "none" && current.draft_json !== null));
 		if (!next && result.status !== "running") patch.replace_draft_hash = null;
 		if (!next && result.status === "not_requested") {
 			patch.import_destination_json = null;

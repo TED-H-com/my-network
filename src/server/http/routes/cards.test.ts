@@ -362,6 +362,40 @@ describe("card HTTP API", () => {
 		expect(await detail(url, init)).not.toEqual(saved);
 	});
 
+	it.each(["missing", "stale"])(
+		"rejects a %s ordinary replacement base without queuing a read",
+		async (which) => {
+			const { id } = await capture();
+			const path = `/api/cards/${id}`;
+			const work = createCardWork(runtime.ctx);
+			try {
+				await work.idle();
+			} finally {
+				await work.stop();
+			}
+			await detail(`${path}/draft`, json({ draft: first }, "PUT"));
+			const opened = await detail(path);
+			const other = await signedInApp(runtime);
+			const saved = await other.request(
+				`${path}/draft`,
+				json({ draft: second, base: opened.draft }, "PUT"),
+			);
+			expect(saved.status).toBe(200);
+			const before = await detail(path);
+			expect(before).toMatchObject({ draft: second, extractionStatus: "skipped" });
+			const jobs = () => runtime.ctx.db.selectFrom("job").selectAll().orderBy("id").execute();
+			const queued = await jobs();
+			const base = which === "missing" ? undefined : opened.draft;
+			const result = await client.request(`${path}/reprocess`, json({ replaceDraft: true, base }));
+			expect(result.status).toBe(409);
+			expect(await result.json()).toMatchObject({
+				error: { code: "conflict", details: { reason: "draft_changed" } },
+			});
+			expect(await jobs()).toEqual(queued);
+			expect(await detail(path)).toEqual(before);
+		},
+	);
+
 	it("requires the owner to replace a draft on reprocess but allows a writer to retry", async () => {
 		const { id } = await capture();
 		const path = `/api/cards/${id}`;
@@ -389,7 +423,9 @@ describe("card HTTP API", () => {
 			});
 		}
 		// The owner edit stays protected until the requested reading succeeds.
-		expect(await detail(`${path}/reprocess`, json({ replaceDraft: true }))).toMatchObject({
+		expect(
+			await detail(`${path}/reprocess`, json({ replaceDraft: true, base: first })),
+		).toMatchObject({
 			draftSource: "owner",
 			draft: first,
 		});
@@ -771,7 +807,9 @@ describe("card HTTP API", () => {
 			draftSource: "owner",
 			draft: first,
 		});
-		expect(await detail(`${path}/reprocess`, json({ replaceDraft: true }))).toMatchObject({
+		expect(
+			await detail(`${path}/reprocess`, json({ replaceDraft: true, base: first })),
+		).toMatchObject({
 			draftSource: "owner",
 			draft: first,
 		});
@@ -779,6 +817,12 @@ describe("card HTTP API", () => {
 			draftSource: "qr",
 			draft: prepared.draft,
 		});
+		const stale = await client.request(
+			`${path}/reprocess`,
+			json({ replaceDraft: true, base: first }),
+		);
+		expect(stale.status).toBe(409);
+		expect(await stale.json()).toMatchObject({ error: { details: { reason: "draft_changed" } } });
 	});
 
 	it("enforces scopes and records the caller when capturing, archiving, restoring and deleting", async () => {
