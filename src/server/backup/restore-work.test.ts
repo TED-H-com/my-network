@@ -21,7 +21,15 @@ import { readSetting, writeSetting } from "../domain/settings.ts";
 import { dailySend, queueSend } from "../google/jobs.ts";
 import * as wallet from "../import/wallet/apply.ts";
 import * as maintenance from "../jobs/maintenance.ts";
-import { claimJob, completeJob, enqueueJob, failJob, getJob, releaseJob } from "../jobs/queue.ts";
+import {
+	claimJob,
+	completeJob,
+	enqueueJob,
+	enqueueNewJobs,
+	failJob,
+	getJob,
+	releaseJob,
+} from "../jobs/queue.ts";
 import { createJobWorker } from "../jobs/worker.ts";
 import { encryptSecret } from "../secrets.ts";
 
@@ -195,6 +203,11 @@ it("holds off jobs, checks and a second restore during upload and resumes after 
 				await expect(
 					enqueueJob(other.db, ctx.now().toISOString(), { kind, payload: null }),
 				).rejects.toMatchObject(refusal("restore"));
+			await expect(
+				enqueueNewJobs(other.db, ctx.now().toISOString(), [
+					{ kind: "card.read", payload: null, dedupeKey: "test-read" },
+				]),
+			).rejects.toMatchObject(refusal("restore"));
 			for (const [, , run] of checks)
 				await expect(run(sibling)).rejects.toMatchObject(refusal("restore"));
 			const upload = await client.request("/api/cards", { method: "POST" });
