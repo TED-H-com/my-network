@@ -274,7 +274,11 @@ test("default suggestions, waiting links and live Cards and Contacts without AI"
 	await expectNoHorizontalOverflow(page);
 	const request = page.waitForRequest((r) => r.method() === "POST" && r.url().includes("/apply?"));
 	await apply(page, "有 5 筆新資料，你已為 0 筆選擇處理方式。其餘紀錄依照匯入時的建議處理。");
-	expect((await request).postDataJSON()).toEqual({ rest: "suggested", decisions: [] });
+	expect((await request).postDataJSON()).toEqual({
+		expectedRun: 0,
+		rest: "suggested",
+		decisions: [],
+	});
 	await expect(page.locator("dl dd")).toHaveText([
 		"1",
 		"2",
@@ -620,6 +624,135 @@ test("stale file and options protect choices until confirmed replacement or dele
 	await pick(page).setInputFiles(await zip([records[0]]));
 	await button(page, "預覽").click();
 	await expect(select(page, 1)).toHaveValue("");
+});
+
+for (const loseRead of [false, true]) {
+	test(`lost pictureless start recovers the accepted report (lost status: ${loseRead})`, async ({
+		page,
+		installation: { api },
+	}) => {
+		await stage(page, [{ fn: name }]);
+		await select(page, 1).selectOption("new");
+		const file = await current(api);
+		const url = `/api/import/wallet/${file?.token}/apply?digest=${file?.digest}`;
+		const report = async () => (await api.get(url)).json();
+		const posts: unknown[] = [];
+		let reads = 0;
+		await page.route("**/apply?*", async (route) => {
+			if (route.request().method() === "GET") {
+				reads++;
+				if (loseRead && reads === 1) return route.abort();
+			} else {
+				posts.push(route.request().postDataJSON());
+				if (posts.length === 1) {
+					expect((await route.fetch()).status()).toBe(202);
+					await expect.poll(report).toMatchObject({ state: "done", run: 1 });
+					return route.abort();
+				}
+			}
+			await route.continue();
+		});
+		await start(page).click();
+		await confirm(page);
+		await expect(heading(page, "匯入結果").or(text(page, "無法完成"))).toBeVisible();
+		expect(reads).toBe(1);
+		if (loseRead) {
+			await expect(text(page, "無法完成")).toBeVisible();
+			await expect(select(page, 1)).toHaveValue("new");
+			await apply(page);
+		}
+		await expect(heading(page, "匯入結果")).toBeVisible();
+		await fact(page, "新增聯絡人", 1);
+		expect(personListSchema.parse(await (await api.get("/api/people")).json()).total).toBe(1);
+		expect(await report()).toMatchObject({ state: "done", run: 1 });
+		expect(reads).toBe(loseRead ? 2 : 1);
+		expect(posts).toEqual(
+			Array(loseRead ? 2 : 1).fill({
+				expectedRun: 0,
+				rest: "suggested",
+				decisions: [{ position: 1, action: "new" }],
+			}),
+		);
+		await button(page, "繼續檢視這份預覽").click();
+		await expect(select(page, 1)).toHaveValue("");
+	});
+}
+
+test("a refused pictureless start keeps the choices when the run has not advanced", async ({
+	page,
+	installation: { api, dataDir },
+}) => {
+	await stage(page, [mixedWalletFailures(dataDir)[0]]);
+	await select(page, 1).selectOption("new");
+	let reads = 0;
+	page.on("request", (request) => {
+		if (request.method() === "GET" && request.url().includes("/apply?")) reads++;
+	});
+	async function refuse(status: number, expectedReads: number) {
+		await page.route("**/apply?*", (route) => route.fulfill({ status, json: {} }), { times: 1 });
+		await start(page).click();
+		const reply = page.waitForResponse(
+			(r) => r.request().method() === "POST" && r.url().includes("/apply?"),
+		);
+		await confirm(page);
+		expect((await reply).status()).toBe(status);
+		// Wait for the request to settle, whether the client kept the review or showed a report.
+		await expect(start(page).or(heading(page, "匯入結果"))).toBeEnabled();
+		expect(await text(page, "無法完成").isVisible()).toBe(true);
+		await expect(select(page, 1)).toHaveValue("new");
+		expect(reads).toBe(expectedReads);
+	}
+	await refuse(400, 0);
+	await refuse(500, 1);
+	await apply(page);
+	await button(page, "檢視未儲存的 1 筆").click();
+	await select(page, 1).selectOption("new");
+	await refuse(500, reads + 1);
+	allowWalletInserts(dataDir);
+	// Even a truncated success reply should lead back to the accepted retry.
+	await page.route(
+		"**/apply?*",
+		async (route) => {
+			expect((await route.fetch()).status()).toBe(202);
+			await route.fulfill({ status: 202, body: "{" });
+		},
+		{ times: 1 },
+	);
+	await apply(page);
+	await fact(page, "新增聯絡人", 1);
+	expect(personListSchema.parse(await (await api.get("/api/people")).json()).total).toBe(1);
+});
+
+test("an old tab cannot repeat a finished pictureless start but a fresh review can", async ({
+	page,
+	installation: { api },
+}) => {
+	await stage(page, [{ fn: name }]);
+	const other = await page.context().newPage();
+	await other.goto(path);
+	await select(other, 1).selectOption("new");
+	await start(other).click();
+	await select(page, 1).selectOption("new");
+	await apply(page);
+	const response = () =>
+		other.waitForResponse((r) => r.request().method() === "POST" && r.url().includes("/apply?"));
+	const stale = response();
+	await confirm(other);
+	expect((await stale).status()).toBe(409);
+	await expect(heading(other, "匯入結果")).toBeVisible();
+	await expect(
+		text(other, "匯入結果已更新，請檢視最新結果，再重新選擇要匯入的紀錄。"),
+	).toBeVisible();
+	await fact(other, "新增聯絡人", 1);
+	expect(personListSchema.parse(await (await api.get("/api/people")).json()).total).toBe(1);
+	await button(other, "繼續檢視這份預覽").click();
+	await expect(select(other, 1)).toHaveValue("");
+	await select(other, 1).selectOption("new");
+	const fresh = response();
+	await apply(other);
+	expect((await fresh).request().postDataJSON()).toMatchObject({ expectedRun: 1 });
+	expect(personListSchema.parse(await (await api.get("/api/people")).json()).total).toBe(2);
+	await other.close();
 });
 
 test("reload during import, stop between records and reattach to the same result", async ({
@@ -1581,7 +1714,9 @@ test("keeps other choices out of retry and rejects a retry already completed els
 	);
 	await confirm(page);
 	expect((await reply).status()).toBe(409);
-	await expect(text(page, "匯入結果已更新，請重新檢視並選擇要重試的紀錄。")).toBeVisible();
+	await expect(
+		text(page, "匯入結果已更新，請檢視最新結果，再重新選擇要匯入的紀錄。"),
+	).toBeVisible();
 	await fact(page, "匯入失敗", 0);
 	expect(await page.getByRole("article").count()).toBe(0);
 	expect(personListSchema.parse(await (await api.get("/api/people")).json()).items).toHaveLength(2);

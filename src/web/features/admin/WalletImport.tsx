@@ -222,7 +222,8 @@ function ImportSession({ retry, retrying }: { retrying: boolean; retry: () => vo
 		);
 		if (await confirm({ title: t("wallet.start"), description }))
 			await run(async () => {
-				latest(await wallet.start(preview, rest, [...choices.values()], retryRun));
+				const review = retryRun === undefined ? { expectedRun: status?.run ?? 0 } : { retryRun };
+				latest(await wallet.start(preview, rest, [...choices.values()], review));
 			});
 	}
 	const stale =

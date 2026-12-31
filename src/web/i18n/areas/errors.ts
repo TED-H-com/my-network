@@ -107,7 +107,7 @@ export const errorsZh = {
 		wallet_busy: "另一份預覽正在上傳或關閉中，請稍後再試。",
 		wallet_readers: "一次最多只能讀取 {limit} 張預覽圖，請等圖片載入後再試。",
 		wallet_options: "請檢查預覽的日期、分類和長備註選項。",
-		wallet_run: "匯入結果已更新，請重新檢視並選擇要重試的紀錄。",
+		wallet_run: "匯入結果已更新，請檢視最新結果，再重新選擇要匯入的紀錄。",
 		wallet_retry: "重試時只能選擇未儲存的紀錄，其餘紀錄請略過。",
 		wallet_cursor: "請檢查篩選條件，並使用上一頁預覽回傳的分頁游標。",
 		wallet_position: "請使用大於零的列號來預覽圖片。",
