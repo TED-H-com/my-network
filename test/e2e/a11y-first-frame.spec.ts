@@ -5,6 +5,9 @@ import { addPerson, draftCard } from "./support/a11y-seed.ts";
 import { expect, type Installation, test } from "./support/fixtures.ts";
 import { holdFrames } from "./support/frames.ts";
 
+// These tests supply their own frame limits, including holding indefinitely until focus moves.
+test.use({ manualFrames: true });
+
 test.beforeEach(async ({ page }) => {
 	await setUiLanguage(page, "en");
 });
