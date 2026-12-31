@@ -496,7 +496,7 @@ it("migrates from 0010, upgrades existing people and restores a pre-column ZIP w
 		);
 		const path = join(runtime.dataDir, "legacy.zip");
 		await writeBackup(
-			{ blobs: ctx.blobs, withSnapshot: stage.withSnapshot },
+			{ blobs: ctx.blobs, withSnapshot: stage.withSnapshot, config: ctx.config },
 			createWriteStream(path),
 			{ appVersion: "0.1.0", schemaVersion: "0010_card_import", createdAt: ctx.now() },
 		);

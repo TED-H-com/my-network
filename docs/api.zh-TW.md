@@ -515,6 +515,11 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 檢查或還原備份時，若超過[解壓縮限制](../README.md#資料放在哪裡)，會回傳 400 `bad_request`。
 原因為 `backup_expanded_size`（附 `maxBytes`）或 `backup_compression_ratio`（附 `maxRatio`）。
 
+GET 會在開始下載 ZIP 前，依圖片記錄的大小和清單的最大可能大小，檢查大小與項目數量上限。
+圖片不壓縮，文字只在壓縮後的累計壓縮比不超過 99 倍時才壓縮。
+解壓縮後的總大小超過上限時，會回傳 400 `bad_request`，原因為 `backup_expanded_size`（附 `maxBytes`）。
+項目數量、單行紀錄、單張圖片或清單超過上限時，會回傳 413 `payload_too_large`。
+
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
 | GET | `/api/backup` | owner | 下載 ZIP 備份，預設包含圖片。指定 `photos=0` 可略過圖片。 |

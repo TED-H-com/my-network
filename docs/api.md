@@ -526,6 +526,12 @@ computed before streaming, the download fails. Retry the request to get an updat
 Inspection and restore return 400 `bad_request` when the [expansion limits](../README.en.md#where-your-data-lives)
 are exceeded. The reason is `backup_expanded_size` (with `maxBytes`) or `backup_compression_ratio` (with `maxRatio`).
 
+Before streaming a ZIP, GET checks size and entry limits using recorded picture sizes and the
+largest possible manifest. Pictures stay uncompressed. Text is compressed only if the running
+ratio stays at or below 99 to 1. Exceeding the total uncompressed size returns 400
+`bad_request` with reason `backup_expanded_size` and `maxBytes`. Exceeding the entry count, record line,
+picture or manifest limit returns 413 `payload_too_large`.
+
 | Method | Path | Access | What it does |
 |---|---|---|---|
 | GET | `/api/backup` | owner | Download a ZIP backup with pictures by default. Use `photos=0` to omit them. |
