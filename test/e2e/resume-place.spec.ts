@@ -139,6 +139,8 @@ for (const language of LANGUAGES) {
 		// should erase the place, which is a different test below.
 		await Promise.all([page.waitForResponse("**/api/dashboard"), page.goto(settings)]);
 		await expect(toggle(page)).toBeChecked();
+		// The wide layout loads every settings panel; their requests must also be done.
+		await page.waitForLoadState("networkidle");
 		await context.clearCookies();
 		const gets: string[] = [];
 		page.on("request", (request) => {
