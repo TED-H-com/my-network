@@ -326,7 +326,7 @@ export const adminZh = {
 	scheduled: "定期備份",
 	scheduledEnable: "開啟每月備份",
 	scheduledConsent:
-		"每個月在這台伺服器上保留一份完整備份，最多三份。第四份完成並檢查無誤後，最舊的一份會被刪除。手動下載的備份不受影響。",
+		"每個月在這台伺服器上備份一次，保留最近三份和最新一份含照片且沒有缺漏的備份，最多四份。其餘舊備份會自動刪除。手動下載的備份不受影響。",
 	scheduledPhotos: "包含照片（檔案較大）",
 	scheduledRestore: "要還原時，先下載備份，再到「匯出與備份」使用還原。",
 	scheduledNow: "立即備份",
@@ -339,13 +339,19 @@ export const adminZh = {
 	scheduledWithPhotos: "包含照片",
 	scheduledWithoutPhotos: "不含照片",
 	scheduledChanged: "本月備份或設定已變更。請確認最新資料後再試。",
-	scheduledDamaged: "{month} 的備份已損毀。伺服器會保留損毀的檔案，不列入三份完整備份。",
+	scheduledDamaged: "{month} 的備份已損毀。伺服器會保留損毀的檔案，不計入保留份數。",
 	scheduledStored: "伺服器上的備份",
 	scheduledEmpty: "目前沒有定期備份。",
 	scheduledDownload: "下載",
 	scheduledDelete: "刪除",
 	scheduledConfirm: "刪除 {month} 的定期備份？這個檔案無法復原。",
-	scheduledOk: "上次備份成功（{when}）。",
+	scheduledMissingOne: "缺少 1 張照片",
+	scheduledMissing: "缺少 {count} 張照片",
+	scheduledMissingHint:
+		"備份時在照片資料夾裡找不到這些檔案，若有較早且照片齊全的備份，伺服器會保留一份。",
+	scheduledKeptOne: "新備份缺少 1 張照片，已保留本月原有的備份。",
+	scheduledKept: "新備份缺少 {count} 張照片，已保留本月原有的備份。",
+	scheduledOk: "上次備份已儲存（{when}）。",
 	scheduledFailed: "上次備份失敗（{when}）：{reason}",
 	scheduledReason: {
 		no_space: "伺服器的磁碟空間不足。",
@@ -895,7 +901,7 @@ export const adminEn = {
 	scheduled: "Scheduled backups",
 	scheduledEnable: "Enable monthly backups",
 	scheduledConsent:
-		"Keep one complete backup per month on this server, at most three. When a fourth is complete and checked, the oldest one is deleted. Backups you download yourself are not affected.",
+		"Keep one backup per month on this server. Keep the newest three and the latest complete backup with photos, up to four in all. Delete other older backups automatically. Backups you download yourself are not affected.",
 	scheduledPhotos: "Include photos (larger files)",
 	scheduledRestore: "To restore, download a backup, then use Restore under Export & backup.",
 	scheduledNow: "Back up now",
@@ -910,13 +916,21 @@ export const adminEn = {
 	scheduledChanged:
 		"This month’s backup or settings changed. Review the latest details and try again.",
 	scheduledDamaged:
-		"Damaged backup for {month}. The server keeps the damaged files and excludes them from the three complete backups.",
+		"Damaged backup for {month}. The server keeps the damaged files and excludes them from the retention count.",
 	scheduledStored: "Backups on this server",
 	scheduledEmpty: "No scheduled backups yet.",
 	scheduledDownload: "Download",
 	scheduledDelete: "Delete",
 	scheduledConfirm: "Delete the scheduled backup for {month}? The file cannot be recovered.",
-	scheduledOk: "Last backup succeeded at {when}.",
+	scheduledMissingOne: "1 picture missing",
+	scheduledMissing: "{count} pictures missing",
+	scheduledMissingHint:
+		"The files were missing from the photo folder when this backup was made, so the server keeps an older complete backup with photos if available.",
+	scheduledKeptOne:
+		"The server kept this month’s existing backup because the new one was missing 1 picture.",
+	scheduledKept:
+		"The server kept this month’s existing backup because the new one was missing {count} pictures.",
+	scheduledOk: "Last backup saved at {when}.",
 	scheduledFailed: "Last backup failed at {when}: {reason}",
 	scheduledReason: {
 		no_space: "the server ran out of disk space.",

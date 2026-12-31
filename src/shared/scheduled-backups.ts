@@ -19,15 +19,32 @@ export type ScheduledReplacement = z.infer<typeof scheduledRun>["replace"];
 
 export const scheduledFailure = "The scheduled backup could not be completed.";
 const attempt = z.object({ at: z.iso.datetime(), removed: z.array(period) });
-export const scheduledAttempt = z.discriminatedUnion("outcome", [
+const failure = attempt.extend({
+	outcome: z.literal("failed"),
+	message: z.literal(scheduledFailure),
+});
+
+// Only these reasons and their numeric bounds may travel from the writer to status.json.
+export const backupWriterLimit = z.union([
+	z.object({ reason: z.literal("backup_entry_count"), limit: z.int().positive() }),
+	z.object({
+		reason: z.enum(["backup_row_size", "backup_picture_size", "backup_manifest_size"]),
+		maxBytes: z.int().positive(),
+	}),
+]);
+export const incompleteReplacement = z.object({
+	reason: z.literal("scheduled_backup_incomplete"),
+	missingPhotos: z.int().positive(),
+});
+export const scheduledAttempt = z.union([
 	attempt.extend({ outcome: z.literal("ok"), message: z.never().optional() }),
-	attempt.extend({
-		outcome: z.literal("failed"),
+	failure.extend({
 		code: z.literal("internal"),
-		message: z.literal(scheduledFailure),
 		// Older status files recorded only the fixed message.
 		reason: z.enum(["no_space", "stopped", "failed"]).default("failed"),
 	}),
+	failure.extend({ code: z.literal("payload_too_large") }).and(backupWriterLimit),
+	failure.extend({ code: z.literal("conflict") }).and(incompleteReplacement),
 ]);
 export const scheduledStatus = scheduledSettings.extend({
 	currentPeriod: period,
@@ -39,6 +56,7 @@ export const scheduledStatus = scheduledSettings.extend({
 			bytes: z.int().nonnegative(),
 			sha256: checksum,
 			hasPhotos: z.boolean(),
+			missingPhotos: z.int().nonnegative(),
 			createdAt: z.iso.datetime(),
 		}),
 	),
