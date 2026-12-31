@@ -224,9 +224,9 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 沒有可復原的調整（含舊版未記錄檔案識別碼的匯入裁切圖）會回傳 404 `not_found`。變更識別碼不符，或目前外框、角度、裁切方式與紀錄結果不同，回傳 409 `conflict`，`error.details.reason` 為 `picture_changed`。修改已封存的名片也會回傳 409。
 - `enhanced` 回傳 JPEG，標頭為 `Cache-Control: private, no-store`，不儲存結果。即使帶入 `crop` 查詢參數來更新畫面，仍使用目前儲存的裁切圖。沒有裁切圖回傳 404，瀏覽器從同站不同來源或跨站請求時回傳 403。
 - 要變更 `quad`，請以儲存影像的像素座標傳四個 `{x,y}` 點。伺服器從左上角順時針排序，輪廓須為凸四邊形且面積至少 400 平方像素。
-- 只有草稿狀態的名片可編輯或重設草稿、重新處理或確認，否則回傳 409。一般拍攝的名片呼叫 `reprocess` 時傳 `{}` 或 `{replaceDraft?}`（預設 `false`，僅擁有者可填 `true`），回傳名片詳情。已編輯的草稿在辨識成功並取代草稿前，會保持 `draftSource: "owner"`。再次儲存草稿，或再次要求辨識而未指定取代草稿，會取消先前的取代授權。
+- 只有草稿狀態的名片可編輯或重設草稿、重新處理或確認，否則回傳 409。一般拍攝的名片呼叫 `reprocess` 時，傳 `{}` 或 `{replaceDraft: false}` 可重新辨識並保留手動編輯的內容。要取代草稿，須以擁有者的工作階段傳送 `{replaceDraft: true, base}`。成功時回傳名片詳情。已編輯的草稿在成功取代或重設前會保持 `draftSource: "owner"`。再次要求辨識而未指定取代草稿，會取消先前的取代授權。
 - 確認辨識後，名片只會傳送到對話框列出的目的地。建立時已提供欄位資料的名片，每次呼叫 `POST /api/cards/:id/reprocess` 都要附上畫面中 AI 設定的 `destination: {provider, baseUrl}`。使用預設網址時填 `null`。自訂 HTTP(S) 網址最多 2,048 個字元，不可含帳密、查詢參數或片段。請勿附上金鑰或模型。缺少目的地或目的地已變更時回傳 409 `conflict`，`error.details.reason` 為 `destination_changed`。請核對更新後的設定再確認。若傳送前發現目的地已變更，名片會回到 `not_requested`，自動重新辨識時也一樣。
-- 設定 `replaceDraft: true` 時，另以 `base` 傳送你看到的完整草稿。省略或版本過期時回傳 409 `draft_changed`，請重新載入名片再決定。首次辨識會保留欄位資料。之後僅在版本仍相同時，辨識結果才能取代你編輯過的草稿。等候辨識時儲存或重設的草稿都會保留。若名片已先封存，重設會回傳 409。
+- **所有名片**設定 `replaceDraft: true` 時，都須以 `base` 傳送畫面上顯示的完整 `draft`。省略或版本過期時回傳 409 `conflict`，`error.details.reason` 為 `draft_changed`，不會排入辨識佇列。請重新載入名片，核對後再試。建立時已提供欄位資料的名片，首次辨識一定會保留草稿。在影像處理、排隊等候或服務辨識期間儲存修正內容或重設草稿，都會取消取代授權。新的辨識結果仍可從 `extraction` 取得。若名片已先封存，重設會回傳 409。
 - 建立、儲存或確認草稿時，以緊湊格式的 UTF-8 JSON 計算，整份上限為 4 MiB（4,194,304 位元組）。草稿文字長度以 Unicode 碼位計算。姓名、組織、部門、職稱每種文字各限 500，讀音、暱稱各 200，聯絡方式的標示 100，每種文字的值各 2,000，分機 20。最多 100 個身分，每個身分可有 50 個職稱、100 筆聯絡方式。共用聯絡方式最多 100 筆，標籤最多 200 個、不可空白且各限 60，其他印刷文字（`otherText`）最多 100 筆、各限 4,000，待確認欄位（`uncertain`）最多 100 筆、路徑限 200、原因限 4,000。連結的身分與組織識別碼使用 UUIDv7 或 `null`。超過上限會回傳 400 `bad_request` 並指出欄位。仍可開啟舊草稿，縮短內容時可用原稿作為 `base`。
 - 隨草稿提供的 `relationship` 若含未知欄位，回傳 400 並指出該部分與欄位名稱。改用其他影像後，已確認的人臉會保留原縮圖，只有相同模型的人臉特徵達到高度相符門檻時，才會更新為新影像中的人臉。
 - POST `readings/compare` 只接受 `{cardIds}`，包含 1 至 6 個不重複的 UUIDv7 識別碼。回傳 202 `{comparisonId}`。兩條路徑都拒絕瀏覽器跨站或同站不同來源的請求（403）。只有擁有者的工作階段能開始比對。GET 和名片詳情一樣接受讀取或寫入權杖。未登入回傳 401，權限不足回傳 403。
@@ -236,6 +236,8 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 完成的項目包含 `uncertain` 和逐欄列出的 `differences`。每筆差異為 `{path,saved,read}`，缺值以空字串表示。路徑沿用草稿結構，例如 `person.name.local`、`identities[0].titles[1].latin`、`sharedContacts[0].value`。聯絡方式先依種類及正規化後的值配對，再比對同種類的其餘項目。新增項目排在原有項目之後。地址的兩種文字與分機分開比對。
 - 仍有效的項目會提供目前的草稿作為 PUT 草稿的 `base`，或提供 PUT 聯絡人所需的 `personId`、`baseUpdatedAt` 以及依序列出的關聯身分 `identityIds`。已確認的名片以目前的聯絡人、關聯身分、現任職稱和使用中的聯絡方式為準。請透過原有編輯路徑套用選擇。比對本身不會變更已儲存的資料或影像。
 - `read-waiting` 傳 `{includeFailed}`（布林值），回傳 `queued`（200）。只處理請求開始時已準備好且符合條件的草稿。每月剩餘額度必須足夠每張至少呼叫一次並使用一個詞元，否則回傳 429 `quota_exceeded`，整批都不會排入佇列。每次呼叫 AI 服務前仍會檢查額度。回傳的數量只計算新排入佇列的名片，略過期間已編輯、確認或排入佇列的草稿。中斷後可重試，將剩餘草稿排入佇列。
+- 在同一個伺服器行程中，若已有 `read-waiting` 請求正在將名片排入佇列，對同一個資料庫再次提出請求會回傳 503 `busy`，並附上 `Retry-After: 3`。請至少等三秒再重試。重試時會重新選取當時符合條件的草稿。
+- `read-waiting` 或 `readings/compare` 在排入佇列前因額度不足而拒絕多張名片時，`error.details` 除了 `which`（`calls` 或 `tokens`）、`limit`、`usage` 和 `resetsAt`，還會回傳 `selectedCards`（本次名片張數）。請減少張數或調高額度。每張一個詞元只是最低需求。
 - [預覽](../src/shared/confirm.ts)傳 `{draft, personId, isSelf, autoLink}`。將 `autoLink` 設為 `true` 可依組織比對身分。請檢查預計套用的 `edit`、`changes` 和 `questions`。
 - `confirm` 傳預覽回傳的 `draft`、`personId` 和 `baseUpdatedAt`，另加 `isSelf`、`relationship` 和 `faceIds`（限這張名片相關照片中的人臉，最多 50 個）。
 - 若加入新標籤後會超過 200 個不同的標籤，`preview` 和 `confirm` 都會回傳 409 `conflict`，`error.details` 包含 `reason: "tag_limit"`、`limit: 200` 和 `atLimit: 1`，名片仍未確認。草稿沒有加入新標籤時，即使原有標籤已超過上限，仍可預覽和確認，並保留所有標籤。
@@ -374,7 +376,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 回答 `google_update` 時，請傳送問題的 `etag`、`hash` 和 `decision`（`take_google`、`keep_mine` 或 `later`）。
 `send_mine` 和 `keep_mine` 在核對標籤後、傳送更新前，會再次確認聯絡人、連結和待確認項目。若有變更，會回傳 409 `conflict`，不會傳送這次更新。請重新載入「待確認」。
 
-永久刪除聯絡人時，若其他連結可能含有該聯絡人的資料，系統會清除這些連結的同步紀錄並停止傳送。這也包含合併期間曾傳送、之後又復原合併的連結。沒有資料來源人員清單的連結也會停止傳送。系統會關閉這些連結尚待確認的聯絡人問題。Google 中原本的聯絡人和資料維持原狀。
+永久刪除聯絡人時，若其他連結可能含有該聯絡人的資料，系統會清除這些連結的同步紀錄並停止傳送。這也包含合併期間曾傳送、之後又復原合併的連結。若舊版連結未記錄可能包含哪些人的資料，或這份清單已標記為不完整，即使後來更新成功、Google 拒絕更新，或你接受了 Google 的變更，永久刪除任何聯絡人仍會讓這類連結停止傳送，並清除相關的「待確認」預覽。系統會關閉這些連結尚待確認的聯絡人問題。Google 中原本的聯絡人和資料維持原狀。
 同步紀錄已清除時，恢復傳送會直接回傳 `new`，不會讀取 Google。確認後會移除本機連結，下次傳送時會在 Google 新增一筆聯絡人。若不再需要原本的聯絡人，可到 Google 聯絡人自行刪除。
 
 回答 `action: "google_deleted"` 時，請傳送 `decision`（`stop` 或 `recreate`）與問題卡片上的 `resourceName`。
@@ -464,12 +466,12 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 {"rest":"suggested","decisions":[{"position":2,"action":"draft"},{"position":3,"action":"skip"}]}
 ```
 
-- 兩個欄位都必填。用 `rest: "skip"` 略過所有未列出的資料。每項決定都要有從 1 開始、不重複的 `position` 及 `action`。兩種資料都可選 `skip` 或明確指定 `new`（即使可能相符也另建聯絡人）。有圖片時，`new` 會儲存並確認名片，將不確定的欄位列入待確認事項。`draft` 則保留名片與欄位，等你確認。匯入不會將名片連到現有聯絡人、不會更新現有名片（即使 `contentMatch` 為 `different`），也不會請 AI 辨識。
+- 兩個欄位都必填。用 `rest: "skip"` 略過所有未列出的資料。每項決定都要有從 1 開始、不重複的 `position` 及 `action`。兩種資料都可選 `skip` 或明確指定 `new`（即使可能相符也另建聯絡人）。有圖片時，`new` 會先儲存草稿，再於同一筆交易中確認名片、新增聯絡人並儲存成對的姓氏和名字，將不確定的欄位列入待確認事項。`draft` 則保留名片與欄位，等你確認。匯入不會將名片連到現有聯絡人、不會更新現有名片（即使 `contentMatch` 為 `different`），也不會請 AI 辨識。
 - 沒有圖片時，`new` 只新增聯絡人。只有這類資料可以用 `merge`，且必須指定 `personId`。這兩種操作都可依身分順序傳入 `organizationIds`（最多 100 個 UUIDv7 識別碼，null 表示依名稱比對）。和一般聯絡人匯入一樣，合併只加入聯絡人還沒有的備註行，重複合併不會再加一次。合併後的資料必須符合編輯上限。沒有圖片的紀錄沒有拍攝識別碼，日後只能靠一般聯絡人比對辨認。
 - 預覽每筆的 `suggested` 是當下的建議。若 `duplicatePosition` 指向前面的資料，也算可能相符。匯入採用 `rest: "suggested"` 時，依檔案順序逐筆重新比對當時有效的聯絡人，包含前面剛儲存的資料。沒有相符時用 `new`。可能相符時，有圖片就用 `draft`，沒有圖片就列為 `undecided`，不寫入資料。可另送請求明確指定決定，並設 `rest: "skip"`。整理後缺少姓名、組織和聯絡方式的名片只能存為草稿。無法匯入、長備註選擇略過、已存在或已刪除的資料，建議值為 null，無論指定什麼都會略過。名片備註上限 4,000 字，聯絡人備註上限 20,000 字。
 - 寫入前會先檢查整份請求。400 回傳 `error.details.reason`，個別決定有誤時另附 `position`（無法取得時為 null）。原因有 `wallet_request`（JSON、rest 或決定陣列有誤）、`wallet_decisions`（超過 5,000 筆）、`wallet_decision`（格式、操作、正整數列號、UUIDv7 識別碼或組織清單有誤，或未指定合併對象）、`wallet_decision_position`（超出檔案範圍或重複）、`wallet_contact_draft`、`wallet_card_merge`、`wallet_card_organizations`、`wallet_empty_card`（缺少可辨識資料卻指定新增）。找不到預覽或權杖、摘要不符時回傳 404 `wallet_missing`。409 包含尚未選擇長備註處理方式（`wallet_note_choice`）、正在更換預覽或關閉伺服器（`wallet_busy`）、匯入中又要求開始匯入、上傳替代檔案或刪除預覽（`wallet_applying`）。
 - 狀態包含 `state`（`idle`、`running`、`cancelling`、`done` 或 `cancelled`）、`total`、`processed` 及 `counts`。計數包含 `cardsWithContact`、`cardsWaiting`、`contactsCreated`、`contactsMerged`、`undecided`、`failed`，以及按原因分類的 `skipped`（`decision`、`already_here`、`deleted`、`blocked`、`long_note`）。三份清單預設各列前 200 筆，計數仍包含全部。各筆都有原始項次 `position`。`waiting` 另附 `cardId`，`undecided` 只有項次。
-- 每筆 `failed` 都會列出不含私人內容的 `reason`、固定的 `message` 及最後完成的步驟 `step`。`unsaved` 表示未儲存，沒有連結。`draft` 表示已儲存名片草稿，請開啟草稿完成確認。`confirmed` 表示已確認聯絡人，但未能分別儲存姓氏和名字，請對照名片備註補上。後兩者都附名片的 `cardId`。圖片內容變更時會列為 `wallet_picture_changed`。單筆失敗仍會繼續匯入後面的資料。刪除聯絡人不會改變計數。若合併對象已刪除，該筆匯入失敗。
+- 每筆 `failed` 都會列出不含私人內容的 `reason`、固定的 `message` 及最後完成的步驟 `step`。`unsaved` 表示未儲存，沒有連結。`draft` 表示確認失敗，未建立聯絡人。請用 `cardId` 開啟已儲存的名片草稿完成確認。儲存姓氏和名字失敗時也會保留草稿。舊版報告中的 `confirmed` 會附上 `cardId`，表示已建立聯絡人但未能分別儲存姓氏和名字，請對照名片備註補上。圖片內容變更時會列為 `wallet_picture_changed`。單筆失敗仍會繼續匯入後面的資料。刪除聯絡人不會改變計數。若合併對象已刪除，該筆匯入失敗。
 - 狀態另含 `run`（同一份預覽尚未匯入時為 0，之後依序為 1、2……）、`unsaved`（失敗且未儲存的總筆數）、`failureOffset` 及 `nextFailureCursor`（末頁為 null）。記憶體保留所有失敗紀錄，最多為檔案上限 5,000 筆。讀取下 200 筆時，請用 GET 存取同一個 apply 網址，帶入回傳的次數和游標，例如 `&run=1&cursor=200`。只有 `failed` 清單會分頁。游標依失敗筆數計算，範圍為 0 到失敗總筆數。分頁參數缺漏、重複、格式錯誤或游標超出範圍會回傳 400 `wallet_cursor`。
 - 完成或停止匯入後，請用 `only=unsaved` 和該次匯入的正整數 `run` 讀取 `rows`。檢查比對結果後再送出決定，例如 `{"retryRun":1,"rest":"skip","decisions":[{"position":203,"action":"new"}]}`。選填 `retryRun` 時，若未略過其餘紀錄或指定的項次不屬於未儲存的失敗紀錄，會回傳 400 `wallet_retry`。本文中的次數格式錯誤會回傳 400 `wallet_request`。分頁、檢視或重試時若已有更新的匯入結果，會回傳 409 `wallet_run`。匯入中檢視未儲存的紀錄或再次開始會回傳 409 `wallet_applying`。系統不會自動重試。下次開始匯入時會取代整份結果，包括未選擇重試的失敗紀錄。
 - 關閉瀏覽器不會停止匯入。匯入時仍可讀取資料列和圖片，預覽也不會過期。要求停止或關閉伺服器時會先完成目前這筆。報告會保留到下次匯入或預覽結束。重新啟動後可再上傳同一份檔案繼續，已儲存的名片會顯示為 `alreadyHere`。

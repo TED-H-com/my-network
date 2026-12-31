@@ -97,6 +97,7 @@ export function withoutContributors(json: string) {
 	if (!/"(contributors|agreements|localJob|destinationRoleId|erased)"/.test(json)) return json;
 	const saved = reviewObject(json);
 	delete saved.contributors;
+	delete saved.contributorsIncomplete;
 	delete saved.erased;
 	return JSON.stringify(saved);
 }

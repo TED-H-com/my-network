@@ -42,10 +42,16 @@ export function union(...lists: (string[] | undefined)[]) {
 	return [...new Set(lists.flatMap((list) => list ?? []))].sort();
 }
 
-// The list only grows. The text being written is built from the row it
-// replaces, so it carries that row's list.
-export function stamp(json: string, group: string[] | undefined) {
+// Only a new link or question starts with a known empty history. Stamping
+// an existing link cannot account for anyone sent before lists were kept.
+export function stamp(
+	json: string,
+	group: string[] | undefined,
+	origin: "existing" | "new" = "existing",
+) {
 	const saved = readBaseline(json);
+	if (origin === "existing" && !Array.isArray(saved.contributors))
+		saved.contributorsIncomplete = true;
 	return JSON.stringify({ ...saved, contributors: union(idsIn(saved.contributors), group) });
 }
 

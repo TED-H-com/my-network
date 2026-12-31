@@ -7,6 +7,7 @@ import { Kysely, SqliteDialect, sql, WithSchemaPlugin } from "kysely";
 import { Migrator } from "kysely/migration";
 import pg from "pg";
 import { AppError } from "../../shared/errors.ts";
+import { sha256Hex } from "../blobs/store.ts";
 import type { AppConfig } from "../config.ts";
 import { startupPhase } from "../startup.ts";
 import { buildMigrations } from "./migrations.ts";
@@ -62,6 +63,10 @@ export async function openDatabase(
 }
 
 function sqliteDb(sqlite: SqliteDatabase.Database) {
+	// The snapshot and writer compare draft bytes without returning a page of large JSON strings.
+	sqlite.function("mn_sha256", { deterministic: true, directOnly: true }, (bytes: Buffer | null) =>
+		bytes === null ? null : sha256Hex(bytes),
+	);
 	return new Kysely<Database>({
 		dialect: new SqliteDialect({ database: sqlite }),
 		plugins: [new StorableTextPlugin()],

@@ -90,7 +90,8 @@ export const walletZh = {
 	retryConfirm: "你已為 {choices} 筆未儲存的紀錄選擇處理方式。這次匯入會取代上次的結果清單。",
 	step: {
 		unsaved: "未儲存。請檢視未儲存的紀錄，再決定是否重試。",
-		draft: "已儲存名片草稿，未能確認聯絡人。請開啟草稿完成確認。",
+		draft:
+			"已儲存名片草稿，未能確認聯絡人。請開啟草稿完成確認。若名片備註列有姓氏和名字，請在聯絡人資料中補上缺少的部分。",
 		confirmed: "已確認聯絡人，但未能儲存姓氏和名字。請對照名片備註，在聯絡人資料中核對並補上。",
 	},
 	openDraft: "開啟第 {position} 筆的草稿",
@@ -197,7 +198,8 @@ export const walletEn = {
 		"You made {choices} decisions for unsaved records. This import will replace the previous report.",
 	step: {
 		unsaved: "Nothing saved. Review the unsaved records before retrying.",
-		draft: "Draft saved. Open the draft to finish confirming the contact.",
+		draft:
+			"Draft saved. Open the draft to finish confirming the contact. If the card note lists family and given names, fill in any missing names on the contact.",
 		confirmed:
 			"Contact confirmed. The family and given names could not be saved separately. Check the card note and fill in missing names on the contact.",
 	},

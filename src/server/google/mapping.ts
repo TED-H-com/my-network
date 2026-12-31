@@ -383,6 +383,7 @@ export function projection(mapped: Mapped, groups: ManagedGroups): Projection {
 
 export type Agreement = z.infer<typeof agreement>;
 export type BaselineChange = {
+	untouched?: { id: string; local: Fields; original: Fields; sharedWork: boolean }[];
 	sharedWorkIds?: string[];
 	resend?: Rows;
 	removals?: NonNullable<Agreement["removals"]>;
@@ -414,7 +415,22 @@ export function baseline(
 	if (previous === undefined) saved.linkId = newId();
 	const mine = projection(mapped, groups);
 	for (const change of changes) {
-		const { key, pending, carried, keptPastJob, resend, acceptGoogle, removals } = change;
+		const { key, pending, keptPastJob, resend, acceptGoogle, removals } = change;
+		let { carried, sharedWorkIds } = change;
+		// Taking a sibling edit can shift rows or put a new role detail first.
+		// Only the saved projection knows the new slots and any local corrections.
+		for (const { id, local, original, sharedWork } of change.untouched ?? []) {
+			const index = mine[key].findIndex(
+				(row, i) => mapped.contactIds[key]?.[i] === id && equal(row, local),
+			);
+			if (index < 0) continue;
+			carried ??= {};
+			carried[index] = original;
+			if (sharedWork) {
+				sharedWorkIds ??= [];
+				sharedWorkIds.push(id);
+			}
+		}
 		const google = pending?.google ?? snapshot(remote, key, groups);
 		const previousPrimary =
 			(key === "organizations" || key === "nicknames") &&
@@ -424,7 +440,7 @@ export function baseline(
 				? readAgreement(key, saved[key])
 				: undefined;
 		saved[key] = {
-			sharedWorkIds: change.sharedWorkIds,
+			sharedWorkIds,
 			carriedWritten: previousPrimary?.carriedWritten ?? previousPrimary?.written,
 			resend,
 			removals,

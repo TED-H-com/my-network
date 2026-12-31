@@ -25,14 +25,14 @@ export function refuseWalletContacts(dataDir: string) {
 	}
 }
 
-/** Exercise all three commit boundaries in a disposable SQLite installation. */
+/** Refuse contact creation and pictured confirmation in a disposable SQLite installation. */
 export function mixedWalletFailures(dataDir: string) {
 	const db = new SqliteDatabase(join(dataDir, "my-network.db"), { fileMustExist: true });
 	try {
 		db.exec(`CREATE TRIGGER fail_inserts BEFORE INSERT ON person
 			WHEN NEW.name_latin LIKE 'Refused %'
 			BEGIN SELECT RAISE(ABORT, 'Private test text'); END;
-			CREATE TRIGGER fail_parts BEFORE UPDATE OF family_latin ON person
+			CREATE TRIGGER fail_parts BEFORE INSERT ON person
 			WHEN NEW.family_latin = 'Fictional'
 			BEGIN SELECT RAISE(ABORT, 'Private test text'); END;`);
 	} finally {

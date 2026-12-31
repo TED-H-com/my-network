@@ -128,6 +128,9 @@ export const adminZh = {
 		"每次確認後，只會將信件當下的主旨、內容與信件語言送給你設定的 AI 供應商。不會附上署名、你或收件人的聯絡方式、備註、其他名片或任何其他紀錄。寫在主旨和內容裡的資料都會送出。每次建議算一次 AI 呼叫，計入每月額度。",
 	usageTitle: "用量與額度",
 	quotaReached: "本月 AI 額度已用完。請調高額度或等到下個月再試。",
+	quotaCalls: "本月剩餘的 AI 呼叫次數不足以辨識這 {count} 張名片。請減少張數或調高額度。",
+	quotaTokens:
+		"本月剩餘的 Token 不足以辨識這 {count} 張名片。每張至少需要一個 Token。請減少張數或調高額度。",
 	quotaWarning: "本月 AI 用量已達額度的 {percent}% 以上。",
 	quotaDraft: "已保留名片草稿。調高額度或下個月額度重設後，可再次辨識。",
 	warning: "接近上限",
@@ -692,6 +695,10 @@ export const adminEn = {
 		"When you confirm, your configured AI provider receives only the current subject, message and letter language. The app does not attach your signature, your contact details or the recipient’s, notes, other cards or any other record. Everything written in the subject and message is included. Each suggestion counts as one AI call toward your monthly limits.",
 	usageTitle: "Usage and limits",
 	quotaReached: "Monthly AI limit reached. Raise the limit or try again next month.",
+	quotaCalls:
+		"You do not have enough AI calls left this month for {count} cards. Try fewer cards or raise the limit.",
+	quotaTokens:
+		"You do not have enough AI tokens left this month for {count} cards. Each card needs at least one token. Try fewer cards or raise the limit.",
 	quotaWarning: "AI usage has reached at least {percent}% of a monthly limit.",
 	quotaDraft:
 		"Your draft is saved. Use Read again after raising the limit or when it resets next month.",

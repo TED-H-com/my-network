@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { sql } from "kysely";
 import { z } from "zod";
 import type {
 	CardCandidate,
@@ -70,6 +71,7 @@ import {
 	type StoredPhoto,
 	storePhotoBlobs,
 } from "./faces.ts";
+import { UNFINISHED_READINGS } from "./lifecycle.ts";
 import { loadPersonSummaries, refreshPersonSearch, selectFaces, toFace } from "./people-read.ts";
 import { askReviewItem, closeReviewItems } from "./review.ts";
 import { defaultRegion, getAiSettingsView, readSetting } from "./settings.ts";
@@ -788,6 +790,10 @@ async function resetDraftValue(
 		: { source: "none", json: JSON.stringify(emptyDraft()) };
 }
 
+// An ordinary reset can precede the read job itself (e.g. during a retake). Keep that
+// choice on the card until this reading settles. The empty string is never a version hash.
+export const RESET_DURING_READ = "";
+
 export async function resetCardDraft(
 	ctx: Ctx,
 	cardId: string,
@@ -803,7 +809,10 @@ export async function resetCardDraft(
 				draft_json: json,
 				search_text: cardSearchText({ ...card, draft_json: json }, await defaultRegion(tx)),
 				draft_source: source,
-				replace_draft_hash: null,
+				replace_draft_hash:
+					card.import_draft_json === null && UNFINISHED_READINGS.includes(card.extraction_status)
+						? RESET_DURING_READ
+						: null,
 				updated_at: at,
 			})
 			.where("id", "=", cardId)
@@ -1252,18 +1261,16 @@ export async function reprocessCard(
 				});
 			}
 			permission.import_destination_json = JSON.stringify(destination.data);
-			if (options.replaceDraft) {
-				const base = JSON.stringify(options.base && cardDraftSchema.parse(options.base));
-				if (base !== JSON.stringify(draftOf(card)))
-					throw new AppError("conflict", "The draft changed.", {
-						details: { reason: "draft_changed" },
-					});
-				if (card.extraction_status !== "not_requested" && card.draft_source === "owner")
-					permission.replace_draft_hash = sha256Hex(Buffer.from(base));
-			}
-		} else if (options.replaceDraft && card.draft_source === "owner") {
-			// Keep the owner source through preparation. Only a successful reading may replace it.
-			permission.replace_draft_hash = sha256Hex(Buffer.from(JSON.stringify(draftOf(card))));
+		}
+		if (options.replaceDraft) {
+			const base = JSON.stringify(options.base && cardDraftSchema.parse(options.base));
+			if (base !== JSON.stringify(draftOf(card)))
+				throw new AppError("conflict", "The draft changed.", {
+					details: { reason: "draft_changed" },
+				});
+			// The first approved reading of supplied fields always keeps the draft.
+			if (card.extraction_status !== "not_requested" && card.draft_source === "owner")
+				permission.replace_draft_hash = sha256Hex(Buffer.from(base));
 		}
 		const unprepared = await tx
 			.selectFrom("card_image")
@@ -1318,8 +1325,24 @@ export async function countUnreadCards(
 
 // Bound the writer lock and the multi-row job insert (16 parameters per job).
 const READ_BATCH = 150;
-const waitingColumns = ["id", "image_rev", "updated_at", "draft_json"] as const;
-type WaitingCard = Pick<CardTable, (typeof waitingColumns)[number]>;
+
+type WaitingCard = Pick<CardTable, "id" | "image_rev" | "updated_at"> & {
+	draft_hash: string | null;
+};
+
+// Each draft can be 4 MiB. Compare a fingerprint of its exact bytes in both views.
+// Postgres provides sha256(bytea) without an extension. SQLite hashes one BLOB at a time.
+function waitingVersions(db: Queryable, includeFailed: boolean) {
+	const digest = isPostgres(db)
+		? sql<string | null>`encode(sha256(convert_to(draft_json, 'UTF8')), 'hex')`
+		: sql<string | null>`mn_sha256(cast(draft_json as blob))`;
+	return waitingCards(db, includeFailed).select([
+		"id",
+		"image_rev",
+		"updated_at",
+		digest.as("draft_hash"),
+	]);
+}
 
 async function queueWaitingBatch(
 	tx: Queryable,
@@ -1328,8 +1351,7 @@ async function queueWaitingBatch(
 	batch: WaitingCard[],
 ) {
 	const selected = new Map(batch.map((card) => [card.id, card]));
-	let live = waitingCards(tx, includeFailed)
-		.select(waitingColumns)
+	let live = waitingVersions(tx, includeFailed)
 		.select(["import_destination_json", "replace_draft_hash"])
 		.where("id", "in", [...selected.keys()])
 		.orderBy("id");
@@ -1341,7 +1363,7 @@ async function queueWaitingBatch(
 		return (
 			old?.image_rev === card.image_rev &&
 			old.updated_at === card.updated_at &&
-			old.draft_json === card.draft_json
+			old.draft_hash === card.draft_hash
 		);
 	});
 	const ids = await enqueueReadBatch(tx, at, current);
@@ -1354,37 +1376,55 @@ async function queueWaitingBatch(
 	return ids;
 }
 
+// A snapshot needs a second connection for each write. Concurrent selections could
+// otherwise fill the Postgres pool with readers waiting for each other to finish.
+// Kysely shares one adapter across all plugin wrappers of the same database.
+const activeBulkReads = new WeakSet<object>();
+
 /** Pin eligibility on a separate reader. A high ID alone would admit older cards
  * that became ready later. Commit each page independently, including its jobs. */
 export async function readWaitingCards(
 	ctx: Pick<AppContext, "db" | "withSnapshot" | "now" | "events" | "config">,
 	{ includeFailed }: { includeFailed: boolean },
 ): Promise<number> {
-	return ctx.withSnapshot(async (snapshot) => {
-		const eligible = waitingCards(snapshot, includeFailed);
-		const { total } = await eligible
-			.select((eb) => eb.fn.countAll<number>().as("total"))
-			.executeTakeFirstOrThrow();
-		let queued = 0;
-		let after = "";
-		for (let offset = 0; offset < total; offset += READ_BATCH) {
-			const batch = await eligible
-				.select(waitingColumns)
-				.where("id", ">", after)
-				.orderBy("id")
-				.limit(READ_BATCH)
-				.execute();
-			const last = batch.at(-1);
-			if (!last) break;
-			const ids = await writeTransaction(ctx.db, async (tx) => {
-				if (!after) await checkAiQuota({ ...ctx, db: tx }, Number(total));
-				return queueWaitingBatch(tx, ctx.now().toISOString(), includeFailed, batch);
-			});
-			after = last.id;
-			queued += ids.length;
-			for (const cardId of ids) ctx.events.publish({ type: "card", cardId });
-			if (ids.length) ctx.events.publish({ type: "job" });
-		}
-		return queued;
-	});
+	const pool = ctx.db.getExecutor().adapter;
+	if (activeBulkReads.has(pool))
+		throw new AppError(
+			"busy",
+			"A request to read waiting cards is already in progress. Try again shortly.",
+			{ details: { retryAfterSeconds: 3 } },
+		);
+	activeBulkReads.add(pool);
+	try {
+		return await ctx.withSnapshot(async (snapshot) => {
+			const { total } = await waitingCards(snapshot, includeFailed)
+				.select((eb) => eb.fn.countAll<number>().as("total"))
+				.executeTakeFirstOrThrow();
+			const versions = waitingVersions(snapshot, includeFailed);
+			let queued = 0;
+			let after = "";
+			for (let offset = 0; offset < total; offset += READ_BATCH) {
+				const page = await writeTransaction(ctx.db, async (tx) => {
+					if (!after) await checkAiQuota({ ...ctx, db: tx }, Number(total));
+					const batch = await versions
+						.where("id", ">", after)
+						.orderBy("id")
+						.limit(READ_BATCH)
+						.execute();
+					const last = batch.at(-1);
+					if (!last) return null;
+					const ids = await queueWaitingBatch(tx, ctx.now().toISOString(), includeFailed, batch);
+					return { ids, after: last.id };
+				});
+				if (!page) break;
+				after = page.after;
+				queued += page.ids.length;
+				for (const cardId of page.ids) ctx.events.publish({ type: "card", cardId });
+				if (page.ids.length) ctx.events.publish({ type: "job" });
+			}
+			return queued;
+		});
+	} finally {
+		activeBulkReads.delete(pool);
+	}
 }

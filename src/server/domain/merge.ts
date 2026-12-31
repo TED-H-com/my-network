@@ -1717,12 +1717,28 @@ async function keepAdditions(
 	return { fromIdentityId: source.identity.id, toIdentityId, created, ...additions };
 }
 
+async function returningRoleIds(tx: Tx, { keptId, identities }: PersonMergeRecord) {
+	const ids = new Set(identities.map((role) => role.id));
+	if (!ids.size) return ids;
+	const current = await tx
+		.selectFrom("identity")
+		.select("id")
+		.where("person_id", "=", keptId)
+		.execute();
+	return new Set(current.map((role) => role.id).filter((id) => ids.has(id)));
+}
+
 /** Keep the edited version under a fresh id. Whole roles will route those new rows
  * through the same split as other additions. Shared roles already belong to the keeper. */
-async function splitEditedDetails(tx: Tx, record: UndoRecord, changes: UndoChanges, at: string) {
+async function splitEditedDetails(
+	tx: Tx,
+	record: UndoRecord,
+	transferring: Set<string>,
+	changes: UndoChanges,
+	at: string,
+) {
 	if (!record.originals) return;
 	const { titles, contacts } = record.originals;
-	const transferring = new Set(record.identities.map((role) => role.id));
 	const additions = new Map<string | null, RoleChildren>();
 	function copyId(identityId: string | null, kind: "titleIds" | "contactIds") {
 		const id = newId();
@@ -1771,17 +1787,32 @@ async function splitEditedDetails(tx: Tx, record: UndoRecord, changes: UndoChang
 				.execute(),
 	);
 	const byContact = new Map(currentContacts.map((row) => [row.id, row]));
+	const homes = new Map<string, { identity_id: string; sort_order: number }>();
+	for (const role of record.identities) {
+		for (const [order, id] of (role.children?.contactIds ?? []).entries())
+			homes.set(id, { identity_id: role.id, sort_order: order });
+	}
 	for (const { id, fields, normalized } of contacts) {
 		const row = byContact.get(id);
-		if (!row || isDeepStrictEqual(contactFields(row), fields)) continue;
-		const copy = copyId(row.identity_id, "contactIds");
-		await tx
-			.insertInto("contact_point")
-			.values({ ...row, id: copy, source_card_id: null, created_at: at, updated_at: at })
-			.execute();
+		if (!row) continue;
+		// A move between returning roles already follows the owner's choice.
+		// Elsewhere, only split off the original if its role can take it back.
+		const home = row.identity_id && transferring.has(row.identity_id) ? undefined : homes.get(id);
+		if (home && !transferring.has(home.identity_id)) continue;
+		const restore = isDeepStrictEqual(contactFields(row), fields)
+			? undefined
+			: { ...fields, normalized };
+		if (!home && !restore) continue;
+		if (restore) {
+			const copy = copyId(row.identity_id, "contactIds");
+			await tx
+				.insertInto("contact_point")
+				.values({ ...row, id: copy, source_card_id: null, created_at: at, updated_at: at })
+				.execute();
+		}
 		await tx
 			.updateTable("contact_point")
-			.set({ ...fields, normalized, updated_at: at })
+			.set({ ...home, ...restore, updated_at: at })
 			.where("id", "=", id)
 			.execute();
 	}
@@ -1792,23 +1823,17 @@ async function splitEditedDetails(tx: Tx, record: UndoRecord, changes: UndoChang
 async function returnWholeRoles(
 	tx: Tx,
 	record: PersonMergeRecord,
+	transferring: Set<string>,
 	returning: Set<string>,
 	changes: UndoChanges,
 	at: string,
 ) {
 	const { keptId, mergedId, identities } = record;
-	if (!identities.length) return;
-	const transferring = new Set(identities.map((role) => role.id));
+	if (!transferring.size) return;
 	const originals = transferredRows(record);
-	const current = await tx
-		.selectFrom("identity")
-		.select("id")
-		.where("person_id", "=", keptId)
-		.execute();
-	const present = new Set(current.map((role) => role.id));
 	let preferred: string | undefined;
 	for (const identity of identities) {
-		if (!present.has(identity.id)) continue;
+		if (!transferring.has(identity.id)) continue;
 		changes.returnedIdentityIds.push(identity.id);
 		const source = await readRole(tx, keptId, identity.id);
 		if (source.identity.is_primary) preferred = identity.id;
@@ -2382,11 +2407,12 @@ export async function undoMergePeople(
 			primaryRoles: [],
 			skippedCardIds: record.cardIds.filter((id) => !returning.has(id)),
 		};
-		await splitEditedDetails(tx, record, changes, at);
+		const transferring = await returningRoleIds(tx, record);
+		await splitEditedDetails(tx, record, transferring, changes, at);
 		await returnTitles(tx, record, at);
 		await returnContacts(tx, pair, record.contacts, at);
 		await restoreIdentityFields(tx, record, owners, changes, at);
-		const preferred = await returnWholeRoles(tx, record, returning, changes, at);
+		const preferred = await returnWholeRoles(tx, record, transferring, returning, changes, at);
 		changes.primaryRoles.push(
 			await ensurePrimary(tx, mergedId, at, preferred),
 			await ensurePrimary(tx, keptId, at),

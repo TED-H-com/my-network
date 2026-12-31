@@ -11,6 +11,7 @@ import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/ru
 import { walletZip } from "../../../../test/helpers/wallet.ts";
 import { useMockUpstream } from "../../../../tools/mock-upstream/testkit.ts";
 import { emptyRelationship } from "../../../shared/confirm.ts";
+import { editFromDetail } from "../../../shared/edit.ts";
 import { AppError } from "../../../shared/errors.ts";
 import { CHECK_REASONS } from "../../../shared/extraction.ts";
 import { fullFrameQuad } from "../../../shared/geometry.ts";
@@ -577,6 +578,107 @@ const named = {
 };
 const namedNote = "— 名片快手 —\n姓氏：歐陽\n名字：娜娜\n英文姓氏：Fictional\n英文名字：Nana";
 
+it.each([
+	["matching", { ...first, surnameEn: "Fictional", givenNameEn: "Foxtrot" }],
+	["different", { ...first, surnameEn: "Example", givenNameEn: "Orbit" }],
+	["absent", first],
+] as const)("undo removes an untouched pictured contact with %s name parts", async (_, row) => {
+	const file = await stage([row]);
+	expect((await run(file)).counts).toMatchObject({ cardsWithContact: 1, failed: 0 });
+	const [card] = await stored();
+	expect.assert(card?.person_id);
+	expect(await people()).toMatchObject([
+		{
+			id: card.person_id,
+			created_at: card.confirmed_at,
+			updated_at: card.confirmed_at,
+			name_latin: fn,
+			family_latin: "surnameEn" in row ? row.surnameEn : "",
+			given_latin: "givenNameEn" in row ? row.givenNameEn : "",
+		},
+	]);
+	const undo = await client.request(`/api/cards/${card.id}/detach`, post({ removeAdded: true }));
+	expect(undo.status).toBe(200);
+	expect(await undo.json()).toEqual({ personId: card.person_id, personRemoved: true });
+	expect(await people()).toEqual([]);
+	expect(await stored()).toMatchObject([{ status: "draft", person_id: null, note: card.note }]);
+	const { draft, relationship } = await cards.getCardDetail(runtime.ctx.db, card.id);
+	const again = await client.request(
+		`/api/cards/${card.id}/confirm`,
+		post({
+			draft,
+			relationship,
+			personId: null,
+			baseUpdatedAt: null,
+			isSelf: false,
+			faceIds: [],
+		}),
+	);
+	expect(again.status).toBe(200);
+	expect(await people()).toMatchObject([{ name_latin: fn, family_latin: "", given_latin: "" }]);
+});
+
+it.each([true, false])(
+	"keeps the pictured contact on undo after a note edit or with removal off (removeAdded %s)",
+	async (removeAdded) => {
+		const { ctx } = runtime;
+		const file = await stage([{ ...first, surnameEn: "Fictional", givenNameEn: "Foxtrot" }]);
+		expect((await run(file)).counts.cardsWithContact).toBe(1);
+		const [card] = await stored();
+		expect.assert(card?.person_id);
+		const before = await getPerson(ctx.db, card.person_id);
+		if (removeAdded) {
+			// The frozen clock makes this a real edit in the same millisecond as confirmation.
+			const edit = { ...editFromDetail(before), note: "Owner correction" };
+			await savePerson(ctx, before.id, { edit, baseUpdatedAt: before.updatedAt }, "owner");
+		}
+		const result = await confirmation.detachCard(ctx, card.id, { removeAdded }, "owner");
+		expect(result.personRemoved).toBe(false);
+		expect(await getPerson(ctx.db, before.id)).toMatchObject({
+			note: removeAdded ? "Owner correction" : "",
+			familyName: { latin: "Fictional" },
+			givenName: { latin: "Foxtrot" },
+		});
+	},
+);
+
+it.each([
+	["Foxtrot", "Fictional", "Foxtrot"],
+	["Orbit", "", ""],
+])(
+	"keeps pictureless new and merge rules for the %s pair",
+	async (givenNameEn, mergedFamily, mergedGiven) => {
+		const { ctx } = runtime;
+		const existing = await savePerson(
+			ctx,
+			null,
+			{ edit: person({ latin: fn }), baseUpdatedAt: null },
+			"owner",
+		);
+		const row = { fn, surnameEn: "Fictional", givenNameEn };
+		const file = await stage([row, row]);
+		const report = await run(file, {
+			rest: "skip",
+			decisions: [
+				{ position: 1, action: "merge", personId: existing.id },
+				{ position: 2, action: "new" },
+			],
+		});
+		expect(report.counts).toMatchObject({ contactsCreated: 1, contactsMerged: 1, failed: 0 });
+		expect(await stored()).toEqual([]);
+		const all = await people();
+		expect(all).toHaveLength(2);
+		expect(all.find((p) => p.id !== existing.id)).toMatchObject({
+			family_latin: "Fictional",
+			given_latin: givenNameEn,
+		});
+		expect(all.find((p) => p.id === existing.id)).toMatchObject({
+			family_latin: mergedFamily,
+			given_latin: mergedGiven,
+		});
+	},
+);
+
 it("keeps explicit name parts on a pictured draft", async () => {
 	const file = await stage([{ ...first, ...named }]);
 	const report = await run(file, { rest: "skip", decisions: [{ position: 1, action: "draft" }] });
@@ -627,6 +729,11 @@ it("keeps the split on a possible match without changing the existing person", a
 			relationship,
 		},
 		"owner",
+		// Even a caller holding the source pair cannot apply it to an existing contact.
+		{
+			familyName: { local: named.lastName, latin: named.surnameEn },
+			givenName: { local: named.firstName, latin: named.givenNameEn },
+		},
 	);
 	expect(await stored()).toMatchObject([
 		{ status: "confirmed", note: namedNote, person_id: existing.id },
@@ -636,17 +743,61 @@ it("keeps the split on a possible match without changing the existing person", a
 	]);
 });
 
-it("retains the card note when the name-part write fails after confirmation", async () => {
+it("undo after explicit new keeps a matching contact and its different name parts intact", async () => {
+	const { ctx } = runtime;
+	const edit = person(
+		{ local: named.fn, latin: named.nameEn },
+		{
+			familyName: { local: "歐", latin: "Existing" },
+			givenName: { local: "陽娜娜", latin: "Example" },
+		},
+	);
+	const existing = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+	const before = await people();
+	const file = await stage([{ ...named, displayImageFile }]);
+	expect(file.rows[0]).toMatchObject({
+		suggested: "draft",
+		candidates: [{ personId: existing.id }],
+	});
+	const report = await run(file, { rest: "skip", decisions: [{ position: 1, action: "new" }] });
+	expect(report.counts).toMatchObject({ cardsWithContact: 1, failed: 0 });
+	const [card] = await stored();
+	expect.assert(card?.person_id);
+	expect(card.person_id).not.toBe(existing.id);
+	expect(await getPerson(ctx.db, card.person_id)).toMatchObject({
+		familyName: { local: named.lastName, latin: named.surnameEn },
+		givenName: { local: named.firstName, latin: named.givenNameEn },
+	});
+	const undo = await client.request(`/api/cards/${card.id}/detach`, post({ removeAdded: true }));
+	expect(await undo.json()).toEqual({ personId: card.person_id, personRemoved: true });
+	expect(await people()).toEqual(before);
+	expect(await stored()).toMatchObject([{ status: "draft", person_id: null, note: namedNote }]);
+});
+
+it("rolls back the initial name write and keeps the labelled draft on failure", async () => {
 	const file = await stage([{ ...first, ...named }]);
 	const applyEdit = personEdits.applyPersonEdit;
-	vi.spyOn(personEdits, "applyPersonEdit")
-		.mockImplementationOnce(applyEdit)
-		.mockRejectedValueOnce(new Error("Write stopped"));
+	const write = vi.spyOn(personEdits, "applyPersonEdit").mockImplementationOnce(async (...args) => {
+		await applyEdit(...args);
+		throw new Error("Write stopped");
+	});
 	const report = await run(file);
-	expect(report.failed).toMatchObject([
-		{ message: "Contact saved but name parts could not be imported" },
+	expect(write).toHaveBeenCalledOnce();
+	expect(write.mock.calls[0]?.[3]).toMatchObject({
+		familyName: { local: named.lastName, latin: named.surnameEn },
+		givenName: { local: named.firstName, latin: named.givenNameEn },
+	});
+	expect(report).toMatchObject({
+		unsaved: 0,
+		counts: { cardsWithContact: 0, failed: 1 },
+		failed: [
+			{ step: "draft", message: "Card saved but confirmation failed", cardId: expect.any(String) },
+		],
+	});
+	expect(await stored()).toMatchObject([
+		{ id: report.failed[0]?.cardId, status: "draft", person_id: null, note: namedNote },
 	]);
-	expect(await stored()).toMatchObject([{ status: "confirmed", note: namedNote }]);
+	expect(await people()).toEqual([]);
 });
 
 it.each([true, false])(
@@ -1135,10 +1286,7 @@ it("pages every mixed failure after 200 and retries only unsaved records", async
 	vi.spyOn(confirmation, "confirmCard").mockRejectedValueOnce(
 		new AppError("conflict", fn, { details: { reason: fn, note: privateNote } }),
 	);
-	const applyEdit = personEdits.applyPersonEdit;
-	vi.spyOn(personEdits, "applyPersonEdit")
-		.mockImplementationOnce(applyEdit)
-		.mockRejectedValueOnce(new Error(privateName));
+	vi.spyOn(personEdits, "applyPersonEdit").mockRejectedValueOnce(new Error(privateName));
 	const report = await run(file, { rest: "skip", decisions });
 	expect(report.counts).toMatchObject({ failed: 203, contactsCreated: 1 });
 	expect(report.failed).toHaveLength(200);
@@ -1155,10 +1303,10 @@ it("pages every mixed failure after 200 and retries only unsaved records", async
 	expect(report.failed[199]).toMatchObject({ position: 200, step: "unsaved" });
 	expect(page.failed).toMatchObject([
 		{ position: 201, step: "draft", cardId: expect.any(String) },
-		{ position: 202, step: "confirmed", cardId: expect.any(String) },
+		{ position: 202, step: "draft", cardId: expect.any(String) },
 		{ position: 204, step: "unsaved", reason: "not_found" },
 	]);
-	expect(await people()).toHaveLength(2);
+	expect(await people()).toHaveLength(1);
 	expect(page.nextFailureCursor).toBeNull();
 	const end = await client.request(`${url(file)}&cursor=203&run=1`);
 	expect(end.status).toBe(200);
@@ -1223,12 +1371,12 @@ it("pages every mixed failure after 200 and retries only unsaved records", async
 	await refusal(await client.request(`${url(file)}&cursor=200&run=1`), 409, "wallet_run");
 	await refusal(await client.request(`${rows}&run=1`), 409, "wallet_run");
 	await refusal(await client.request(url(file), post(retry)), 409, "wallet_run");
-	expect(await people()).toHaveLength(3);
+	expect(await people()).toHaveLength(2);
 	expect(await people()).toEqual(expect.arrayContaining(saved));
 	expect(await stored()).toHaveLength(2);
 	now += 3600000;
 	await refusal(await client.request(`${url(file)}&cursor=0&run=2`), 404, "wallet_missing");
-	expect(await people()).toHaveLength(3);
+	expect(await people()).toHaveLength(2);
 });
 
 it("retains all 5000 failures until staging expires, including the last full page", async () => {

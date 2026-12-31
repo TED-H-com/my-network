@@ -479,11 +479,24 @@ describe("saved card comparisons", () => {
 			await limits(which === "calls" ? 1 : null, which === "tokens" ? 1 : null);
 			const response = await post([a, b]);
 			expect(response.status).toBe(429);
-			expect(await response.json()).toMatchObject({
-				error: { code: "quota_exceeded", details: { which, usage: 0, limit: 1 } },
-			});
 			expect(await jobs()).toEqual([]);
+			expect(await rows()).toEqual([]);
+			expect(await response.json()).toMatchObject({
+				error: {
+					code: "quota_exceeded",
+					message: expect.stringContaining("Not enough AI quota left this month for 2 cards"),
+					details: { which, usage: 0, limit: 1, selectedCards: 2, resetsAt: expect.any(String) },
+				},
+			});
 		}
+		await limits(0);
+		expect(await (await post([a])).json()).toEqual({
+			error: {
+				code: "quota_exceeded",
+				message: expect.stringMatching(/^Monthly AI limit reached .*try again after/),
+				details: { which: "calls", usage: 0, limit: 0, resetsAt: expect.any(String) },
+			},
+		});
 		await limits(2);
 		const url = await start(a, b);
 		await limits(0);
@@ -537,7 +550,7 @@ describe("saved card comparisons", () => {
 		async (outcome) => {
 			const id = await capture();
 			await saveCardDraft(ctx, id, saved);
-			await reprocessCard(ctx, id, { replaceDraft: true });
+			await reprocessCard(ctx, id, { replaceDraft: true, base: saved });
 			if (outcome === "revoked") await reprocessCard(ctx, id, { replaceDraft: false });
 			const rejected = outcome === "refused";
 			const value = rejected ? { ...answer, otherText: ["字".repeat(1001)] } : answer;
@@ -613,7 +626,7 @@ describe("saved card comparisons", () => {
 		await refused("late", false, true);
 		const previous = await content();
 		control.enqueue({ value: raw });
-		await reprocessCard(ctx, id, { replaceDraft: true });
+		await reprocessCard(ctx, id, { replaceDraft: true, base: saved });
 		await drain();
 		expect(await content()).toEqual(previous);
 		expect((await detail()).draft).toEqual(saved);

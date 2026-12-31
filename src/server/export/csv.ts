@@ -250,7 +250,7 @@ function googleNotes(person: PersonDetail, labels: ExportLabels) {
 type GoogleGroup = (typeof GOOGLE_HEADERS.groups)[number]["key"];
 type Entry = { contactId: string; label: string; value: string };
 
-export function googleAccountPrefix({ kind, label }: Pick<Contact, "kind" | "label">) {
+function googleAccountPrefix({ kind, label }: Pick<Contact, "kind" | "label">) {
 	return `${kind}${label ? ` (${label})` : ""}:`;
 }
 

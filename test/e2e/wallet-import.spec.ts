@@ -1417,7 +1417,7 @@ test("a failed confirmation leaves the card waiting and the report links to it",
 	expect(list).toHaveLength(1);
 	const failure = page.locator("main p").filter({ hasText: "第 1 筆" });
 	await expect(failure).toHaveText(
-		"第 1 筆 · 已儲存名片草稿，未能確認聯絡人。請開啟草稿完成確認。",
+		"第 1 筆 · 已儲存名片草稿，未能確認聯絡人。請開啟草稿完成確認。若名片備註列有姓氏和名字，請在聯絡人資料中補上缺少的部分。",
 	);
 	await expect(page.getByRole("link", { name: "開啟第 1 筆的草稿", exact: true })).toHaveAttribute(
 		"href",
@@ -1481,21 +1481,25 @@ for (const language of LANGUAGES)
 		expect(await failures.count()).toBe(2);
 		expect(await next.count()).toBe(0);
 		await expect(failures.first()).toContainText(en ? "Draft saved" : "已儲存名片草稿");
-		await expect(failures.last()).toContainText(en ? "Contact confirmed" : "已確認聯絡人");
+		await expect(failures.last()).toContainText(en ? "Draft saved" : "已儲存名片草稿");
 		await expect(failures.last()).toContainText(en ? "card note" : "名片備註");
 		const saved = await cards(api);
-		for (const card of saved)
-			await expect(
-				(card.status === "draft" ? failures.first() : failures.last()).getByRole("link"),
-			).toHaveAttribute("href", `/cards/${card.id}`);
 		expect(saved).toHaveLength(2);
+		for (const card of saved) {
+			expect(card.status).toBe("draft");
+			await expect(
+				(card.name.latin === "Refused Draft" ? failures.first() : failures.last()).getByRole(
+					"link",
+				),
+			).toHaveAttribute("href", `/cards/${card.id}`);
+		}
 		await expectNoHorizontalOverflow(page);
 		await enter(page, button(page, en ? "Previous failed records" : "上一頁失敗紀錄"));
 		await expect(first).toBeFocused();
 		const contacts = async () =>
 			personListSchema.parse(await (await api.get("/api/people")).json()).items;
 		const before = await contacts();
-		expect(before).toHaveLength(2);
+		expect(before).toHaveLength(1);
 		allowWalletInserts(dataDir);
 		await enter(page, button(page, en ? "Review unsaved records (200)" : "檢視未儲存的 200 筆"));
 		await expect(page.getByRole("article")).toHaveCount(100);
@@ -1526,7 +1530,7 @@ for (const language of LANGUAGES)
 		await fact(page, en ? "Failed" : "匯入失敗", 0);
 		expect(await failures.count()).toBe(0);
 		const after = await contacts();
-		expect(after).toHaveLength(4);
+		expect(after).toHaveLength(3);
 		expect(after.map((c) => c.id)).toEqual(expect.arrayContaining(before.map((c) => c.id)));
 		expect(await cards(api)).toHaveLength(2);
 		await enter(page, button(page, en ? "Finish and remove the preview file" : "完成並移除預覽檔"));

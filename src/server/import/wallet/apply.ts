@@ -1,7 +1,7 @@
 import { setImmediate } from "node:timers/promises";
 import { z } from "zod";
 import type { ServerEvent } from "../../../shared/api.ts";
-import { isEmptyBilingual, matchKey } from "../../../shared/bilingual.ts";
+import { matchKey } from "../../../shared/bilingual.ts";
 import { emptyRelationship } from "../../../shared/confirm.ts";
 import { AppError, badRequest } from "../../../shared/errors.ts";
 import type { CardDraft } from "../../../shared/extraction.ts";
@@ -18,8 +18,6 @@ import { cardIdOfClientKey, createCardWithDraft } from "../../domain/cards.ts";
 import { confirmCard } from "../../domain/confirm.ts";
 import { chooseOrganizations, previewInSnapshot, saveImportContact } from "../../domain/import.ts";
 import { importTags } from "../../domain/import-people.ts";
-import { snapshotPersonEdit } from "../../domain/people-read.ts";
-import { applyPersonEdit } from "../../domain/person-edit.ts";
 import { readSetting } from "../../domain/settings.ts";
 import { createEventBus } from "../../events.ts";
 import { newContact, roleHistory } from "../draft.ts";
@@ -75,7 +73,6 @@ type State = "idle" | "running" | "cancelling" | "done" | "cancelled";
 const messages = {
 	unsaved: "Could not import this row",
 	draft: "Card saved but confirmation failed",
-	confirmed: "Contact saved but name parts could not be imported",
 };
 export function walletStatus(total: number, state: State = "idle", run = 0) {
 	return {
@@ -229,28 +226,8 @@ async function applyRow(
 				relationship,
 			},
 			actor,
+			{ familyName: row.familyName, givenName: row.givenName },
 		);
-		step = "confirmed";
-		// A wallet "new" with a picture creates a person through confirmation.
-		// Keep the import-only fields out of the card and any later confirmations.
-		if (!isEmptyBilingual(row.familyName)) {
-			await writeTransaction(ctx.db, async (tx) => {
-				const edit = await snapshotPersonEdit(tx, confirmed.personId);
-				if (!edit || !isEmptyBilingual(edit.familyName) || !isEmptyBilingual(edit.givenName))
-					throw new AppError("conflict", "Contact changed during wallet import");
-				await applyPersonEdit(
-					tx,
-					ctx.now().toISOString(),
-					confirmed.personId,
-					{ ...edit, familyName: row.familyName, givenName: row.givenName },
-					{
-						actor,
-						action: "import",
-						defaultRegion: (await readSetting(tx, "preferences")).defaultRegion,
-					},
-				);
-			});
-		}
 		ctx.events.publish({ type: "person", personId: confirmed.personId });
 		counts.cardsWithContact++;
 	} catch (error) {

@@ -76,6 +76,48 @@ it("does not trust an unchanged nickname without its agreed value", () => {
 	expect(plan.writes.get("nicknames")).toEqual([{ value: "Dave" }, ...nicknames]);
 });
 
+it("drops imported types on Take for replaced IDs, local corrections and Google relabels", () => {
+	const contacts = ["one", "two", "three", "four"].map((id) =>
+		contact("email", `${id}@example.test`, { id, identityId: null, label: "Work" }),
+	);
+	const before = googlePerson(person({ contacts }), "en");
+	const emails = contacts.map(({ value }) => ({ value, type: "work" }));
+	// The last row has no imported type to preserve.
+	const previous = baseline(before, remote({ emailAddresses: emails }), groups, undefined, [
+		{
+			key: "emailAddresses",
+			carried: Object.fromEntries(emails.slice(0, 3).entries()),
+			sharedWorkIds: ["one", "two", "three"],
+		},
+	]);
+	const mapped = googlePerson(
+		person({
+			contacts: contacts.map((row) => {
+				if (row.id === "one") return { ...row, id: "new" };
+				if (row.id === "two") return { ...row, label: "Studio" };
+				return row;
+			}),
+		}),
+		"en",
+	);
+	// Google's new spelling already matches the third local label.
+	const current = remote({
+		emailAddresses: emails.map((row, i) => (i === 2 ? { ...row, type: "Work" } : row)),
+	});
+	const incoming = incomingPlan(mapped, current, groups, previous, "US");
+	expect(incoming.payload.received).toMatchObject({
+		manual: [],
+		after: { emails: { entries: [{ value: "three@example.test", type: "Work" }] } },
+	});
+	const saved = readBaseline(baseline(mapped, current, groups, previous, incoming.changes));
+	expect(saved.emailAddresses).toMatchObject({
+		contactIds: ["new", "two", "three", "four"],
+		mine: mapped.fields.emailAddresses,
+	});
+	expect(saved.emailAddresses).not.toHaveProperty("carried");
+	expect(saved.emailAddresses).not.toHaveProperty("sharedWorkIds");
+});
+
 const email = { value: "david@example.com", type: "Work" };
 it.each([
 	{ side: "local", mine: { value: email.value }, google: { ...email, type: "Home" } },
@@ -175,6 +217,15 @@ it("sends a role tax ID like any labelled other detail in the Google biography",
 	expect(mapped.fields.biographies).toMatchObject([
 		{ value: expect.stringContaining("other (統一編號): 04595257"), contentType: "TEXT_PLAIN" },
 	]);
+});
+
+it("keeps incomplete contributor history out of undo fingerprints and incoming consent", () => {
+	const legacy = baseline(david, remote({}), groups);
+	const stamped = stamp(legacy, [david.id]);
+	const current = remote({ nicknames: [{ value: "Fern" }] });
+	expect(withoutContributors(stamped)).toBe(legacy);
+	const preview = (json: string) => incomingPlan(david, current, groups, json, "US").payload;
+	expect(preview(stamped)).toEqual(preview(legacy));
 });
 
 it("ignores dormant main evidence in field reads, comparisons, previews, copies and new writes", () => {

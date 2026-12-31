@@ -174,6 +174,8 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   If the AI reading arrives after you edit the draft, you can select which empty fields to fill, including each script separately.
   New contact details and roles are offered as separate entries, and saving the draft keeps your choices.
   Check the marked fields against the card. Saving or resetting a draft leaves no change log entry.
+  **Replace the edited draft with the new reading** applies only to the draft you reviewed. If another device changed it, reload the card and review the changes before trying again.
+  If you save a correction or reset the draft while the reading waits or runs, the app keeps your choice and stores the new reading separately.
   In **Cards**, turn on **Compare with a new reading**, choose 1–6 saved cards and select **Start comparison**.
   You can also start a comparison through the API. Each card counts as one reading. Results stay at the comparison URL for 24 hours.
   Review the saved and newly read values side by side. For each card, check the differences you want and choose **Apply selected**.
@@ -271,6 +273,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   When roles at the same organization differ in department, dates or titles, both stay visible. In Review, preview a role merge or keep them separate.
   The preview counts separate roles and details with a new extension, label, translation or status. If the result exceeds an edit limit, the preview warns you and the merge stops without losing data.
   When you undo a contact merge, later titles, contact details and card links stay with the contact you kept. This includes translations and phone extensions added to existing entries. The other contact gets the original values back. Undo leaves changed or recreated card links and later card assignments in place and tells you what stayed. If a later role merge used any of these records, undo the indicated role merge first.
+  If you move a work number to the kept contact’s personal details or another role they keep, the original number returns with its role. Only an edited copy stays where you moved it. If both roles go back, the number goes back under the role you chose. If you removed the original role, the number stays where you moved it.
   If you combine a tag the keeper already had with a tag copied during the merge, undo keeps the combined tag.
   If you combine tags copied by two contact merges, undoing the earlier merge removes the combined tag from the keeper.
   Undo keeps tags you added back, renewed face rejections and your newer choice of profile. It removes only the note added by that merge. If you edited the combined note, undo leaves it intact and asks you to check it.
@@ -547,9 +550,10 @@ LINE is off by default and everything works as before if you leave it off. The b
 **Importing a 名片快手 backup.** In **Export & backup → Import a 名片快手 backup**, preview a ZIP or JSON file and choose what to do with each record. The import makes no AI requests.
 You can also [preview and import through the API](docs/api.md#名片快手-backup-preview) or run `mynetwork import-wallet backup.zip` to preview. Add `--apply` to follow the suggestions. The CLI queues picture preparation for the server using the same storage, even if it starts later.
 
-- For a new record **with a picture**, the importer suggests creating a card and a contact if it finds a name, organization or contact detail and no possible match. Otherwise it suggests saving a draft in **Cards**. This screen cannot merge a record with a picture into an existing contact. The card note shows any family and given names that 名片快手 recorded separately, and the importer fills in those fields automatically only when creating a new contact.
+- For a new record **with a picture**, the importer suggests creating a card and a contact if it finds a name, organization or contact detail and no possible match. Otherwise it suggests saving a draft in **Cards**. This screen cannot merge a record with a picture into an existing contact. The card note lists any family and given names recorded separately. When the importer creates a contact, it saves complete name pairs during confirmation.
+- If you choose **Undo confirmation** and **Also remove details added by this card**, the card returns to drafts. An unchanged contact created solely from this card is removed. If you edited the contact after import, it stays.
 - **Without a picture**, you import only a contact. If there is a possible match, nothing is saved until you choose to merge with a suggested contact or create a separate one. You can also skip the record. Records without pictures have no capture key. Later imports use ordinary contact matching by name, email or phone number.
-- If an import fails partway through, successful records stay saved. The report pages through all failures, and the CLI lists each failed record number, reason and last completed step. Open a saved draft to finish confirmation. For a confirmed contact, check the card note and fill in missing family and given names on the contact.
+- If an import fails partway through, successful records stay saved. The report pages through all failures, and the CLI lists each failed record number, reason and last completed step. If confirmation fails, open the saved draft to finish confirmation. Use the card note to fill in the family and given names manually.
 - To retry, review the unsaved records in the same preview. Choose an action for each record you want to retry, then select **Start import** and confirm. This skips all other records, including saved contacts without pictures. The next import replaces the report. Finishing the preview, replacing it, an hour of inactivity or a server restart clears it.
 - The preview splits categories at `、`, trims each part, drops blanks and suggests each distinct name once as a custom tag. No tags are selected by default. The preview blocks a record with more than 200 selected tags or a tag longer than 60 UTF-16 code units. A matching tag keeps its existing category.
 - For records with pictures, the preview shows **New**, **Already here** or **Permanently deleted**. The capture key is a SHA-256 digest of the source creation time paired with the SHA-256 of the front image bytes. The original takes precedence over the display image. Without a creation time, it uses a null time and the SHA-256 of the source fields in a fixed order instead.
@@ -649,6 +653,7 @@ already linked keeps their existing link. If sending has stopped for that contac
 changed in Google since the preview. Preview again to see the latest values. Only labels managed by
 My Network become tags. Birthdays go into notes.
 If Google lists several organizations, work details keep their labels and go into the contact’s personal details because Google does not say which organization they belong to.
+If you accept a change to another detail in Review and then move a work email to a role, the next send updates that email’s label in Google. Emails you agreed to remove stay deleted.
 The first manual or daily send leaves imported values unchanged in Google, even when names, phone
 numbers or notes look different here. It sends local differences such as a number kept in a merge.
 
@@ -798,7 +803,7 @@ cleared but do not add to the count. If undo restores one, it is stopped and sho
 - If the reply arrives after the person who would receive the link was permanently deleted, the new contact stays unlinked in Google. This applies whether other people whose details were sent survived or were all deleted. The same happens if that person took over a different link before the reply arrived. A later import can offer the contact. Delete it in Google Contacts if you do not need it.
 - Details you accept with **Take Google’s changes** or **Keep Google’s** belong to that contact, even if they came from someone else. Permanently deleting that other person does not remove them.
 - Google may combine contacts, restore an older version or receive the same details again by hand. My Network treats those details as Google data, even if they belonged to a deleted person. The next receive or import can ask about them without identifying that person. Nothing is accepted without your answer. A question already open about such Google data stays open unless it falls under the clearing rules above.
-- Some builds before the first release with Google sync kept no list of whose details could be in a link. Any permanent deletion stops such a link.
+- Some builds before the first release with Google sync kept no list of whose details could be in a link. If the history is still missing or marked incomplete, permanently deleting any contact stops the link and removes its Review previews, even after a later send, a refused update or an accepted Google change. The app cannot detect a gap if an older build saved a partial list as complete.
 - Development builds that hid a deleted person’s details inside Google sync records and questions are upgraded the same way: each link holding such hidden details is cleared and stopped, and the affected people’s open Google questions close. An open question about another contact that shows hidden details, or details removed since, also closes. If the difference is still there, the next receive or send asks again.
 
 ## AI card reading
@@ -862,6 +867,9 @@ count toward quota. A direct request such as a key check returns HTTP 429 (`quot
 If a background reading hits the limit, the upload has already succeeded and you can still edit the draft.
 After raising the limit or waiting for the monthly reset, choose **Read again** or use **Read waiting cards**
 on the Cards screen. To retry failed readings too, check **Include previous failures** before you start.
+When you read waiting cards or compare readings, the app checks for one call and at least one token per card.
+If the remaining monthly allowance falls short, it queues none of the cards. Read individual drafts,
+select fewer cards to compare or raise the limit. Actual token use can be higher.
 Tokens are counted when the provider reports them, so calls in progress can take you over the token limit.
 
 If the database is temporarily busy, the server retries saving the AI answer before retrying the reading.

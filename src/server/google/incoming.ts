@@ -511,10 +511,20 @@ function reviewField(field: IncomingField, review: IncomingReview, groups: Manag
 		}
 		const exact = edited && takeRow(key, pair, prior, mapped, edit, region, received);
 		if (edited && !exact) received.manual.push(reviewKeys[key]);
-		if (pair.next && shouldResendRow(key, pair, exact))
-			resend.push(
-				(!edited && pair.index !== undefined && prior.mine[pair.index]) || parts(key, pair.next),
-			);
+		if (!pair.next || !shouldResendRow(key, pair, exact)) continue;
+		const { index } = pair;
+		const local = !edited && index !== undefined && prior.mine[index];
+		resend.push(local || parts(key, pair.next));
+		if (!local || !prior.carried?.[index]) continue;
+		const id = prior.contactIds?.[index];
+		if (!id) continue;
+		change.untouched ??= [];
+		change.untouched.push({
+			id,
+			local,
+			original: parts(key, pair.next),
+			sharedWork: prior.sharedWorkIds?.includes(id) ?? false,
+		});
 	}
 	const keepPrimary = carryPrimary(change, prior, resend, changed);
 	return { change, resend, removals, keepPrimary };
@@ -620,6 +630,7 @@ export function incomingPlan(
 	const agreements = readBaseline(previous);
 	delete agreements.linkId;
 	delete agreements.contributors;
+	delete agreements.contributorsIncomplete;
 	const previewHash = reviewHash({
 		previous: agreements,
 		edit,

@@ -83,6 +83,11 @@ export function errorText(
 ): string {
 	if (error instanceof Error && !(error instanceof ApiError)) return error.message;
 	const { code, reason, details } = error;
+	const { selectedCards, which } = details;
+	if (code === "quota_exceeded" && typeof selectedCards === "number" && selectedCards > 1) {
+		if (which === "calls") return t("admin.quotaCalls", { count: selectedCards });
+		if (which === "tokens") return t("admin.quotaTokens", { count: selectedCards });
+	}
 	if (
 		code === "bad_request" &&
 		typeof details.field === "string" &&

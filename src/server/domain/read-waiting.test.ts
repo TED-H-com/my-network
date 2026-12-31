@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { cardContact, draft, draftIdentity } from "../../../test/helpers/drafts.ts";
 import { signedInApp } from "../../../test/helpers/http.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
-import { measureReads } from "../../../test/helpers/staging.ts";
+import { Hold, measureReads, readsTable } from "../../../test/helpers/staging.ts";
 import { waitingDrafts } from "../../../test/helpers/waiting.ts";
-import { aiLimitsSchema } from "../../shared/api.ts";
+import { aiLimitsSchema, DRAFT_LIMITS, importDraftSchema } from "../../shared/api.ts";
 import { emptyDraft } from "../../shared/extraction.ts";
 import { newId } from "../../shared/ids.ts";
 import type { AppContext } from "../context.ts";
@@ -181,14 +182,14 @@ it("rolls back a failed second batch and publishes only committed jobs before re
 	expect(await queued()).toEqual(ids);
 });
 
-it("refuses the whole request before queueing if quota covers only the first batch", async () => {
+it.each(["calls", "tokens"])("explains insufficient %s for 151 cards", async (which) => {
 	await waitingDrafts(runtime, batch + 1);
 	const client = await signedInApp(runtime);
 	await writeSetting(
 		ctx.db,
 		ctx.now().toISOString(),
 		"aiLimits",
-		aiLimitsSchema.parse({ monthlyCalls: batch }),
+		aiLimitsSchema.parse(which === "calls" ? { monthlyCalls: batch } : { monthlyTokens: batch }),
 	);
 	const response = await client.request("/api/cards/read-waiting", {
 		method: "POST",
@@ -198,6 +199,23 @@ it("refuses the whole request before queueing if quota covers only the first bat
 	expect(response.status).toBe(429);
 	expect(await queued()).toEqual([]);
 	expect(await countUnreadCards(ctx.db)).toEqual({ skipped: batch + 1, failed: 0 });
+	expect(await ctx.db.selectFrom("ai_usage").select("id").execute()).toEqual([]);
+	expect(await response.json()).toEqual({
+		error: {
+			code: "quota_exceeded",
+			message:
+				which === "calls"
+					? "Not enough AI quota left this month for 151 cards (0/150 calls used). Try fewer cards or raise the limit."
+					: "Not enough AI quota left this month for 151 cards (0/150 tokens used). Each card needs at least one token. Try fewer cards or raise the limit.",
+			details: {
+				which,
+				limit: batch,
+				usage: 0,
+				resetsAt: expect.any(String),
+				selectedCards: batch + 1,
+			},
+		},
+	});
 });
 
 it("advances over a fully withdrawn page without announcing jobs", async () => {
@@ -216,4 +234,124 @@ it("advances over a fully withdrawn page without announcing jobs", async () => {
 	expect(await read(true)).toBe(batch + 1);
 	expect(await queued()).toEqual([...ids.slice(0, batch), ids.at(-1)]);
 	expect(publish.mock.calls.filter(([event]) => event.type === "job")).toHaveLength(2);
+});
+
+it("checks quota before fetching any draft page and releases the reader on refusal", async () => {
+	await waitingDrafts(runtime, 2);
+	const reads: number[] = [];
+	const monitor = measureReads("card", (size) => reads.push(size));
+	ctx = {
+		...ctx,
+		withSnapshot: (work) =>
+			runtime.ctx.withSnapshot((snapshot) => work(snapshot.withPlugin(monitor))),
+	};
+	const limit = (monthlyCalls: number) =>
+		writeSetting(
+			ctx.db,
+			ctx.now().toISOString(),
+			"aiLimits",
+			aiLimitsSchema.parse({ monthlyCalls }),
+		);
+	await limit(0);
+	await expect(read()).rejects.toMatchObject({ code: "quota_exceeded" });
+	expect(reads).toEqual([1]); // The count alone, before any body or fingerprint.
+	expect(await queued()).toEqual([]);
+	await limit(2);
+	expect(await read()).toBe(2);
+});
+
+it("keeps near-limit drafts out of query results and notices same-size edits at the same timestamp", async () => {
+	const ids = await waitingDrafts(runtime, batch + 2);
+	const [edited, kept] = ids.slice(batch);
+	expect.assert(edited && kept);
+	// Real, saveable UTF-8 drafts with a one-character change at the end.
+	const large = draft(
+		{ latin: "Example" },
+		Array.from({ length: 7 }, () =>
+			draftIdentity({}, [], {
+				contacts: Array.from({ length: 100 }, () => cardContact("address", "乙".repeat(1950))),
+			}),
+		),
+		{ otherText: ["甲"] },
+	);
+	const before = JSON.stringify(importDraftSchema.parse(large));
+	const after = before.replace("甲", "丙");
+	expect(after).not.toBe(before);
+	expect(Buffer.byteLength(before)).toBeGreaterThan(DRAFT_LIMITS.bytes * 0.98);
+	expect(Buffer.byteLength(after)).toBe(Buffer.byteLength(before));
+	await ctx.db
+		.updateTable("card")
+		.set({ draft_json: before, draft_source: "owner" })
+		.where("id", "in", [edited, kept])
+		.execute();
+	// Both the snapshot and live read used to return all draft text before comparing it.
+	const sizes: number[] = [];
+	const monitor = measureReads("card", (_size, first) => {
+		if (first) sizes.push(Buffer.byteLength(JSON.stringify(first)));
+	});
+	ctx = {
+		...ctx,
+		db: ctx.db.withPlugin(monitor),
+		withSnapshot: (work) =>
+			runtime.ctx.withSnapshot((snapshot) => work(snapshot.withPlugin(monitor))),
+	};
+	const execute = transactions.writeTransaction;
+	vi.spyOn(transactions, "writeTransaction").mockImplementationOnce(async (db, work) => {
+		const result = await execute(db, work);
+		await db.updateTable("card").set({ draft_json: after }).where("id", "=", edited).execute();
+		return result;
+	});
+	expect(await read()).toBe(batch + 1);
+	expect(await queued()).toEqual([...ids.slice(0, batch), kept]);
+	expect(Math.max(...sizes)).toBeLessThan(1024);
+	const job = await ctx.db
+		.selectFrom("job")
+		.select("payload_json")
+		.where("kind", "=", "card.read")
+		.orderBy("id", "desc")
+		.executeTakeFirstOrThrow();
+	// A fingerprint is not permission to replace an owner edit.
+	expect(JSON.parse(job.payload_json)).toEqual({ cardId: kept, rev: 0 });
+});
+
+it("rejects an overlapping bulk read before borrowing another snapshot from the same pool", async () => {
+	await waitingDrafts(runtime, 1);
+	const client = await signedInApp(runtime);
+	const hold = new Hold(readsTable("card"));
+	const snapshot = vi.spyOn(ctx, "withSnapshot");
+	const first = readWaitingCards(
+		{
+			...ctx,
+			db: ctx.db.withPlugin(hold),
+			withSnapshot: (work) => ctx.withSnapshot((tx) => work(tx.withPlugin(hold))),
+		},
+		{ includeFailed: true },
+	);
+	await hold.reached;
+	let response: Response;
+	let count: number;
+	try {
+		const independent = await createTestRuntime();
+		try {
+			expect(await readWaitingCards(independent.ctx, { includeFailed: false })).toBe(0);
+		} finally {
+			await independent.dispose();
+		}
+		response = await client.request("/api/cards/read-waiting", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ includeFailed: false }),
+		});
+	} finally {
+		hold.release();
+		count = await first;
+	}
+	expect(response.status).toBe(503);
+	expect(response.headers.get("Retry-After")).toBe("3");
+	expect(await response.json()).toMatchObject({
+		error: { code: "busy", details: { retryAfterSeconds: 3 } },
+	});
+	expect(snapshot).toHaveBeenCalledTimes(1);
+	expect(count).toBe(1);
+	expect(await read()).toBe(0);
 });

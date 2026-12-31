@@ -212,7 +212,7 @@ it.skipIf(TEST_DIALECT !== "sqlite")(
 		expect(output.split("\n").filter((line) => line.startsWith("Failed #"))).toEqual([
 			...Array.from({ length: 200 }, (_, i) => `Failed #${i + 1} internal (unsaved) Nothing saved`),
 			"Failed #201 internal (draft) Draft saved",
-			"Failed #202 internal (confirmed) Contact confirmed",
+			"Failed #202 internal (draft) Draft saved",
 		]);
 	},
 );
