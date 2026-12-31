@@ -81,6 +81,16 @@ it.each([
 	},
 );
 
+it("explains how to free a role slot only for undo at the role count limit", () => {
+	const details = { reason: "person_merge_limit", field: "identities", limit: 100 };
+	const undo = new ApiError("bad_request", diagnostic, 400, { ...details, operation: "undo" });
+	expect(errorText(en, undo)).toMatch(/100 roles.*Nothing changed.*position.*Back.*retry/);
+	expect(errorText(zh, undo)).toMatch(/100 個身分.*資料未變更.*順序.*上一頁.*重試/);
+	const merge = new ApiError("bad_request", diagnostic, 400, details);
+	expect(errorText(en, merge)).toMatch(/^Cannot merge.*100 roles/);
+	expect(errorText(zh, merge)).toMatch(/^無法合併.*身分數量.*100/);
+});
+
 it("explains the tag limit and affected contact count in both languages", () => {
 	const failure = (atLimit: number) =>
 		new ApiError("conflict", diagnostic, 409, { reason: "tag_limit", limit: 200, atLimit });
