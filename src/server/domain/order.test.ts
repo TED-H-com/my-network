@@ -13,6 +13,7 @@ import type { Db } from "../db/schema.ts";
 import { createCard } from "./cards.ts";
 import { confirmCard } from "./confirm.ts";
 import { assignFace, getPersonPhoto } from "./faces.ts";
+import { sweepUnreferencedBlobs } from "./lifecycle.ts";
 import { getOrganization } from "./organizations.ts";
 import { getPerson, savePerson } from "./people.ts";
 import { refreshPersonSearch, snapshotPersonEdit } from "./people-read.ts";
@@ -238,5 +239,19 @@ describe("the order of what is listed", () => {
 			return search_text.split("\n").filter((line) => words.includes(line));
 		};
 		expect(await repeatedly(written)).toEqual(always(words));
+	});
+
+	it("reads a union whose parts were built as queries of their own", async () => {
+		const people = [await add("Ada"), await add("Grace")];
+		const ids = anyOrder.selectFrom("person").select("id").where("id", "in", people);
+		const rows = await anyOrder
+			.selectFrom("person")
+			.select("id")
+			.where("id", "in", people)
+			.unionAll(ids)
+			.execute();
+		expect(rows.map((row) => row.id).sort()).toEqual([...people, ...people].sort());
+		// The sweep asks through such a union which pictures an undo can still put back.
+		expect(await sweepUnreferencedBlobs({ ...ctx, db: anyOrder })).toEqual({ blobs: 0, bytes: 0 });
 	});
 });
