@@ -432,7 +432,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 | POST | `/api/import/wallet/preview` | write | 以 multipart 表單的 `file` 欄位上傳一個副檔名為 .zip 或 .json 的檔案，暫存後回傳第一頁。 |
 | GET | `/api/import/wallet/:token/rows` | write | 傳入 `digest`，可選填 `cursor` 和篩選條件（`only=undecided` 或 `only=unsaved` 搭配 `run`），每頁最多讀取 100 筆。 |
 | GET | `/api/import/wallet/:token/rows/:position/picture` | write | 傳入 `digest` 取得已移除中繼資料、最長邊不超過 480 像素的 WebP 縮圖。 |
-| POST | `/api/import/wallet/:token/apply` | write | 傳入 `digest` 及 JSON 格式的決定，開始匯入（202，回傳狀態）。 |
+| POST | `/api/import/wallet/:token/apply` | write | 傳入 `digest`、匯入決定及檢視時的匯入次數，開始匯入（202，回傳狀態）。 |
 | GET | `/api/import/wallet/:token/apply` | write | 傳入 `digest` 讀取進度與結果（200）。加上 `run` 和 `cursor` 可分頁讀取失敗紀錄。 |
 | DELETE | `/api/import/wallet/:token/apply` | write | 傳入 `digest`，在處理完目前這筆後停止並回傳狀態（200，可重複呼叫）。 |
 | DELETE | `/api/import/wallet/:token` | write | 傳入 `digest` 取消預覽並移除暫存檔（204）。 |
@@ -463,12 +463,14 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 以下範例將第 2 筆留在「名片」、略過第 3 筆，其他資料依當下的建議處理。
 
 ```json
-{"rest":"suggested","decisions":[{"position":2,"action":"draft"},{"position":3,"action":"skip"}]}
+{"expectedRun":0,"rest":"suggested","decisions":[{"position":2,"action":"draft"},{"position":3,"action":"skip"}]}
 ```
 
-- 兩個欄位都必填。用 `rest: "skip"` 略過所有未列出的資料。每項決定都要有從 1 開始、不重複的 `position` 及 `action`。兩種資料都可選 `skip` 或明確指定 `new`（即使可能相符也另建聯絡人）。有圖片時，`new` 會先儲存草稿，再於同一筆交易中確認名片、新增聯絡人並儲存成對的姓氏和名字，將不確定的欄位列入待確認事項。`draft` 則保留名片與欄位，等你確認。匯入不會將名片連到現有聯絡人、不會更新現有名片（即使 `contentMatch` 為 `different`），也不會請 AI 辨識。
+- 一般匯入請將檢視時的 `run` 填入 `expectedRun`（非負安全整數）。新預覽從 0 開始。為相容舊版用戶端，兩個次數欄位都省略時視為 0，因此同一份預覽只能這樣開始一次。之後每次匯入前，先用 GET 存取同一個 apply 網址讀取狀態，重新檢視資料，再帶入該次數。例如要刻意另建聯絡人，可傳入 `{"expectedRun":1,"rest":"skip","decisions":[{"position":2,"action":"new"}]}`。若只重試未儲存的紀錄，請依下方說明以 `retryRun` 取代 `expectedRun`。同時傳入兩個次數欄位或數值有誤時，會回傳 400 `wallet_request`。
+- 若目前並未在匯入且次數不符，會回傳 409 `wallet_run`，不會匯入資料或取代結果。若未收到開始匯入的回應，請用 GET 存取同一個 apply 網址，查看進度或結果。網頁在未收到回應或次數不符時會自動查詢。若次數已變更，網頁會清除舊決定，顯示最新進度或結果。請重新檢視資料後再做決定。請勿將新次數套用到舊決定。若仍無法確認請求是否成功，再次送出時請保留原來的次數。
+- `rest` 和 `decisions` 都必填。用 `rest: "skip"` 略過所有未列出的資料。每項決定都要有從 1 開始、不重複的 `position` 及 `action`。兩種資料都可選 `skip` 或明確指定 `new`（即使可能相符也另建聯絡人）。有圖片時，`new` 會先儲存草稿，再於同一筆交易中確認名片、新增聯絡人並儲存成對的姓氏和名字，將不確定的欄位列入待確認事項。`draft` 則保留名片與欄位，等你確認。匯入不會將名片連到現有聯絡人、不會更新現有名片（即使 `contentMatch` 為 `different`），也不會請 AI 辨識。
 - 沒有圖片時，`new` 只新增聯絡人。只有這類資料可以用 `merge`，且必須指定 `personId`。這兩種操作都可依身分順序傳入 `organizationIds`（最多 100 個 UUIDv7 識別碼，null 表示依名稱比對）。和一般聯絡人匯入一樣，合併只加入聯絡人還沒有的備註行，重複合併不會再加一次。合併後的資料必須符合編輯上限。沒有圖片的紀錄沒有拍攝識別碼，日後只能靠一般聯絡人比對辨認。
-- 預覽每筆的 `suggested` 是當下的建議。若 `duplicatePosition` 指向前面的資料，也算可能相符。匯入採用 `rest: "suggested"` 時，依檔案順序逐筆重新比對當時有效的聯絡人，包含前面剛儲存的資料。沒有相符時用 `new`。可能相符時，有圖片就用 `draft`，沒有圖片就列為 `undecided`，不寫入資料。可另送請求明確指定決定，並設 `rest: "skip"`。整理後缺少姓名、組織和聯絡方式的名片只能存為草稿。無法匯入、長備註選擇略過、已存在或已刪除的資料，建議值為 null，無論指定什麼都會略過。名片備註上限 4,000 字，聯絡人備註上限 20,000 字。
+- 預覽每筆的 `suggested` 是當下的建議。若 `duplicatePosition` 指向前面的資料，也算可能相符。匯入採用 `rest: "suggested"` 時，依檔案順序逐筆重新比對當時有效的聯絡人，包含前面剛儲存的資料。沒有相符時用 `new`。可能相符時，有圖片就用 `draft`，沒有圖片就列為 `undecided`，不寫入資料。請重新檢視，帶入檢視時的 `expectedRun`、明確指定決定，並設 `rest: "skip"`。整理後缺少姓名、組織和聯絡方式的名片只能存為草稿。無法匯入、長備註選擇略過、已存在或已刪除的資料，建議值為 null，無論指定什麼都會略過。名片備註上限 4,000 字，聯絡人備註上限 20,000 字。
 - 寫入前會先檢查整份請求。400 回傳 `error.details.reason`，個別決定有誤時另附 `position`（無法取得時為 null）。原因有 `wallet_request`（JSON、rest 或決定陣列有誤）、`wallet_decisions`（超過 5,000 筆）、`wallet_decision`（格式、操作、正整數列號、UUIDv7 識別碼或組織清單有誤，或未指定合併對象）、`wallet_decision_position`（超出檔案範圍或重複）、`wallet_contact_draft`、`wallet_card_merge`、`wallet_card_organizations`、`wallet_empty_card`（缺少可辨識資料卻指定新增）。找不到預覽或權杖、摘要不符時回傳 404 `wallet_missing`。409 包含尚未選擇長備註處理方式（`wallet_note_choice`）、正在更換預覽或關閉伺服器（`wallet_busy`）、匯入中又要求開始匯入、上傳替代檔案或刪除預覽（`wallet_applying`）。
 - 狀態包含 `state`（`idle`、`running`、`cancelling`、`done` 或 `cancelled`）、`total`、`processed` 及 `counts`。計數包含 `cardsWithContact`、`cardsWaiting`、`contactsCreated`、`contactsMerged`、`undecided`、`failed`，以及按原因分類的 `skipped`（`decision`、`already_here`、`deleted`、`blocked`、`long_note`）。三份清單預設各列前 200 筆，計數仍包含全部。各筆都有原始項次 `position`。`waiting` 另附 `cardId`，`undecided` 只有項次。
 - 每筆 `failed` 都會列出不含私人內容的 `reason`、固定的 `message` 及最後完成的步驟 `step`。`unsaved` 表示未儲存，沒有連結。`draft` 表示確認失敗，未建立聯絡人。請用 `cardId` 開啟已儲存的名片草稿完成確認。儲存姓氏和名字失敗時也會保留草稿。舊版報告中的 `confirmed` 會附上 `cardId`，表示已建立聯絡人但未能分別儲存姓氏和名字，請對照名片備註補上。圖片內容變更時會列為 `wallet_picture_changed`。單筆失敗仍會繼續匯入後面的資料。刪除聯絡人不會改變計數。若合併對象已刪除，該筆匯入失敗。
