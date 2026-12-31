@@ -717,8 +717,8 @@ The first manual or daily send leaves imported values unchanged in Google, even 
 numbers or notes look different here. It sends local differences such as a number kept in a merge.
 If you accept a Google deletion in Review before the first send, other email addresses, phone numbers
 and websites you kept in the merge still go to Google. Even if a personal and a work URL differ only
-after `#`, accepting Google’s removal of the personal URL keeps the work URL. Conversely, removing the
-work URL here and sending leaves the personal URL and its Google label intact.
+after `#`, accepting Google’s removal of either URL keeps the other one here.
+Removing the work URL here and sending leaves the personal URL and its Google label intact.
 If an older sync record cannot tell which detail to remove, check the proposed removal in **Review**.
 If Google changed only an email’s label, accepting the label preserves the capitalization you kept here.
 You can edit or remove these details before sending.

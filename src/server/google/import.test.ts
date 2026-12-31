@@ -487,6 +487,7 @@ async function checkMergeSend(name: string, expected: Record<string, unknown>, w
 }
 
 const sitePair = {
+	roleType: "Team",
 	kind: "website",
 	key: "urls",
 	review: "websites",
@@ -494,6 +495,7 @@ const sitePair = {
 	remote: "https://example.test/#/profile",
 } as const;
 const emailPair = {
+	roleType: "Team",
 	kind: "email",
 	key: "emailAddresses",
 	review: "emails",
@@ -504,10 +506,14 @@ it.each([
 	{ ...sitePair, relabel: null },
 	{ ...sitePair, relabel: "home" },
 	{ ...emailPair, relabel: null },
+	// The raw Google type can exactly match the role, while the imported
+	// personal row uses a translated label. The recorded owner still wins.
+	{ ...emailPair, roleType: "home", relabel: null },
 	{ ...emailPair, relabel: "Team" },
 	{ ...emailPair, local: "Wren@example.test", remote: "wren@example.test", relabel: null },
 	{
 		kind: "phone",
+		roleType: "Team",
 		key: "phoneNumbers",
 		review: "phones",
 		local: "+12025550141",
@@ -515,13 +521,13 @@ it.each([
 		relabel: null,
 	},
 ] as const)(
-	"takes the imported $kind deletion without removing a similar role detail ($local, relabel $relabel)",
-	async ({ kind, key, review, local, remote, relabel }) => {
+	"takes the imported $kind deletion without removing a similar role detail ($local, $roleType, relabel $relabel)",
+	async ({ kind, key, review, local, remote, roleType, relabel }) => {
 		const { ctx, control } = fixture();
-		let imported = { type: !relabel && local === remote ? "Team" : "Profile", value: remote };
+		let imported = { type: !relabel && local === remote ? roleType : "Profile", value: remote };
 		const role = identity({ latin: "Fable" }, [], {
 			isPrimary: true,
-			contacts: [contact(kind, local, { label: "Team" })],
+			contacts: [contact(kind, local, { label: roleType })],
 		});
 		const { name, saved } = await mergeBeforeSend(
 			[],
@@ -561,7 +567,7 @@ it.each([
 		const json = (await links())[0]?.baseline_json;
 		expect.soft(json).not.toContain(removed.id);
 		expect.soft(readBaseline(json)[key]).toMatchObject({ contactIds: [kept.id], resend: [] });
-		await checkMergeSend(name, { [key]: [{ type: "Team", value: local }] });
+		await checkMergeSend(name, { [key]: [{ type: roleType, value: local }] });
 	},
 );
 

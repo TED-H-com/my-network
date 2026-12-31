@@ -83,9 +83,17 @@ function contacts(
 	const remaining = pool(key, current, region);
 	const saved = pool(key, prior.google, region);
 	const owners = new Map<Fields, number>();
-	for (const [i, old] of recordedFirst(prior.mine, prior.carried)) {
-		const match = saved.take(prior.carried?.[i] ?? old);
-		if (match) owners.set(match, i);
+	// After “Keep Google’s”, a recorded row may already be gone from Google.
+	// Reserve exact recorded pairs, then other exact matches, before trying
+	// normalized values that could belong to a different sibling.
+	const unpaired = new Map(recordedFirst(prior.mine, prior.carried));
+	for (const exact of [true, false]) {
+		for (const [i, old] of unpaired) {
+			const match = saved.take(prior.carried?.[i] ?? old, exact);
+			if (!match) continue;
+			owners.set(match, i);
+			unpaired.delete(i);
+		}
 	}
 	// Reserve exact matches first so a changed sibling cannot steal one.
 	const matches: Match[] = prior.google.map((found) => ({
