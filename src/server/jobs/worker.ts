@@ -46,6 +46,8 @@ export interface JobWorker {
 	stop(): Promise<void>;
 	/** Resolves once nothing is running and nothing is due. */
 	idle(): Promise<void>;
+	/** From `stop` until the next `start`: no job is taken, and `idle` returns without running any. */
+	readonly stopped: boolean;
 }
 
 type Ctx = Pick<AppContext, "db" | "dialect" | "now" | "log" | "events" | "lineWebhook">;
@@ -269,6 +271,9 @@ export function createJobWorker(
 
 	return {
 		workerId,
+		get stopped() {
+			return worker.stopping;
+		},
 		start() {
 			if (started) return;
 			started = true;
