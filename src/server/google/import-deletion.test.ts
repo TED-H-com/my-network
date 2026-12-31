@@ -93,6 +93,8 @@ it("removes deleted candidates and fails both queued and resubmitted stale Googl
 	await work();
 	expect(await report(id)).toMatchObject({ status: "failed", reason: "google_import_stale" });
 	expect((await readGooglePreview(ctx.db)).contacts[0]?.candidates).toEqual([]);
+	const jobs = () => ctx.db.selectFrom("job").selectAll().orderBy("id").execute();
+	const before = await jobs();
 	const stale = await client.request("/api/google/import/apply", {
 		method: "POST",
 		body: JSON.stringify(input),
@@ -101,9 +103,49 @@ it("removes deleted candidates and fails both queued and resubmitted stale Googl
 	expect(await stale.json()).toMatchObject({
 		error: { details: { reason: "google_import_stale" } },
 	});
-	expect(JSON.stringify(await ctx.db.selectFrom("job").selectAll().execute())).not.toContain(
-		original.id,
+	expect(await jobs()).toEqual(before);
+	expect(JSON.stringify(before)).not.toContain(original.id);
+});
+
+it("keeps both merge positions when the first target is deleted before Google acknowledgement", async () => {
+	const { ctx, control } = fixture();
+	const { original } = await setup();
+	const second = await savePerson(
+		ctx,
+		null,
+		{
+			baseUpdatedAt: null,
+			edit: person(
+				{ latin: "Fern Fiction" },
+				{ contacts: [contact("email", "fern@example.test")] },
+			),
+		},
+		actor,
 	);
+	control.google.edit("people/fern", { emailAddresses: [{ value: "fern@example.test" }] });
+	const { previewId } = await preview();
+	const other = { ...merge(second.id), position: 2 };
+	const { id } = await queueGoogleImport(ctx, {
+		previewId,
+		decisions: [merge(original.id), other],
+	});
+	const complete = queue.completeJob;
+	using ack = vi.spyOn(queue, "completeJob").mockImplementationOnce(async (...args) => {
+		await erase(original.id);
+		return complete(...args);
+	});
+	await work();
+	expect(ack).toHaveBeenCalledOnce();
+	expect((await queue.getJob(ctx.db, id)).payload).toEqual({
+		previewId,
+		decisions: [{ action: "merge", ...gone }, other],
+	});
+	expect(await report(id)).toMatchObject({
+		status: "done",
+		saved: 2,
+		report: { merged: [gone, { position: 2, personId: second.id }] },
+	});
+	expect(control.google.contacts.has("people/orchid")).toBe(true);
 });
 
 it("keeps the redacted Google checkpoint when acknowledgement races deletion of an absorbed contact", async () => {
@@ -328,6 +370,7 @@ it("searches every table's text columns after a finished merge, preview, jobs an
 	const legacy = await queue.enqueueJob(ctx.db, at, {
 		kind: TAG_JOBS.suggest,
 		payload: { personId: other.id },
+		dedupeKey: tagJobKey(other.id),
 	});
 	await ctx.db
 		.updateTable("job")
@@ -371,6 +414,12 @@ it("searches every table's text columns after a finished merge, preview, jobs an
 	);
 	await erase(personId);
 	expect(await references(personId)).toEqual(["change_log.person.delete.entity_id"]);
+	await expect(queue.getJob(ctx.db, legacy.id)).resolves.toMatchObject({
+		status: "done",
+		payload: { personId: other.id },
+		dedupeKey: tagJobKey(other.id),
+		result: { suggested: 1 },
+	});
 	expect((await readGooglePreview(ctx.db)).contacts[0]?.candidates.map((c) => c.personId)).toEqual([
 		other.id,
 	]);

@@ -159,7 +159,7 @@ Contact details and edits include bilingual `familyName` and `givenName`. On POS
 - Include at least a name, nickname, organization or contact detail. A second self profile gives 409 with `details.personId`.
 - `contacted` accepts an empty body or `{date?, followup?}`. A missing or `null` date means today. Only a matching `followup:{date,note}` clears a reminder (note up to 2,000 characters).
 - Archive and restore need no body and return contact details. Restoring a second active self profile gives 409 (`multiple_self_profiles`).
-- DELETE accepts an empty body or `{deleteCards?}` (default `false`). Success always returns 200 with a JSON count, for example `{"googleStopped":2}` for two affected contacts or `{"googleStopped":0}` for none. Copies saved for undo do not count.
+- DELETE accepts an empty body or `{deleteCards?}` (default `false`). Success always returns 200 with a JSON count, for example `{"googleStopped":2}` for two affected contacts or `{"googleStopped":0}` for none. Copies saved for undo do not count. Deletion clears the contact ID from tag suggestion and background research jobs, cancels pending requests for that contact and discards late answers. It cannot recall requests already sent to an AI provider.
 - Merge contacts with `{mergedId}`. Undo with `{mergeId?}` or no body. On 409 with reason `later_person_merge` or `later_role_merge`, undo the later merge first.
 - Other undo conflicts include `not_merged`, `missing_merge` and `merge_mismatch`. Google deletion can also block undo (`google_delete_in_progress` or `google_delete_unconfirmed`).
 - Role merge and undo require the same fields plus the contact’s nonblank `baseUpdatedAt`. Extra fields give 400, a stale timestamp gives 409.

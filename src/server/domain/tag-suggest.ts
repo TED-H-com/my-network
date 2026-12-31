@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type {
 	TagSuggestionOutcome,
@@ -10,7 +11,7 @@ import type { ExtractedTag } from "../../shared/extraction.ts";
 import type { Contact, PersonDetail } from "../../shared/model.ts";
 import { reviewSubject } from "../../shared/review.ts";
 import type { LlmSettings, StructuredLLM } from "../ai/types.ts";
-import { suggestTags, type TagProfile } from "../assist/tags.ts";
+import { profileLines, suggestTags, type TagProfile } from "../assist/tags.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
 import { inChunks, writeTransaction } from "../db/util.ts";
@@ -18,7 +19,9 @@ import { enqueueJob, toJob } from "../jobs/queue.ts";
 import type { JobHandler, JobRun } from "../jobs/worker.ts";
 import { checkAiQuota, meteredLLM } from "./ai-usage.ts";
 import { draftOf } from "./cards.ts";
+import { currentPersonId } from "./merge.ts";
 import { getPerson } from "./people.ts";
+import { loadPersonDetails } from "./people-read.ts";
 import { askReviewItem, closeReviewItems, closeReviewRow } from "./review.ts";
 import { readSetting, resolveLlmSettings } from "./settings.ts";
 import { listTags } from "./tags.ts";
@@ -131,12 +134,13 @@ export async function suggestTagsForPerson(
 
 	const vocabulary = await listTags(ctx.db);
 	const { language } = await readSetting(ctx.db, "preferences");
+	const profile = await tagProfileOf(ctx.db, person);
 	const {
 		tags: suggested,
 		model,
 		usage,
 	} = await suggestTags(meteredLLM(ctx, "tags", source), {
-		profile: await tagProfileOf(ctx.db, person),
+		profile,
 		// Most used first: when there are more tags than are sent, the common ones are.
 		vocabulary: [...vocabulary].sort((a, b) => b.personCount - a.personCount),
 		carried: person.tags,
@@ -146,27 +150,19 @@ export async function suggestTagsForPerson(
 
 	const at = ctx.now().toISOString();
 	const subjectKey = reviewSubject.tagSuggestion(person.id);
-	const outcome = await ctx.db.transaction().execute(async (tx) => {
-		// The answer took its time, and what the owner did meanwhile stands: someone archived or
-		// merged since is not asked about, and a tag given since is not suggested.
-		const stored = await tx
-			.selectFrom("person")
-			.select("status")
-			.where("id", "=", person.id)
-			.executeTakeFirst();
-		if (stored?.status !== "active") {
+	const outcome = await writeTransaction(ctx.db, async (tx) => {
+		// After an undo, the queued person can belong elsewhere. Even a request
+		// for the keeper can have included work details of a now-deleted person.
+		const [stored] = await loadPersonDetails(tx, [person.id]);
+		if (
+			stored?.status !== "active" ||
+			(personId !== person.id && (await currentPersonId(tx, personId)) !== person.id) ||
+			!isDeepStrictEqual(profileLines(profile), profileLines(await tagProfileOf(tx, stored)))
+		) {
 			return { reviewItemId: null, tags: [] as ExtractedTag[], changed: false };
 		}
-		const carried = new Set(
-			(
-				await tx
-					.selectFrom("person_tag")
-					.innerJoin("tag", "tag.id", "person_tag.tag_id")
-					.select("tag.name as name")
-					.where("person_tag.person_id", "=", person.id)
-					.execute()
-			).map((row) => matchKey(row.name)),
-		);
+		// The owner may have given a suggested tag while waiting.
+		const carried = new Set(stored.tags.map((tag) => matchKey(tag.name)));
 		const tags = suggested.filter((tag) => !carried.has(matchKey(tag.name)));
 
 		if (tags.length === 0) {
