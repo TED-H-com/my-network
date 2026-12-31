@@ -254,7 +254,7 @@ it.each(["CSV", "native"])(
 		);
 		expect(created.failed).toEqual([]);
 		const saved = created.created[0];
-		expect.assert(saved);
+		expect.assert(saved?.personId);
 		expect(org(await get(saved.personId))).toBe(org(c));
 		const preview = importPreviewSchema.parse(await previewImport(ctx, bytes));
 		expect(preview.contacts[0]?.summary.roles[0]).toMatchObject({
@@ -296,7 +296,7 @@ it("honors a changed import match even when the selection is merged again", asyn
 	);
 	expect(report.failed).toEqual([]);
 	const saved = report.created[0];
-	expect.assert(saved);
+	expect.assert(saved?.personId);
 	expect(org(await get(saved.personId))).toBe(org(other));
 	expect((await get(b.id)).identities.map((r) => r.organization?.id)).toEqual([org(b), org(other)]);
 });
@@ -342,7 +342,7 @@ it("rejects a missing organization selection without creating a substitute on re
 		{ position: 1, message: expect.stringContaining("organisation") },
 	]);
 	const saved = result.created[0];
-	expect.assert(saved);
+	expect.assert(saved?.personId);
 	expect(org(await get(saved.personId))).toBe(org(c));
 	expect(
 		await ctx.db.selectFrom("organization").select("id").where("status", "=", "active").execute(),

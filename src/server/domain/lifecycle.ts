@@ -26,6 +26,7 @@ import {
 } from "../google/mapping.ts";
 import { currentRoleMerges, mergeHistory, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
+import { erasePersonReferences } from "./erase-references.ts";
 import { clearAvatarsForRemovedFaces, refreshFaceQuestions } from "./faces.ts";
 import { type IdentityMergeRecord, sameTitle } from "./identity-merge.ts";
 import { checkGoogleDelete, type ReturnedGoogleLink } from "./merge.ts";
@@ -125,6 +126,7 @@ export const restorePerson = (ctx: Ctx, personId: string, actor: string) =>
 // The untouched contact goes away, but the detached card stays in drafts.
 // Other people's questions and merge snapshots can also name this contact.
 export async function purgeDetachedPerson(db: Queryable, personId: string, at: string) {
+	await reserveGoogleUntilCommit(db, new Date(at));
 	const erased = new Set([personId]);
 	// An untouched contact has no temporary edits to returned roles or titles.
 	await eraseSharedReviews(db, erased, erased, new Set(), at, new Map());
@@ -162,6 +164,7 @@ async function purgePersonRows(db: Queryable, personId: string): Promise<void> {
 		.where("entity_type", "=", "person")
 		.where("entity_id", "=", personId)
 		.execute();
+	await erasePersonReferences(db, personId);
 	await db.deleteFrom("person").where("id", "=", personId).execute();
 }
 

@@ -889,3 +889,29 @@ it("saves both paths at the field and item limits while keeping oversized neighb
 		expect(saved.identities[0]?.contacts).toHaveLength(100);
 	}
 });
+
+it("keeps wallet counts without a person link and rejects a deleted merge target on reuse", async () => {
+	const { ctx } = runtime;
+	const { id } = await savePerson(
+		ctx,
+		null,
+		{ edit: person({ latin: fn }), baseUpdatedAt: null },
+		"owner",
+	);
+	const file = await stage([{ fn }]);
+	expect(file.rows[0]?.candidates).toMatchObject([{ personId: id }]);
+	const input = { rest: "skip", decisions: [{ action: "merge", position: 1, personId: id }] };
+	const report = await run(file, input);
+	expect(report.counts.contactsMerged).toBe(1);
+	expect((await client.request(`/api/people/${id}`, { method: "DELETE" })).status).toBe(204);
+	const rows = await (await client.request(url(file, "/rows"))).json();
+	expect(rows).toMatchObject({ rows: [{ candidates: [] }] });
+	expect(JSON.stringify(rows)).not.toContain(id);
+	expect(await status(file)).toEqual(report);
+	expect(JSON.stringify(report)).not.toContain(id);
+	expect(await run(file, input)).toMatchObject({
+		counts: { contactsMerged: 0, contactsCreated: 0, failed: 1 },
+		failed: [{ position: 1, reason: "not_found" }],
+	});
+	expect(await ctx.db.selectFrom("job").select("id").execute()).toEqual([]);
+});

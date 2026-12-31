@@ -1208,7 +1208,7 @@ export async function detachCard(
 			entityType: "card",
 			entityId: cardId,
 			action: "detach",
-			before: { status: "confirmed", personId },
+			before: { status: "confirmed", personId: onlyFromThisCard ? null : personId },
 			after: { status: "draft", personId: null, personRemoved: onlyFromThisCard },
 		});
 		return { personId, personRemoved: onlyFromThisCard };

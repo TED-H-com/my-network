@@ -18,6 +18,7 @@ import { newId } from "../../shared/ids.ts";
 import type { PersonDetail } from "../../shared/model.ts";
 import { reviewSubject } from "../../shared/review.ts";
 import type { AppContext } from "../context.ts";
+import { exclusiveGoogle } from "../google/lease.ts";
 import { createCard, getCardDetail } from "./cards.ts";
 import { confirmCard, detachCard, previewConfirm, resolveTitleHistory } from "./confirm.ts";
 import { faceMatchesForFaces, setAvatar } from "./faces.ts";
@@ -476,10 +477,22 @@ describe("confirming a card", () => {
 		expect(await stored()).toBeUndefined();
 	});
 
+	it("protects a contact removed by detachment during a Google import", async () => {
+		const first = await confirmFirst();
+		await exclusiveGoogle(ctx, async () => {
+			await expect(
+				detachCard(ctx, first.cardId, { removeAdded: true }, "owner"),
+			).rejects.toMatchObject({ details: { reason: "google_busy" } });
+		});
+		expect((await detail(first.personId)).cards.map((c) => c.id)).toEqual([first.cardId]);
+	});
 	it("removes a person who existed only because of the detached card", async () => {
 		const first = await confirmFirst();
 		const outcome = await detachCard(ctx, first.cardId, { removeAdded: true }, "owner");
 		expect(outcome.personRemoved).toBe(true);
+		expect(
+			JSON.stringify(await ctx.db.selectFrom("change_log").selectAll().execute()),
+		).not.toContain(first.personId);
 		expect(await ctx.db.selectFrom("person").select("id").execute()).toEqual([]);
 		expect(await ctx.db.selectFrom("identity").select("id").execute()).toEqual([]);
 		// The same card can then be confirmed again.

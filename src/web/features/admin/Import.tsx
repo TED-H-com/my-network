@@ -13,6 +13,7 @@ import {
 	applyImport,
 	previewImport,
 	readGooglePreview,
+	refreshImportLinks,
 	runGoogleImport,
 } from "../../data/admin.ts";
 import { googleMessages } from "../../data/errors.ts";
@@ -167,6 +168,17 @@ function Results({ report, preview }: { report: ImportReport; preview: Preview }
 		]),
 	);
 	const links = [...report.created, ...report.merged];
+	// A file report exists only in this tab. Refresh visible links on the same
+	// person events as the directory, including deletion in another tab.
+	const visible = links.slice(0, limit);
+	const current = useQuery({
+		queryKey: ["people", "import-report", visible],
+		queryFn: () => refreshImportLinks(visible),
+		initialData: visible,
+		staleTime: 0,
+		gcTime: 0,
+		enabled: visible.length > 0,
+	});
 	// A failed photo can appear alongside a successfully saved contact.
 	const saved = new Set(links.map((row) => row.position));
 	return (
@@ -198,17 +210,31 @@ function Results({ report, preview }: { report: ImportReport; preview: Preview }
 					})}
 				</p>
 			))}
-			<div className="grid grid-cols-1 sm:grid-cols-2">
-				{links.slice(0, limit).map(({ position, personId }, i) => (
-					<Link
-						className="min-h-11 py-3 text-brand-700 underline"
-						key={position}
-						href={`/people/${personId}`}
-					>
-						{t(i < report.created.length ? "admin.added" : "admin.changed")} ·{" "}
-						{t("admin.position", { position, name: names.get(position) ?? personId })}
-					</Link>
-				))}
+			<Failure error={current.error} />
+			<div className="grid grid-cols-1 sm:grid-cols-2" aria-live="polite">
+				{current.data.map(({ position, personId }, i) => {
+					const action = t(i < report.created.length ? "admin.added" : "admin.changed");
+					const name =
+						personId === null ? t("admin.deletedLater") : (names.get(position) ?? personId);
+					const text = (
+						<>
+							{action} · {t("admin.position", { position, name })}
+						</>
+					);
+					return personId === null ? (
+						<p key={position} className="py-3">
+							{text}
+						</p>
+					) : (
+						<Link
+							className="min-h-11 py-3 text-brand-700 underline [overflow-wrap:anywhere]"
+							key={position}
+							href={`/people/${personId}`}
+						>
+							{text}
+						</Link>
+					);
+				})}
 			</div>
 			<LoadMore
 				autoLoad={false}

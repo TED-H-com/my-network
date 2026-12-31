@@ -240,7 +240,7 @@ Contact details and edits include bilingual `familyName` and `givenName` (option
 - For a new contact set `personId` and `baseUpdatedAt` to null. An existing contact needs a non-null timestamp (400 if null, 409 if stale).
 - Confirmation returns `cardId`, `personId`, `created`, `identityIds` and `reviewItemIds`. Reconfirming gives 409 with `details.personId`.
 - If adding a tag would leave more than 200 distinct tags, both `preview` and `confirm` return 409 `conflict` with `error.details` containing `reason: "tag_limit"`, `limit: 200` and `atLimit: 1`. The card stays unconfirmed. Both operations preserve all existing tags when the draft adds none, even above the limit.
-- `detach` takes `{removeAdded}` (boolean) and returns `personId` and `personRemoved`. Only confirmed cards can be detached (otherwise 409).
+- `detach` takes `{removeAdded}` (boolean) and returns `personId` and `personRemoved`. Only confirmed cards can be detached (otherwise 409). If detaching would remove the contact while Google Contacts is busy, the request returns 503 `busy` with `details.reason` set to `google_busy`.
 - Archive, restore, draft reset and back removal need no body and return updated details. Deleting the card needs no body and returns 204.
 
 ### Public background research
@@ -403,15 +403,17 @@ Otherwise omit `mergedWith`. A mismatch returns 409 and requires a fresh review.
 |---|---|---|---|
 | POST | `/api/import/preview` | write | Upload a vCard or CSV `file` as multipart data to preview contacts, matches and `fileSha256`. |
 | POST | `/api/import/apply` | write | Resubmit the file with `fileSha256` and JSON `decisions` to create, skip or merge contacts. |
+| POST | `/api/import/report` | write | Recheck up to 500 saved entries as a JSON array. Returns the array in order with missing contacts marked deleted. Stores nothing. |
 
 **Requests**
 
-- Both requests take a nonempty multipart `file` and optional `encoding` (`utf-8`, `big5`, `gb18030`, `shift_jis`, `euc-kr`, `utf-16le`, `utf-16be`). Preview returns 413 for more than 20,000 contacts.
+- Preview and apply take a nonempty multipart `file` and optional `encoding` (`utf-8`, `big5`, `gb18030`, `shift_jis`, `euc-kr`, `utf-16le`, `utf-16be`). Preview returns 413 for more than 20,000 contacts.
 - Without an override the server checks the byte order mark, then tries UTF-8 and falls back to Big5. Preview returns `encoding`, `format`, `unmappedColumns`, `contacts` and `fileSha256`.
 - Each contact’s `summary.tags` lists the tag names in the order of the source and each entry in `summary.roles` includes a bilingual `department` with `local` and `latin` fields. A Google preview saved by an earlier version can lack both.
 - Apply with the original `fileSha256` and the same file and encoding. A mismatch returns 409 even above 20,000 contacts. The upload size limit still applies. Send `decisions` as a JSON string containing an array of up to 20,000 decisions.
 - Each decision needs a unique positive integer `position` and `action` (`skip`, `new` or `merge`). Omitted positions are skipped. Merge requires `personId`.
 - `new` and `merge` also accept `organizationIds?` in preview role order (up to 100 IDs, use `null` to match by name). Read `created`, `merged`, `skipped`, `failed` and optional `notices` in the report.
+- File and Google reports list `{position, personId}` in `created` and `merged`. After permanent deletion, the entry becomes `{position, personId: null, reason: "deleted"}`. Position, order and counts stay the same. File reports are returned directly. Use `/api/import/report` to refresh their entries. A deleted merge target fails that row.
 
 ### 名片快手 backup preview
 
@@ -460,6 +462,7 @@ For example, this request leaves row 2 in Cards, skips row 3 and uses current su
 - Each preview row has a `suggested` value for now. An earlier `duplicatePosition` counts as a possible match. Applying `rest: "suggested"` checks active contacts again in file order as each row starts, including earlier saves. No match gives `new`. A possible match gives `draft` with a picture or `undecided` without one. An undecided row writes nothing. Send another request with an explicit choice and `rest: "skip"`. A picture without a name, organization or contact detail after cleaning always needs a draft. Blocked, long-note skip, existing and deleted rows have a null suggestion and are skipped regardless of decisions. Notes allow 4,000 characters on cards and 20,000 on contacts.
 - The server checks the entire request before writing. HTTP 400 gives `error.details.reason` and for individual decisions `position` (null if unavailable). Reasons are `wallet_request` (invalid JSON, rest or decisions array), `wallet_decisions` (over 5,000), `wallet_decision` (invalid shape, action, positive integer, UUIDv7 ID, organization list or missing merge target), `wallet_decision_position` (out of file or repeated), `wallet_contact_draft`, `wallet_card_merge`, `wallet_card_organizations` and `wallet_empty_card` (explicit new without identifying details). A missing preview or wrong token or digest gives 404 `wallet_missing`. HTTP 409 gives `wallet_note_choice` when the long-note choice is pending, `wallet_busy` during replacement or shutdown, and `wallet_applying` for another start, replacement upload or preview deletion during import.
 - Status includes `state` (`idle`, `running`, `cancelling`, `done` or `cancelled`), `total`, `processed` and `counts`. Counts are `cardsWithContact`, `cardsWaiting`, `contactsCreated`, `contactsMerged`, `undecided`, `failed` and `skipped` by reason (`decision`, `already_here`, `deleted`, `blocked`, `long_note`). Top-level lists hold the first 200 entries each, with full counts above. All entries have `position`. The `waiting` list adds `cardId`, `undecided` adds nothing and `failed` adds `reason`, `message` and, if confirmation failed, the saved draft’s `cardId`. Changed picture bytes give `wallet_picture_changed`. A failure leaves later rows eligible.
+- The wallet report keeps counts and card links only. Deleting a contact leaves those counts unchanged. A merge into a deleted contact fails that row.
 - Closing the browser does not stop the import. Rows and pictures remain readable, and the preview cannot expire during import. A stop or shutdown finishes the current row. The last report stays until the next run or the end of the preview. After a restart, upload again to resume. Saved cards appear as `alreadyHere`.
 
 ## Export
@@ -579,7 +582,7 @@ picture or manifest limit returns 413 `payload_too_large`.
 | POST | `/api/google/import/preview` | owner | Queue a full read of unlinked contacts. Returns a job `id` (202). |
 | GET | `/api/google/import/preview` | owner | Read the current `previewId` and file-import style `contacts` with active duplicate candidates and organization matches. |
 | POST | `/api/google/import/apply` | owner | Queue `{previewId, decisions}` using file import decisions. Omitted positions are skipped. Returns a job `id` (202). |
-| GET | `/api/google/import/jobs/:id` | owner | Read import job `status`. For `done`, check `cancelled` first. A completed preview returns `count`, including zero. An apply can stop before producing a `report`. When present, the report includes partial results and the job returns `saved` (created plus merged). The report’s `notices` identify changed and already linked rows by position. `person_stopped` means the merge preserved a stopped link. |
+| GET | `/api/google/import/jobs/:id` | owner | Read import job `status`. For `done`, check `cancelled` first. A completed preview returns `count`, including zero. An apply can stop before producing a `report`. When present, the report includes partial results and the job returns `saved` (created plus merged). The report’s `notices` identify changed and already linked rows by position. `person_stopped` means the merge preserved a stopped link. Permanent deletion removes preview candidates and replaces their IDs in saved decisions and report entries with `personId: null, reason: "deleted"`. Submitting a deleted target returns 409 `google_import_stale`. An unsaved queued merge into it fails with the same reason. |
 | POST | `/api/google/receive` | owner | Queue a receive for linked contacts. Changes wait in Review. |
 | POST | `/api/google/send` | owner | Queue a send to Google Contacts. |
 | POST | `/api/google/send-again` | owner | Resume sending for `personId` and `resourceName`. The `outcome` is `resume` for an existing Google contact or `create` for a new one next send. Use `preview: true` to check without changing the link, then pass the outcome as `expected` to reject changes with 409. |
