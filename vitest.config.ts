@@ -15,6 +15,7 @@ export default defineConfig({
 	test: {
 		include: [
 			"src/**/*.test.ts",
+			"site/src/**/*.test.ts",
 			"tools/**/*.test.ts",
 			"test/integration/**/*.test.ts",
 			"test/cli/**/*.test.ts",
