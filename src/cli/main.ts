@@ -2,6 +2,7 @@
 import { Command } from "commander";
 import { ZodError } from "zod";
 import { databaseBusyError } from "../server/db/errors.ts";
+import { startupPhase } from "../server/startup.ts";
 import { appVersion } from "../server/version.ts";
 import { aiCommands } from "./commands/ai.ts";
 import { authCommands } from "./commands/auth.ts";
@@ -20,6 +21,7 @@ import { scanDuplicatesCommand } from "./commands/scan-duplicates.ts";
 import { serveCommand } from "./commands/serve.ts";
 import { tokenCommands } from "./commands/token.ts";
 
+startupPhase("registering CLI commands");
 const program = new Command()
 	.name("mynetwork")
 	.description("My Network 我的人脈 — a private business card manager you host yourself")

@@ -1,5 +1,6 @@
 import { type Command, InvalidArgumentError } from "commander";
 import { type ConfigOverrides, loadConfig } from "../../server/config.ts";
+import { startupPhase } from "../../server/startup.ts";
 import { dataOption, out, printSetupCode } from "../common.ts";
 import { withLock } from "../lock.ts";
 
@@ -19,10 +20,14 @@ export function serveCommand(program: Command) {
 		.option("-H, --host <host>", "address to bind (default 127.0.0.1, or MYNETWORK_HOST)")
 		.addOption(dataOption())
 		.action(async (options: ConfigOverrides) => {
+			startupPhase("reading configuration and locking data directory");
 			const config = loadConfig(process.env, options);
 			await withLock(config, async () => {
+				startupPhase("loading server modules");
 				const { startServer } = await import("../../server/main.ts");
+				startupPhase("opening runtime");
 				const server = await startServer(config);
+				startupPhase("printing setup banner");
 				out(`My Network is running at ${server.localUrl}`);
 				out(`Data directory: ${config.dataDir}`);
 				if (server.setupCode !== null) printSetupCode(server.setupCode);

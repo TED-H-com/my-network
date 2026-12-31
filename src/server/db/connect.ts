@@ -8,6 +8,7 @@ import { Migrator } from "kysely/migration";
 import pg from "pg";
 import { AppError } from "../../shared/errors.ts";
 import type { AppConfig } from "../config.ts";
+import { startupPhase } from "../startup.ts";
 import { buildMigrations } from "./migrations.ts";
 import {
 	PostgresColumnTypesPlugin,
@@ -42,13 +43,16 @@ export async function openDatabase(
 	config: Pick<AppConfig, "backend" | "dataDir" | "supabase">,
 	options: OpenOptions = {},
 ): Promise<DatabaseHandle> {
+	startupPhase("opening database");
 	const handle =
 		config.backend === "supabase" && config.supabase !== null
 			? await openPostgres(config.supabase.dbUrl, config.supabase.schema)
 			: openSqlite(join(config.dataDir, "my-network.db"));
 	if (options.migrate !== false) {
 		try {
+			startupPhase("running migrations");
 			await migrateToLatest(handle);
+			startupPhase("initializing runtime services");
 		} catch (error) {
 			await handle.close();
 			throw error;
