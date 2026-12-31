@@ -716,8 +716,10 @@ If you accept a change to another detail in Review and then move a work email to
 The first manual or daily send leaves imported values unchanged in Google, even when names, phone
 numbers or notes look different here. It sends local differences such as a number kept in a merge.
 If you accept a Google deletion in Review before the first send, other email addresses, phone numbers
-and websites you kept in the merge still go to Google. For example, deleting an imported personal
-website leaves a role’s website intact even if the two URLs differ only after `#`.
+and websites you kept in the merge still go to Google. Even if a personal and a work URL differ only
+after `#`, accepting Google’s removal of the personal URL keeps the work URL. Conversely, removing the
+work URL here and sending leaves the personal URL and its Google label intact.
+If an older sync record cannot tell which detail to remove, check the proposed removal in **Review**.
 If Google changed only an email’s label, accepting the label preserves the capitalization you kept here.
 You can edit or remove these details before sending.
 
