@@ -79,6 +79,53 @@ for (const [language, undo, confirm, additions, skipped] of [
 		await expectNoHorizontalOverflow(page);
 	});
 
+	test(`undo explains how to resolve a full returning role in ${language}`, async ({
+		installation,
+		page,
+	}) => {
+		const { api } = installation;
+		const source = person(
+			{ latin: "Source" },
+			{
+				identities: [
+					identity({ latin: "Atlas" }, [], {
+						contacts: Array.from({ length: 100 }, (_, i) =>
+							contact("email", `desk${i}@example.org`),
+						),
+					}),
+					identity({ latin: "Bridge" }, [], { contacts: [contact("email", "bridge@example.org")] }),
+				],
+			},
+		);
+		const response = await api.post("/api/people", { data: { edit: source, baseUpdatedAt: null } });
+		const { id } = personDetailSchema.parse(await response.json());
+		const path = await mergeIntoKeeper(installation, id);
+		const combined = personDetailSchema.parse(await (await api.get(path)).json());
+		const edit = editFromDetail(combined);
+		const atlas = edit.identities.find((role) => role.organization.latin === "Atlas");
+		const bridge = edit.identities.find((role) => role.organization.latin === "Bridge");
+		const personal = atlas?.contacts.pop();
+		const moved = bridge?.contacts.pop();
+		if (!atlas || !personal || !moved) throw new Error("Missing merged work details");
+		edit.contacts.push(personal);
+		atlas.contacts.push(moved);
+		expect(
+			(await api.put(path, { data: { edit, baseUpdatedAt: combined.updatedAt } })).ok(),
+		).toBeTruthy();
+		await page.addInitScript((lang) => localStorage.setItem("my-network.language", lang), language);
+		await page.goto(`/people/${id}`);
+		await page.getByRole("button", { name: undo, exact: true }).click();
+		await page.getByRole("dialog").getByRole("button", { name: confirm, exact: true }).click();
+		await expect(
+			page.getByText(
+				language === "en"
+					? /Cannot undo this merge.*100 contact details per role.*Edit the merged contact.*try again/
+					: /無法取消合併.*單一身分的聯絡方式筆數.*100.*編輯合併後的聯絡人.*再試一次/,
+			),
+		).toBeVisible();
+		await expectNoHorizontalOverflow(page);
+	});
+
 	test(`the later contact merge refusal is localized in ${language}`, async ({
 		installation,
 		page,

@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { matchKey, organizationKey } from "../../shared/bilingual.ts";
-import { importOrMergeEditSchema, type PersonEdit, ROLE_LIMITS } from "../../shared/edit.ts";
+import {
+	importOrMergeEditSchema,
+	type PersonEdit,
+	personEditSchema,
+	ROLE_LIMITS,
+} from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import { hasContactDetail, hasTitleDetail, mergeNote } from "../../shared/merge-preview.ts";
@@ -950,8 +955,10 @@ async function logPersonMerge(
 }
 
 /** Validate the real result inside the transaction, after all duplicate checks and fills. */
-async function checkMergeLimits(tx: Tx, keptId: string) {
-	const result = importOrMergeEditSchema.safeParse(await snapshotPersonEdit(tx, keptId));
+async function checkMergeLimits(tx: Tx, personId: string, operation: "merge" | "undo") {
+	// Existing contacts may retain more tag links than a new merge allows.
+	const schema = operation === "undo" ? personEditSchema : importOrMergeEditSchema;
+	const result = schema.safeParse(await snapshotPersonEdit(tx, personId));
 	if (result.success) return;
 	const issue = result.error.issues[0];
 	if (issue?.code === "too_big") {
@@ -966,15 +973,26 @@ async function checkMergeLimits(tx: Tx, keptId: string) {
 					: field === "cardIds"
 						? "cards per role"
 						: String(field);
+		const details = { reason: "person_merge_limit", field, limit };
+		if (operation === "undo") {
+			throw new AppError(
+				"bad_request",
+				`Cannot undo the merge. A contact would exceed the limit for ${label} (${limit}). Edit the merged contact and try again.`,
+				{ details: { ...details, operation } },
+			);
+		}
 		throw new AppError(
 			"bad_request",
 			`The merged contact exceeds the limit for ${label} (${limit}).`,
-			{
-				details: { reason: "person_merge_limit", field, limit },
-			},
+			{ details },
 		);
 	}
-	throw new AppError("bad_request", "The merged contact cannot be saved in the editor.");
+	throw new AppError(
+		"bad_request",
+		operation === "undo"
+			? "Cannot undo the merge because a resulting contact cannot be saved in the editor."
+			: "The merged contact cannot be saved in the editor.",
+	);
 }
 
 /**
@@ -1074,7 +1092,7 @@ export async function mergePeople(
 		if (inheritedGoogleLink?.deleted_in_google) record.inheritedStoppedGoogleLink = true;
 		await writeMergedPeople(tx, record, kept, merged, at);
 		await refreshFaceQuestions(tx, at, reviewChanges);
-		await checkMergeLimits(tx, keptId);
+		await checkMergeLimits(tx, keptId, "merge");
 		for (const change of await reconcilePairs(tx, at, {
 			...pair,
 			mergeId,
@@ -2431,6 +2449,9 @@ export async function undoMergePeople(
 		await retireRoleQuestions(tx, at, record);
 		await reconcileTitleHistory(tx, record, changes, at);
 		const notices = await writeUnmergedPeople(tx, pair, kept, merged, record, at);
+		// Restoring originals can temporarily overfill a role until later additions split off.
+		await checkMergeLimits(tx, keptId, "undo");
+		await checkMergeLimits(tx, mergedId, "undo");
 		await refreshFaceQuestions(tx, at);
 		await reconcilePairs(tx, at, { ...pair, mergeId: record.mergeId, undo: true });
 		const deleted = await undoMergedGoogleContact(tx, record, at);
