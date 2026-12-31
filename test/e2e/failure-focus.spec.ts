@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import { copyFile, readFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { APIRequestContext, Locator, Page } from "@playwright/test";
 import { en } from "../../src/web/i18n/en.ts";
 import { zhTW } from "../../src/web/i18n/zh-TW.ts";
@@ -428,6 +429,87 @@ for (const language of LANGUAGES) {
 			await expect(page.locator("body")).toBeFocused();
 			await page.keyboard.press("Tab");
 			await expect(dialog.locator(":focus")).toBeVisible();
+		});
+
+		async function seedPastMonths(api: APIRequestContext, dataDir: string, months: string[]) {
+			const path = "settings/scheduled-backups";
+			await api.put(`/api/${path}`, {
+				data: { enabled: true, includePhotos: true, retentionAccepted: true, base: null },
+			});
+			const {
+				backups: [backup],
+			} = await (await api.post(`/api/${path}/run`)).json();
+			const dir = join(dataDir, "backups", "scheduled");
+			for (const suffix of ["", ".sha256"]) {
+				for (const month of months)
+					await copyFile(
+						join(dir, backup.name + suffix),
+						join(dir, `my-network-2000-${month}.zip${suffix}`),
+					);
+			}
+			expect((await api.delete(`/api/backup/scheduled/${backup.name}`)).status()).toBe(204);
+			return { path, name: backup.name };
+		}
+
+		test("scheduled backup retry returns focus even when retention keeps the count unchanged", async ({
+			page,
+			installation: { api, dataDir },
+		}) => {
+			const { path, name } = await seedPastMonths(api, dataDir, ["01", "02", "03"]);
+			await page.goto("/settings?section=storage");
+			const panel = page.getByRole("region", { name: admin.scheduled, exact: true });
+			const run = button(panel, admin.scheduledNow);
+			await rejectAction(run, `${path}/run`);
+			await enter(run);
+			await expect(panel.getByRole("link").first()).toHaveAttribute(
+				"href",
+				`/api/backup/scheduled/${name}`,
+			);
+			await expect(panel.getByRole("listitem")).toHaveCount(3);
+			expect(await alertIn(page).count()).toBe(0);
+			await expect(panel.getByRole("heading", { name: admin.scheduledStored })).toBeFocused();
+		});
+
+		test("scheduled backup shows only the latest run or deletion failure", async ({
+			page,
+			installation: { api, dataDir },
+		}) => {
+			const { path } = await seedPastMonths(api, dataDir, ["01"]);
+			await page.goto("/settings?section=storage");
+			const panel = page.getByRole("region", { name: admin.scheduled, exact: true });
+			const run = button(panel, admin.scheduledNow);
+			await alternate(
+				[run, `${path}/run`],
+				[panel.getByRole("listitem").getByRole("button"), "backup/scheduled/*", true],
+			);
+			expect(await panel.getByRole("status").innerText()).toBe("");
+			const gateOpen = gate();
+			const url = `**/api/${path}/run`;
+			await page.route(
+				url,
+				async (route) => {
+					await gateOpen.promise;
+					await route.continue();
+				},
+				{ times: 1 },
+			);
+			const pending = page.waitForRequest(url);
+			const link = panel.getByRole("link").last();
+			try {
+				// A touch activation can start with no focused control. Focus should
+				// stay put until the action finishes or the owner chooses a target.
+				await alertIn(page).blur();
+				await run.evaluate((el: HTMLButtonElement) => el.click());
+				await pending;
+				await expect(run).toBeDisabled();
+				await expect(alertIn(page)).toHaveCount(0);
+				expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+				await link.focus();
+			} finally {
+				gateOpen.resolve();
+			}
+			await expect(panel.getByRole("listitem")).toHaveCount(2);
+			await expect(link).toBeFocused();
 		});
 
 		test("calendar creation and disabling", async ({ page, installation: { api } }) => {

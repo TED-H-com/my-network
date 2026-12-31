@@ -1,13 +1,101 @@
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { bytes, formatMonth } from "../../src/web/i18n/format.ts";
 import { setUiLanguage } from "./support/a11y.ts";
+import { draftCard } from "./support/a11y-seed.ts";
 import { expect, test } from "./support/fixtures.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 
 for (const language of ["en", "zh-TW"] as const) {
 	const en = language === "en";
 	const path = "/api/settings/scheduled-backups";
+	test(`confirms replacing photos and reports damage in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		await setUiLanguage(page, language);
+		await draftCard(installation);
+		const { api, dataDir } = installation;
+		const settings = { enabled: true, includePhotos: true, retentionAccepted: true, base: null };
+		expect((await api.put(path, { data: settings })).status()).toBe(200);
+		const {
+			backups: [backup],
+		} = await (await api.post(`${path}/run`)).json();
+		const file = join(dataDir, "backups", "scheduled", backup.name);
+		const original = await readFile(file);
+		expect((await api.put(path, { data: { ...settings, includePhotos: false } })).status()).toBe(
+			200,
+		);
+		await page.goto("/settings?section=storage");
+		const panel = page.getByRole("region", {
+			name: en ? "Scheduled backups" : "定期備份",
+			exact: true,
+		});
+		const run = panel.getByRole("button", { name: en ? "Back up now" : "立即備份" });
+		const month = formatMonth(backup.period, language);
+		await run.press("Enter");
+		const dialog = page.getByRole("dialog");
+		await expect(dialog).toContainText(month);
+		await expect(dialog).toContainText(bytes(original.length));
+		await expect(dialog).toContainText(en ? "contains photos" : "包含照片");
+		await expect(dialog).toContainText(en ? "without photos" : "不含照片");
+		await expectNoHorizontalOverflow(page);
+		await dialog.getByRole("button", { name: en ? "Cancel" : "取消" }).click();
+		await expect(run).toBeFocused();
+		expect(await readFile(file)).toEqual(original);
+		await run.press("Enter");
+		const replace = dialog.getByRole("button", { name: en ? "Replace" : "取代", exact: true });
+		const response = page.waitForResponse((r) => r.url().endsWith(`${path}/run`));
+		await replace.press("Enter");
+		expect((await response).status()).toBe(200);
+		const {
+			backups: [updated],
+		} = await (await response).json();
+		expect(updated.hasPhotos).toBe(false);
+		await expect(
+			panel.getByRole("heading", { name: en ? "Backups on this server" : "伺服器上的備份" }),
+		).toBeFocused();
+		const withoutPhotos = await readFile(file);
+		expect(withoutPhotos).not.toEqual(original);
+		await expect(panel.getByRole("figure")).toHaveAttribute(
+			"aria-label",
+			`SHA-256 ${updated.sha256}`,
+		);
+		await run.press("Enter");
+		await expect(dialog).toContainText(en ? "contains no photos" : "不含照片");
+		// A different session replaces the file while this dialog is open.
+		const other = await api.post(`${path}/run`, {
+			data: {
+				replace: {
+					period: updated.period,
+					sha256: updated.sha256,
+					enabled: true,
+					includePhotos: false,
+				},
+			},
+		});
+		expect(other.status()).toBe(200);
+		const {
+			backups: [newest],
+		} = await other.json();
+		expect(newest.sha256).not.toBe(updated.sha256);
+		const stale = page.waitForResponse((r) => r.url().endsWith(`${path}/run`));
+		await replace.press("Enter");
+		expect((await stale).status()).toBe(409);
+		await expect(panel.getByRole("alert")).toContainText(
+			en ? "backup or settings changed" : "備份或設定已變更",
+		);
+		await expect(panel.getByRole("figure")).toHaveAttribute(
+			"aria-label",
+			`SHA-256 ${newest.sha256}`,
+		);
+		await writeFile(file, original);
+		await page.reload();
+		await expect(panel).toContainText(en ? `Damaged backup for ${month}` : `${month} 的備份已損毀`);
+		await expect(panel.getByRole("link")).toHaveCount(0);
+		await expectNoHorizontalOverflow(page);
+	});
 	test(`reviews a stale schedule, applies mine and reports a failed run in ${language}`, async ({
 		page,
 		installation,
@@ -117,6 +205,11 @@ for (const language of ["en", "zh-TW"] as const) {
 				: "要還原時，先下載備份，再到「匯出與備份」使用還原。",
 		);
 		await expectNoHorizontalOverflow(page);
+		for (const control of [row.getByRole("link"), row.getByRole("button")]) {
+			const rect = await control.boundingBox();
+			expect(rect?.width).toBeGreaterThanOrEqual(44);
+			expect(rect?.height).toBeGreaterThanOrEqual(44);
+		}
 		const pending = page.waitForEvent("download");
 		await row.getByRole("link", { name: en ? /Download/ : /下載/ }).click();
 		const download = await pending;

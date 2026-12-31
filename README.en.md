@@ -401,7 +401,10 @@ when available and the current upload limit.
 **Scheduled backups.** Off by default. The owner must accept the retention rule before enabling them.
 Once per calendar month in the installation time zone, the server stores `my-network-YYYY-MM.zip` and its
 whole-file checksum `my-network-YYYY-MM.zip.sha256` in `<data>/backups/scheduled/`. Once a fourth backup is
-complete and checked, only the newest three months are kept. A month the server was off for is skipped.
+complete and checked, the server keeps the newest three verified months. A month the server was off for is skipped.
+The server checks the ZIP against its checksum. It reports and keeps damaged files separately, and the next
+scheduled run makes a fresh backup if this month’s copy is damaged. **Back up now** asks before replacing
+this month’s verified backup and shows its month, size and whether it contains photos.
 If an automatic backup fails for a reason other than server shutdown, the server waits 24 hours before
 retrying, but you can use **Back up now** at any time.
 Turning this off keeps existing backups. Manual downloads are unaffected. To restore, download a backup,

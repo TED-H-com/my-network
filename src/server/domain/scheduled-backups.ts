@@ -2,6 +2,7 @@ import { AppError, badRequest, notFound } from "../../shared/errors.ts";
 import { localDate } from "../../shared/ids.ts";
 import {
 	type ScheduledInput,
+	type ScheduledReplacement,
 	type ScheduledStatus,
 	scheduledAttempt,
 	scheduledFailure,
@@ -13,6 +14,7 @@ import {
 	listPairs,
 	pair,
 	readAttempt,
+	recoverPublications,
 	removePair,
 	type StoredAttempt,
 	saveAttempt,
@@ -38,6 +40,12 @@ function busy() {
 	});
 }
 
+function changed() {
+	return new AppError("conflict", "The scheduled backup or its settings changed.", {
+		details: { reason: "scheduled_backup_changed" },
+	});
+}
+
 function failureReason(error: unknown, signal: AbortSignal) {
 	if (signal.aborted) return "stopped";
 	return diskFull(error) ? "no_space" : "failed";
@@ -60,21 +68,23 @@ function createSchedule(ctx: AppContext) {
 		if (stored && (!lastAttempt || stored.at > lastAttempt.at)) lastAttempt = stored;
 	}
 
+	const period = (now: Date) => localDate(ctx.config.timeZone, now).slice(0, 7);
+
 	async function status(): Promise<ScheduledStatus> {
 		const settings = await readSetting(ctx.db, "scheduledBackups");
 		const dir = await directory(ctx);
 		await loadAttempt(dir);
 		return {
 			...settings,
-			backups: dir ? await listPairs(dir) : [],
+			currentPeriod: period(ctx.now()),
+			...(dir ? await listPairs(ctx, dir) : { backups: [], damaged: [] }),
 			...(lastAttempt && { lastAttempt: scheduledAttempt.parse(lastAttempt) }),
 			...(nextCheckAt && { nextCheckAt }),
 		};
 	}
 
-	async function attempt(manual: boolean) {
-		const settings = await readSetting(ctx.db, "scheduledBackups");
-		if (!settings.enabled) {
+	async function attempt(manual: boolean, replace: ScheduledReplacement) {
+		if (!replace && !(await readSetting(ctx.db, "scheduledBackups")).enabled) {
 			if (manual)
 				throw new AppError("not_configured", "Scheduled backups are off.", {
 					details: { reason: "scheduled_backup_off" },
@@ -82,16 +92,13 @@ function createSchedule(ctx: AppContext) {
 			return;
 		}
 		const now = ctx.now();
-		const name = `my-network-${localDate(ctx.config.timeZone, now).slice(0, 7)}.zip`;
+		const name = `my-network-${period(now)}.zip`;
 		const at = now.toISOString();
 		const removed: string[] = [];
 		let result: StoredAttempt | undefined;
 		let dir: string | undefined;
 		let lock: Awaited<ReturnType<typeof takeLock>>;
 		try {
-			await loadAttempt(await directory(ctx));
-			const failedAt = automaticFailure(lastAttempt);
-			if (!manual && failedAt && now.getTime() - Date.parse(failedAt) < 24 * 60 * 60_000) return;
 			dir = await directory(ctx, true);
 			if (!dir) throw new AppError("internal", scheduledFailure);
 			lock = await takeLock(ctx, dir);
@@ -99,15 +106,51 @@ function createSchedule(ctx: AppContext) {
 				if (manual) throw busy();
 				return;
 			}
-			if (!manual && (await pair(dir, name))) return;
-			await writePair(ctx, dir, name, settings.includePhotos, shutdown.signal, lock.owned);
-			for (const item of (await listPairs(dir)).slice(3)) {
-				await removePair(dir, item.name);
+			await recoverPublications(dir, shutdown.signal);
+			await loadAttempt(dir);
+			const failedAt = automaticFailure(lastAttempt);
+			if (!manual && failedAt && now.getTime() - Date.parse(failedAt) < 24 * 60 * 60_000) return;
+			const current = await pair(ctx, dir, name, shutdown.signal);
+			if (!manual && current) return;
+			const settings = await readSetting(ctx.db, "scheduledBackups");
+			if (!settings.enabled) {
+				if (manual) throw changed();
+				return;
+			}
+			if (
+				replace
+					? replace.sha256 !== current?.sha256 ||
+						replace.period !== period(now) ||
+						replace.enabled !== settings.enabled ||
+						replace.includePhotos !== settings.includePhotos
+					: current
+			)
+				throw changed();
+
+			await writePair(ctx, dir, name, {
+				includePhotos: settings.includePhotos,
+				signal: shutdown.signal,
+				owned: lock.owned,
+				replacing: !!current,
+				async checkSettings() {
+					const latest = await readSetting(ctx.db, "scheduledBackups");
+					if (!latest.enabled || latest.includePhotos !== settings.includePhotos) throw changed();
+				},
+			});
+			const { backups } = await listPairs(ctx, dir, shutdown.signal);
+			if (!backups.some((item) => item.name === name))
+				throw new AppError("internal", scheduledFailure);
+			for (const item of backups.slice(3)) {
+				await removePair(ctx, dir, item.name, lock.owned);
 				removed.push(item.period);
 			}
 			result = { at, outcome: "ok", removed };
 		} catch (error) {
-			if (error instanceof AppError && error.details?.reason === "scheduled_backup_busy")
+			if (
+				error instanceof AppError &&
+				(error.details?.reason === "scheduled_backup_busy" ||
+					error.details?.reason === "scheduled_backup_changed")
+			)
 				throw error;
 			result = {
 				at,
@@ -147,25 +190,25 @@ function createSchedule(ctx: AppContext) {
 		return active;
 	}
 
-	function run(manual = false) {
-		return exclusive(() => attempt(manual), manual);
+	function run(manual = false, replace?: ScheduledReplacement) {
+		return exclusive(() => attempt(manual, replace), manual);
 	}
 
 	function remove(name: string) {
 		return exclusive(async () => {
 			const dir = await directory(ctx);
-			if (!dir || !(await pair(dir, name))) throw notFound("Scheduled backup");
+			if (!dir) throw notFound("Scheduled backup");
 			const lock = await takeLock(ctx, dir);
 			if (!lock) throw busy();
 			try {
-				await removePair(dir, name);
+				await removePair(ctx, dir, name, lock.owned);
 			} finally {
 				await lock.release();
 			}
 		}, true);
 	}
 
-	function start(initial = 10 * 60_000, interval = 60 * 60_000) {
+	async function start(initial = 10 * 60_000, interval = 60 * 60_000) {
 		function schedule(delay: number) {
 			nextCheckAt = new Date(ctx.now().getTime() + delay).toISOString();
 			timer = setTimeout(() => {
@@ -174,6 +217,17 @@ function createSchedule(ctx: AppContext) {
 			}, delay).unref();
 		}
 		schedule(initial);
+		await exclusive(async () => {
+			const dir = await directory(ctx);
+			if (!dir) return;
+			const lock = await takeLock(ctx, dir);
+			if (!lock) return;
+			try {
+				await recoverPublications(dir, shutdown.signal);
+			} finally {
+				await lock.release();
+			}
+		}, false).catch(() => ctx.log.warn("Could not recover scheduled backups"));
 	}
 	async function stop() {
 		clearTimeout(timer);
