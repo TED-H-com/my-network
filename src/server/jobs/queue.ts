@@ -70,6 +70,47 @@ export function toJob(row: JobTable): Job {
 	};
 }
 
+function jobRow(at: string, job: NewJob): JobTable {
+	return {
+		id: newId(),
+		kind: job.kind,
+		payload_json: JSON.stringify(job.payload ?? null),
+		status: "queued",
+		attempts: 0,
+		max_attempts: job.maxAttempts ?? 3,
+		run_after: job.runAfter ?? at,
+		locked_by: null,
+		locked_until: null,
+		last_error: "",
+		result_json: null,
+		dedupe_key: job.dedupeKey ?? null,
+		after_job_id: job.afterJobId ?? null,
+		created_at: at,
+		updated_at: at,
+		finished_at: null,
+	};
+}
+
+/** Insert a bounded batch, reporting only keys that acquired a new active job. */
+export async function enqueueNewJobs(
+	db: Queryable,
+	at: string,
+	jobs: (NewJob & { dedupeKey: string })[],
+) {
+	const inserted = await db
+		.insertInto("job")
+		.values(jobs.map((job) => jobRow(at, job)))
+		.onConflict((conflict) =>
+			conflict
+				.column("dedupe_key")
+				.where(sql<boolean>`status in ('queued', 'running')`)
+				.doNothing(),
+		)
+		.returning("dedupe_key")
+		.execute();
+	return new Set(inserted.map((row) => row.dedupe_key));
+}
+
 /**
  * Adds a job. With a `dedupeKey`, a job of that key that is still waiting or running is returned
  * instead of adding a second one (`created: false`); the unique index makes this hold even when
@@ -81,27 +122,10 @@ export async function enqueueJob(
 	job: NewJob,
 ): Promise<{ id: string; created: boolean }> {
 	await requireNoRestore(db);
-	const id = newId();
+	const row = jobRow(at, job);
 	const inserted = await db
 		.insertInto("job")
-		.values({
-			id,
-			kind: job.kind,
-			payload_json: JSON.stringify(job.payload ?? null),
-			status: "queued",
-			attempts: 0,
-			max_attempts: job.maxAttempts ?? 3,
-			run_after: job.runAfter ?? at,
-			locked_by: null,
-			locked_until: null,
-			last_error: "",
-			result_json: null,
-			dedupe_key: job.dedupeKey ?? null,
-			after_job_id: job.afterJobId ?? null,
-			created_at: at,
-			updated_at: at,
-			finished_at: null,
-		})
+		.values(row)
 		// Match job_dedupe_active_idx. Return the winner in the same statement:
 		// by a second SELECT it could already have finished and released the key.
 		.onConflict((conflict) =>
@@ -112,7 +136,7 @@ export async function enqueueJob(
 		)
 		.returning("id")
 		.executeTakeFirstOrThrow();
-	return { id: inserted.id, created: inserted.id === id };
+	return { id: inserted.id, created: inserted.id === row.id };
 }
 
 export interface ClaimOptions {

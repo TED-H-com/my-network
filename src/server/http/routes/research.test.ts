@@ -9,6 +9,7 @@ import {
 	relationship,
 } from "../../../../test/helpers/drafts.ts";
 import { signedInApp, type TestClient } from "../../../../test/helpers/http.ts";
+import { person as personEdit } from "../../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/runtime.ts";
 import { MOCK_API_KEY, type MockStep } from "../../../../tools/mock-upstream/server.ts";
 import { held, useMockUpstream as mockUpstream } from "../../../../tools/mock-upstream/testkit.ts";
@@ -28,6 +29,7 @@ import { createCardWithDraft } from "../../domain/cards.ts";
 import { confirmCard } from "../../domain/confirm.ts";
 import { deleteCard, deletePerson } from "../../domain/lifecycle.ts";
 import { mergePeople } from "../../domain/merge.ts";
+import { savePerson } from "../../domain/people.ts";
 import { cardJobHandlers, createCardWork } from "../../domain/pipeline.ts";
 import { listResearch, runResearch } from "../../domain/research.ts";
 import { readSetting, saveAiSettings, writeSetting } from "../../domain/settings.ts";
@@ -539,21 +541,85 @@ it("removes versions on card deletion", async () => {
 	await deleteCard(runtime.ctx, cardId, "owner");
 	expect(await rows()).toEqual([]);
 });
-it("erases versions even when keeping cards and ignores a late answer", async () => {
+it("erases queued research with the contact without sending it", async () => {
+	const { ctx } = runtime;
 	await enable();
-	await run();
+	const job = await queue();
+	expect((await getJob(ctx.db, job)).payload).toMatchObject({ personId });
+	await deletePerson(ctx, personId, { deleteCards: true }, "owner");
+	expect(JSON.stringify(await ctx.db.selectFrom("job").selectAll().execute())).not.toContain(
+		personId,
+	);
+	await drain();
+	expect(mock().control.requests).toHaveLength(0);
+});
+
+it("keeps unrelated research even if its model name contains the erased ID", async () => {
+	const { ctx } = runtime;
+	const other = await savePerson(
+		ctx,
+		null,
+		{
+			baseUpdatedAt: null,
+			edit: personEdit({ latin: "Fern Fiction" }),
+		},
+		"owner",
+	);
+	await saveAiSettings(ctx, {
+		provider: "anthropic",
+		model: `model-${other.id}`,
+		baseUrl: mock().url,
+		apiKey: MOCK_API_KEY,
+	});
+	await enable();
+	const id = await queue();
+	const before = await getJob(ctx.db, id);
+	expect(before.payload).toMatchObject({ personId, model: `model-${other.id}` });
+	await deletePerson(ctx, other.id, { deleteCards: false }, "owner");
+	await expect(getJob(ctx.db, id)).resolves.toEqual(before);
+	await drain();
+	expect(await versions()).toMatchObject([{ id, status: "done" }]);
+});
+
+it("erases versions and research jobs even when keeping cards and ignores a late answer", async () => {
+	await enable();
+	const completed = await run();
 	const { control } = mock();
 	expect(await rows()).toHaveLength(1);
 	control.enqueue({ hold: "erase" });
-	await queue();
+	const running = await queue();
+	const { db } = runtime.ctx;
+	const jobs = () =>
+		db.selectFrom("job").selectAll().where("id", "in", [completed, running]).execute();
 	const work = drain();
 	try {
 		await held(control, "erase");
+		expect((await jobs()).map((job) => JSON.parse(job.payload_json).personId)).toEqual([
+			personId,
+			personId,
+		]);
 		await deletePerson(runtime.ctx, personId, { deleteCards: false }, "owner");
+		expect(JSON.stringify(await jobs())).not.toContain(personId);
+		expect(await jobs()).toEqual([
+			expect.objectContaining({
+				id: running,
+				status: "done",
+				locked_by: null,
+				locked_until: null,
+				dedupe_key: null,
+				finished_at: expect.any(String),
+			}),
+		]);
+		expect(await listed()).toEqual({ items: [] });
 	} finally {
 		control.release("erase");
 		await work;
 	}
+	expect(await getJob(db, running)).toMatchObject({
+		status: "done",
+		result: "cancelled",
+		payload: null,
+	});
 	expect(await rows()).toEqual([]);
 	expect(await versions()).toEqual([]);
 });

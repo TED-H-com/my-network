@@ -23,7 +23,7 @@ import type { Logger } from "../log.ts";
 import { createCard } from "./cards.ts";
 import { confirmCard } from "./confirm.ts";
 import { archivePerson, deletePerson } from "./lifecycle.ts";
-import { mergePeople } from "./merge.ts";
+import { mergePeople, undoMergePeople } from "./merge.ts";
 import { getPerson, savePerson } from "./people.ts";
 import { type CardWork, createCardWork } from "./pipeline.ts";
 import { askReviewItem, listReviewItems, reviewQuerySchema } from "./review.ts";
@@ -801,8 +801,15 @@ describe("suggesting tags in the background", () => {
 	it("drops the request for someone erased or archived while they waited", async () => {
 		const running = await open();
 		const [erased, archived, merged, kept] = [await add(), await add(), await add(), await add()];
+		mock().control.enqueue({ value: suggested(["region", "台北"]) });
+		await queueTagSuggestions(ctx, [erased]);
+		await running.idle();
+		expect(await jobs()).toMatchObject([{ status: "done", key: tagJobKey(erased) }]);
 		await queueTagSuggestions(ctx, [erased, archived, merged]);
+		const others = (await jobs()).filter((job) => job.key !== tagJobKey(erased));
 		await deletePerson(ctx, erased, { deleteCards: true }, "owner");
+		expect(await jobs()).toEqual(others);
+		expect(await tagSuggestionStatus(ctx.db)).toEqual({ waiting: 2, failedCount: 0, failed: [] });
 		await archivePerson(ctx, archived, "owner");
 		await mergePeople(ctx, kept, merged, "owner");
 		mock().control.enqueue({ value: suggested(["region", "台北"]) });
@@ -815,10 +822,69 @@ describe("suggesting tags in the background", () => {
 			// Merged into someone: the question is asked about the one who was kept.
 			["done", { suggested: 1 }],
 		]);
-		expect(mock().control.requests).toHaveLength(1);
+		expect(mock().control.requests).toHaveLength(2);
 		expect((await questions()).map((item) => item.personId)).toEqual([kept]);
 		expect(await tagSuggestionStatus(ctx.db)).toEqual({ waiting: 0, failedCount: 0, failed: [] });
 	});
+
+	it.each([
+		{ queued: "source", remove: false },
+		{ queued: "source", remove: true },
+		{ queued: "keeper", remove: true },
+	])(
+		"discards a late suggestion after undo (queued $queued, deleted source $remove)",
+		async ({ queued, remove }) => {
+			const running = await open();
+			// Exercise the two checks independently. For a request on the source,
+			// the keeper's current role is the only one shown before and after undo.
+			const source = await add(
+				person(
+					{ latin: "Orchid Fiction" },
+					{
+						identities: [
+							identity({ latin: "Fictional Orbit" }, [], { isCurrent: queued === "keeper" }),
+						],
+					},
+				),
+			);
+			const keeper = await add(
+				person(
+					{ latin: "Quartz Fiction" },
+					{
+						identities: [identity({ latin: "Fictional Quartz" }, [])],
+					},
+				),
+			);
+			const { control } = mock();
+			const requested = queued === "source" ? source : keeper;
+			await queueTagSuggestions(ctx, [requested]);
+			await mergePeople(ctx, keeper, source, "owner");
+			control.enqueue({ hold: "merged", value: suggested(["region", "台北"]) });
+			await running.start();
+			try {
+				await held(control, "merged");
+				expect(await jobs()).toMatchObject([{ status: "running", key: tagJobKey(requested) }]);
+				await undoMergePeople(ctx, source, "owner");
+				if (remove) {
+					await deletePerson(ctx, source, { deleteCards: false }, "owner");
+					expect(JSON.stringify(await jobs())).not.toContain(source);
+					expect(await tagSuggestionStatus(ctx.db)).toEqual({
+						waiting: queued === "source" ? 0 : 1,
+						failedCount: 0,
+						failed: [],
+					});
+				}
+			} finally {
+				control.release("merged");
+				await running.idle();
+			}
+			expect(await questions()).toEqual([]);
+			if (remove && queued === "source")
+				expect(await jobs()).toMatchObject([
+					{ status: "done", payload: null, key: null, result: "cancelled" },
+				]);
+		},
+	);
 
 	it("tries again after a provider's bad moment", async () => {
 		const running = await open();

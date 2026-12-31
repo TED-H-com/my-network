@@ -182,7 +182,7 @@ export function walletPage(
 	file: Source,
 	offset = 0,
 	size: number = WALLET.page,
-	only?: "undecided",
+	only?: "undecided" | ReadonlySet<number>,
 ) {
 	return readTransaction(db, async (db) => {
 		const end = offset + size;
@@ -197,8 +197,12 @@ export function walletPage(
 		});
 		// Only contact-only records can be undecided. Include them across the file for
 		// the count, but look up picture matches only when displaying those rows.
+		const selected = only && only !== "undecided" ? only : undefined;
+		const selectedPage = selected ? new Set([...selected].slice(offset, end)) : undefined;
 		const lookup = projection.filter(
-			(_, i) => file.rows[i]?.contactOnly || (!only && i >= offset && i < end),
+			({ position }, i) =>
+				file.rows[i]?.contactOnly ||
+				(selectedPage ? selectedPage.has(position) : !only && i >= offset && i < end),
 		);
 		const contacts = await previewInSnapshot(db, lookup, projection);
 		const byPosition = new Map(contacts.map((contact) => [contact.position, contact]));
@@ -218,9 +222,10 @@ export function walletPage(
 						)
 					: null;
 			if (suggestion === "undecided") summary.undecided++;
-			if (only && suggestion !== only) return [];
+			if (only === "undecided" && suggestion !== only) return [];
 			const index = only ? summary.undecided - 1 : i;
-			if (index < offset || index >= end) return [];
+			if (selectedPage ? !selectedPage.has(row.position) : index < offset || index >= end)
+				return [];
 			const { familyName, givenName, ...visible } = row;
 			return {
 				...visible,
@@ -232,7 +237,7 @@ export function walletPage(
 				duplicatePosition: contact.duplicatePosition,
 			};
 		});
-		const total = only ? summary.undecided : summary.total;
+		const total = selected?.size ?? (only ? summary.undecided : summary.total);
 		return { summary, rows, nextCursor: end < total ? String(end) : null };
 	});
 }

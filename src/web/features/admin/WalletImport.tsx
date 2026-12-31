@@ -29,6 +29,7 @@ function ImportSession({ retry, retrying }: { retrying: boolean; retry: () => vo
 	const confirm = useConfirm();
 	const [preview, setPreview] = useState<WalletPreview | null>();
 	const [onlyUndecided, setOnlyUndecided] = useState(false);
+	const [retryRun, setRetryRun] = useState<number>();
 	const [status, setStatus] = useState<WalletStatus>();
 	// The report the owner left to look at the rows. Any newer status closes the rows again.
 	const [reviewed, setReviewed] = useState<WalletStatus>();
@@ -57,6 +58,9 @@ function ImportSession({ retry, retrying }: { retrying: boolean; retry: () => vo
 	// What belonged to a preview goes with it.
 	const forget = useCallback(() => {
 		setStatus(undefined);
+		setReviewed(undefined);
+		setLanding(undefined);
+		setRetryRun(undefined);
 		setOnlyUndecided(false);
 		setChoices(new Map());
 		setRest("suggested");
@@ -122,6 +126,15 @@ function ImportSession({ retry, retrying }: { retrying: boolean; retry: () => vo
 		};
 	}, [preview, view, busy, fail]);
 
+	function latest(next: WalletStatus) {
+		if (next.run !== status?.run) {
+			setReviewed(undefined);
+			setLanding(undefined);
+			setRetryRun(undefined);
+			setChoices(new Map());
+		}
+		setStatus(next);
+	}
 	async function run(action: () => Promise<void>) {
 		setBusy(true);
 		setFailure(undefined);
@@ -131,7 +144,8 @@ function ImportSession({ retry, retrying }: { retrying: boolean; retry: () => vo
 			if (err instanceof Error && err.name !== "AbortError") {
 				fail(err, false);
 				// An import started in another tab or on another device owns this preview. Show it.
-				if (preview && importRunning(err)) await wallet.status(preview).then(setStatus, () => {});
+				if (preview && importRunning(err))
+					await wallet.status(preview).then(latest, (error) => fail(error));
 			}
 		} finally {
 			setBusy(false);
@@ -171,10 +185,13 @@ function ImportSession({ retry, retrying }: { retrying: boolean; retry: () => vo
 			forget();
 		});
 	}
-	function read(cursor: string, append: boolean, filtered = false) {
+	function read(cursor: string, append: boolean, filtered = false, retry?: number) {
 		if (!preview) return;
 		void run(async () => {
-			const page = await wallet.rows(preview, cursor, filtered);
+			const page = await wallet.rows(preview, cursor, filtered, retry);
+			if (retryRun !== retry) setChoices(new Map());
+			setRetryRun(retry);
+			if (retry !== undefined) setRest("skip");
 			setOnlyUndecided(filtered);
 			setPreview({
 				...preview,
@@ -185,22 +202,27 @@ function ImportSession({ retry, retrying }: { retrying: boolean; retry: () => vo
 			setReviewed(status);
 		});
 	}
+	async function review(position: number, unsaved = false) {
+		if (unsaved !== (retryRun !== undefined) && !(await clear(t("wallet.review")))) return;
+		read(String(position - 1), false, false, unsaved ? status?.run : undefined);
+	}
 	// The report is read again, never shown from memory: another import may have run since.
 	function report() {
 		if (!preview) return;
-		void run(async () => setStatus(await wallet.status(preview)));
+		void run(async () => latest(await wallet.status(preview)));
 	}
 	async function start() {
 		if (!preview) return;
 		const description = joinSentences(
-			t("wallet.confirm", { count: preview.summary.new, choices: choices.size }),
+			retryRun !== undefined
+				? t("wallet.retryConfirm", { choices: choices.size })
+				: t("wallet.confirm", { count: preview.summary.new, choices: choices.size }),
 			t(rest === "skip" ? "wallet.leave" : "wallet.follow"),
 			t("wallet.excluded"),
 		);
 		if (await confirm({ title: t("wallet.start"), description }))
 			await run(async () => {
-				setStatus(await wallet.start(preview, rest, [...choices.values()]));
-				setChoices(new Map());
+				latest(await wallet.start(preview, rest, [...choices.values()], retryRun));
 			});
 	}
 	const stale =
@@ -256,7 +278,8 @@ function ImportSession({ retry, retrying }: { retrying: boolean; retry: () => vo
 					stale={stale}
 					noteChoice={preview.requiresNoteChoice && options.longNotes === null}
 					busy={busy}
-					read={read}
+					read={(cursor, append, filtered) => read(cursor, append, filtered, retryRun)}
+					unsaved={retryRun !== undefined}
 					onlyUndecided={onlyUndecided}
 					landing={landing}
 					missing={missing}
@@ -296,11 +319,14 @@ function ImportSession({ retry, retrying }: { retrying: boolean; retry: () => vo
 					</Button>
 				</>
 			)}
-			{status && view === "results" && (
+			{preview && status && view === "results" && (
 				<WalletResults
 					status={status}
 					busy={busy}
-					review={(position) => read(String(position - 1), false)}
+					review={review}
+					page={(cursor) =>
+						run(async () => latest(await wallet.failures(preview, status.run, cursor)))
+					}
 					finish={remove}
 				/>
 			)}

@@ -54,11 +54,38 @@ async function erasePreview(db: Queryable, personId: string, pattern: string) {
 	}
 }
 
-async function eraseJobs(db: Queryable, personId: string, pattern: string) {
+async function erasePersonalJob(db: Queryable, id: string, at: string) {
+	// A worker can claim a queued job independently of the writer lock. Test
+	// the status on the delete itself, then revoke any outstanding claim like
+	// a cancelled duplicate scan. Late completion, retry and release will lose.
+	const removed = await db
+		.deleteFrom("job")
+		.where("id", "=", id)
+		.where("status", "!=", "running")
+		.executeTakeFirst();
+	if (removed.numDeletedRows) return;
+	await db
+		.updateTable("job")
+		.set({
+			status: "done",
+			payload_json: "null",
+			result_json: JSON.stringify("cancelled"),
+			dedupe_key: null,
+			locked_by: null,
+			locked_until: null,
+			last_error: "",
+			updated_at: at,
+			finished_at: at,
+		})
+		.where("id", "=", id)
+		.execute();
+}
+
+async function eraseJobs(db: Queryable, personId: string, pattern: string, at: string) {
 	const jobs = await db
 		.selectFrom("job")
 		.select(["id", "kind", "payload_json", "result_json"])
-		.where("kind", "in", ["google_import", "tags.suggest"])
+		.where("kind", "in", ["google_import", "tags.suggest", "card.research"])
 		.where((eb) =>
 			eb.or([likeEscaped("payload_json", pattern), likeEscaped("result_json", pattern)]),
 		)
@@ -66,10 +93,18 @@ async function eraseJobs(db: Queryable, personId: string, pattern: string) {
 	for (const job of jobs) {
 		const payload = JSON.parse(job.payload_json);
 		const result = job.result_json && JSON.parse(job.result_json);
-		if (job.kind === "tags.suggest") {
-			// Single-person jobs also carry the ID in their deduplication key.
-			if (payload.personId === personId || result?.personId === personId)
-				await db.deleteFrom("job").where("id", "=", job.id).execute();
+		if (job.kind !== "google_import") {
+			if (payload.personId === personId) await erasePersonalJob(db, job.id, at);
+			else if (result?.personId === personId) {
+				// Older tag jobs recorded the keeper after a merge. The original
+				// request and its count can still belong to a surviving contact.
+				delete result.personId;
+				await db
+					.updateTable("job")
+					.set({ result_json: JSON.stringify(result) })
+					.where("id", "=", job.id)
+					.execute();
+			}
 			continue;
 		}
 		// A preview has null payload and a cancelled job has the string "cancel".
@@ -96,10 +131,10 @@ async function eraseJobs(db: Queryable, personId: string, pattern: string) {
 }
 
 /** Called inside the purge transaction, after merge provenance has been used. */
-export async function erasePersonReferences(db: Queryable, personId: string) {
+export async function erasePersonReferences(db: Queryable, personId: string, at: string) {
 	const pattern = containsPattern(personId);
 	await erasePreview(db, personId, pattern);
-	await eraseJobs(db, personId, pattern);
+	await eraseJobs(db, personId, pattern, at);
 	const changes = await db
 		.selectFrom("change_log")
 		.select(["id", "before_json", "after_json"])

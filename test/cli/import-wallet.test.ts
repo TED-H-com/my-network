@@ -8,7 +8,7 @@ import { getPerson } from "../../src/server/domain/people.ts";
 import { startServer } from "../../src/server/main.ts";
 import { cliDir, cliEnv, cliStorage } from "../helpers/cli.ts";
 import { createTestRuntime, TEST_DIALECT, type TestRuntime } from "../helpers/runtime.ts";
-import { refuseWalletContacts, walletZip } from "../helpers/wallet.ts";
+import { mixedWalletFailures, refuseWalletContacts, walletZip } from "../helpers/wallet.ts";
 
 vi.setConfig({ testTimeout: 120000 });
 let runtime: TestRuntime;
@@ -185,5 +185,34 @@ it.skipIf(TEST_DIALECT !== "sqlite")(
 		} finally {
 			await server.close();
 		}
+	},
+);
+
+it.skipIf(TEST_DIALECT !== "sqlite")(
+	"prints all 202 failed positions and steps through the CLI",
+	async () => {
+		const file = join(dir, "failures.zip");
+		const rows = mixedWalletFailures(runtime.dataDir);
+		const image = await sharp({
+			create: { width: 160, height: 80, channels: 3, background: "blue" },
+		})
+			.png()
+			.toBuffer();
+		await writeFile(
+			file,
+			await walletZip([
+				["data.json", JSON.stringify(rows)],
+				["images/card-1.png", image],
+			]),
+		);
+		const output = await cli(file, ["--apply"], 1);
+		expect(output).toContain('"contactsCreated":1');
+		expect(output).not.toContain("Refused");
+		expect(output).not.toContain("Fictional");
+		expect(output.split("\n").filter((line) => line.startsWith("Failed #"))).toEqual([
+			...Array.from({ length: 200 }, (_, i) => `Failed #${i + 1} internal (unsaved) Nothing saved`),
+			"Failed #201 internal (draft) Draft saved",
+			"Failed #202 internal (confirmed) Contact confirmed",
+		]);
 	},
 );
