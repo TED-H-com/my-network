@@ -1,5 +1,6 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import type OpenAI from "openai";
+import { researchLimits } from "../../shared/research.ts";
 import { answerError, type FailureScope, failedAnswerError } from "./errors.ts";
 import type { Finding } from "./types.ts";
 
@@ -8,53 +9,63 @@ type Citation = { url: string; title: string | null };
 // Fail closed on an oversized envelope. In particular, never stop scanning early
 // and mistake an omitted search source list for permission to trust a citation.
 function bounds(scope: FailureScope) {
-	let entries = 512;
-	let characters = 65536;
+	let entries: number = researchLimits.entries;
+	let characters: number = researchLimits.text;
 	return {
 		list<T>(items: T[]) {
-			if (!Array.isArray(items) || items.length > entries) throw answerError(scope, "incomplete");
+			if (!Array.isArray(items)) throw answerError(scope, "incomplete");
+			if (items.length > entries) throw answerError(scope, "incomplete", "entries");
 			entries -= items.length;
 			return items;
 		},
 		text(value: string) {
-			if (typeof value !== "string" || value.length > characters)
-				throw answerError(scope, "incomplete");
+			if (typeof value !== "string") throw answerError(scope, "incomplete");
+			if (value.length > characters) throw answerError(scope, "incomplete", "text");
 			characters -= value.length;
 			return value;
 		},
 	};
 }
 
-function addFinding(
-	findings: Finding[],
-	text: string,
-	citations: Citation[],
-	evidence: Set<string> | null,
-) {
-	const fact = text.trim();
-	if (findings.length >= 12 || !fact || fact.length > 1000 || fact.includes("\0")) return;
-	const sources: Finding["sources"] = [];
-	for (const { url, title } of citations) {
-		if (
-			typeof url !== "string" ||
-			url.length > 2048 ||
-			!/^https:\/\//i.test(url) ||
-			/[\s\\]/.test(url) ||
-			url.includes("\0") ||
-			!URL.canParse(url)
-		)
-			continue;
-		const parsed = new URL(url);
-		if (parsed.username || parsed.password || (evidence !== null && !evidence.has(url))) continue;
-		if (sources.some((source) => source.url === url)) continue;
-		sources.push({
-			url,
-			title:
-				typeof title === "string" && title.length <= 2048 && !title.includes("\0") ? title : "",
-		});
-		if (sources.length === 5) break;
+function collectFindings(scope: FailureScope, evidence: Set<string>) {
+	const findings: Finding[] = [];
+	let cited = false;
+	function add(text: string, citations: Citation[]) {
+		const fact = text.trim();
+		if (!fact || !citations.length || fact.includes("\0")) return;
+		cited = true;
+		if (fact.length > researchLimits.fact) throw answerError(scope, "incomplete", "fact");
+		const sources: Finding["sources"] = [];
+		for (const { url, title } of citations) {
+			if (typeof url !== "string") continue;
+			if (url.length > researchLimits.url) throw answerError(scope, "incomplete", "url");
+			if (typeof title === "string" && title.length > researchLimits.title)
+				throw answerError(scope, "incomplete", "title");
+			// Compare the original strings. URL parsing validates safety only.
+			if (
+				!evidence.has(url) ||
+				!/^https:\/\//i.test(url) ||
+				/[\s\\]/.test(url) ||
+				url.includes("\0") ||
+				!URL.canParse(url)
+			)
+				continue;
+			const parsed = new URL(url);
+			if (parsed.username || parsed.password || sources.some((source) => source.url === url))
+				continue;
+			if (sources.length >= researchLimits.sources)
+				throw answerError(scope, "incomplete", "sources");
+			sources.push({ url, title: typeof title === "string" && !title.includes("\0") ? title : "" });
+		}
+		if (!sources.length) return;
+		if (findings.length >= researchLimits.facts) throw answerError(scope, "incomplete", "facts");
+		findings.push({ text: fact, sources });
 	}
-	if (sources.length) findings.push({ text: fact, sources });
+	function finish() {
+		if (cited && !findings.length) throw answerError(scope, "incomplete");
+		return findings;
+	}
+	return { add, finish };
 }
 
 export function claudeFindings(scope: FailureScope, message: Anthropic.Message) {
@@ -68,7 +79,7 @@ export function claudeFindings(scope: FailureScope, message: Anthropic.Message) 
 	for (const block of blocks) {
 		if (block.type !== "web_search_tool_result") continue;
 		if (!Array.isArray(block.content)) {
-			searches.error ??= block.content.error_code;
+			searches.error ??= block.content?.error_code ?? null;
 			continue;
 		}
 		searches.done++;
@@ -79,15 +90,15 @@ export function claudeFindings(scope: FailureScope, message: Anthropic.Message) 
 	// One refused search (a sixth one past max_uses, for one) costs only its own evidence.
 	// The answer fails only when no search ran at all.
 	if (searches.error !== null && !searches.done) throw failedAnswerError(scope, searches.error);
-	const findings: Finding[] = [];
+	const { add, finish } = collectFindings(scope, evidence);
 	for (const block of blocks) {
 		if (block.type !== "text") continue;
 		const citations = limit
 			.list(block.citations ?? [])
 			.filter((c) => c.type === "web_search_result_location");
-		addFinding(findings, limit.text(block.text), citations, evidence);
+		add(limit.text(block.text), citations);
 	}
-	return findings;
+	return finish();
 }
 
 type Marker = OpenAI.Responses.ResponseOutputText.URLCitation;
@@ -95,8 +106,7 @@ type Marker = OpenAI.Responses.ResponseOutputText.URLCitation;
 function paragraphs(
 	text: string,
 	markers: Marker[],
-	findings: Finding[],
-	evidence: Set<string> | null,
+	add: ReturnType<typeof collectFindings>["add"],
 ) {
 	const sorted = markers
 		.filter(
@@ -117,7 +127,7 @@ function paragraphs(
 			if (cursor < marker.start_index) fact += text.slice(cursor, marker.start_index);
 			cursor = Math.max(cursor, marker.end_index);
 		}
-		if (citations.length) addFinding(findings, fact + text.slice(cursor, end), citations, evidence);
+		if (citations.length) add(fact + text.slice(cursor, end), citations);
 	}
 	for (const gap of text.matchAll(/\r?\n(?:[ \t]*\r?\n)+/g)) {
 		paragraph(gap.index);
@@ -132,7 +142,7 @@ export function openAiFindings(scope: FailureScope, response: OpenAI.Responses.R
 	if (response.status !== "completed") throw answerError(scope, "incomplete", response.status);
 	const limit = bounds(scope);
 	const items = limit.list(response.output);
-	let evidence: Set<string> | null = null;
+	const evidence = new Set<string>();
 	const searches = { done: 0, failed: false };
 	for (const item of items) {
 		if (item.type !== "web_search_call") continue;
@@ -142,15 +152,14 @@ export function openAiFindings(scope: FailureScope, response: OpenAI.Responses.R
 		}
 		if (item.status !== "completed") throw answerError(scope, "incomplete", item.status);
 		searches.done++;
-		if (item.action.type !== "search" || item.action.sources === undefined) continue;
-		evidence ??= new Set();
+		if (item.action?.type !== "search" || item.action.sources === undefined) continue;
 		for (const source of limit.list(item.action.sources)) {
 			if (source.type === "url") evidence.add(source.url);
 		}
 	}
 	// As with Claude, a failed search fails the answer only when no search completed.
 	if (searches.failed && !searches.done) throw failedAnswerError(scope, "failed");
-	const findings: Finding[] = [];
+	const { add, finish } = collectFindings(scope, evidence);
 	for (const item of items) {
 		if (item.type !== "message" || item.phase === "commentary") continue;
 		if (item.status !== "completed") throw answerError(scope, "incomplete", item.status);
@@ -158,8 +167,8 @@ export function openAiFindings(scope: FailureScope, response: OpenAI.Responses.R
 			if (part.type === "refusal") throw answerError(scope, "refused");
 			if (part.type !== "output_text") continue;
 			const markers = limit.list(part.annotations).filter((c) => c.type === "url_citation");
-			paragraphs(limit.text(part.text), markers, findings, evidence);
+			paragraphs(limit.text(part.text), markers, add);
 		}
 	}
-	return findings;
+	return finish();
 }

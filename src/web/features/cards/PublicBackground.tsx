@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Link } from "wouter";
 import type { Bilingual } from "../../../shared/bilingual.ts";
 import type { ResearchVersion } from "../../../shared/research.ts";
@@ -8,20 +8,51 @@ import { errorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { researchApi, researchSettings } from "../../data/research.ts";
 import { useSubmission } from "../../data/submission.ts";
-import { timestamp, useLanguage, useT } from "../../i18n/index.tsx";
+import { type TranslateFn, timestamp, useLanguage, useT } from "../../i18n/index.tsx";
 import { useFocusOnChange } from "../../ui/focus.ts";
-import { Badge, Button, Card, Checkbox, SectionHeader } from "../../ui/index.ts";
+import {
+	Badge,
+	Button,
+	Card,
+	Checkbox,
+	SectionHeader,
+	TextArea,
+	useToast,
+} from "../../ui/index.ts";
 import { QueryError, useOnline, useProvider } from "./shared.tsx";
 
 const linkStyle = "inline-flex min-h-11 min-w-11 items-center text-brand-700 underline";
 const historyKey = (id: string) => [...queryKeys.card(id), "research"] as const;
 
-function RequestResearch({ cardId, running }: { cardId: string; running: boolean }) {
+function failure(t: TranslateFn, { reason, limit }: ResearchVersion) {
+	if (limit) return t(`errors.researchLimits.${limit}`);
+	return errorText(t, {
+		code: isErrorCode(reason) ? reason : "upstream_failed",
+		reason,
+		details: {},
+	});
+}
+
+function announcement(t: TranslateFn, item: ResearchVersion) {
+	if (item.status === "failed") return t("cards.research.failure", { reason: failure(t, item) });
+	if (item.status === "empty") return t("cards.research.noResults");
+	const count = item.findings.length;
+	return count === 1 ? t("cards.research.completeOne") : t("cards.research.complete", { count });
+}
+
+function ResearchControls({
+	cardId,
+	running,
+	latest,
+}: {
+	cardId: string;
+	running: boolean;
+	latest: ResearchVersion | undefined;
+}) {
 	const t = useT();
-	const online = useOnline();
 	const client = useQueryClient();
-	const consent = useQuery(researchSettings);
-	const { data: provider } = useProvider();
+	// Mount after the first history read. Neither saved versions nor acceptance edits are new results.
+	const [previous, setPrevious] = useState(latest?.id);
 	const request = useSubmission({
 		mutationFn: async () => {
 			try {
@@ -38,6 +69,41 @@ function RequestResearch({ cardId, running }: { cardId: string; running: boolean
 			await client.invalidateQueries({ queryKey });
 		},
 	});
+	const busy = request.isPending || running;
+	return (
+		<>
+			<RequestResearch
+				busy={busy}
+				submit={() => {
+					setPrevious(latest?.id);
+					request.mutate();
+				}}
+			/>
+			<p
+				role="status"
+				aria-live="polite"
+				aria-atomic="true"
+				className={busy ? undefined : "sr-only"}
+			>
+				{busy
+					? t("errors.research.research_running")
+					: latest &&
+						latest.id !== previous && <span key={latest.id}>{announcement(t, latest)}</span>}
+			</p>
+			{request.error && (
+				<p role="alert" className="text-danger-700">
+					{errorText(t, request.error)}
+				</p>
+			)}
+		</>
+	);
+}
+
+function RequestResearch({ busy, submit }: { busy: boolean; submit: () => void }) {
+	const t = useT();
+	const online = useOnline();
+	const consent = useQuery(researchSettings);
+	const { data: provider } = useProvider();
 	if (!consent.data || consent.error) return <QueryError query={consent} />;
 	if (!consent.data.research.enabled)
 		return (
@@ -57,19 +123,10 @@ function RequestResearch({ cardId, running }: { cardId: string; running: boolean
 		);
 	if (provider !== "anthropic" && provider !== "openai")
 		return <p>{t("errors.research.research_unsupported")}</p>;
-	const busy = request.isPending || running;
 	return (
-		<>
-			<Button variant="secondary" disabled={!online || busy} onClick={() => request.mutate()}>
-				{t("cards.research.request")}
-			</Button>
-			<p aria-live="polite">{busy && t("errors.research.research_running")}</p>
-			{request.error && (
-				<p role="alert" className="text-danger-700">
-					{errorText(t, request.error)}
-				</p>
-			)}
-		</>
+		<Button variant="secondary" disabled={!online || busy} onClick={submit}>
+			{t("cards.research.request")}
+		</Button>
 	);
 }
 
@@ -95,6 +152,37 @@ function SentQuery({ query }: Pick<ResearchVersion, "query">) {
 				t("cards.research.none")
 			)}
 		</div>
+	);
+}
+
+function CopyFinding({ text, sources }: ResearchVersion["findings"][number]) {
+	const t = useT();
+	const toast = useToast();
+	const [manual, setManual] = useState(false);
+	const selection = useRef<HTMLTextAreaElement>(null);
+	useLayoutEffect(() => {
+		if (manual) selection.current?.select();
+	}, [manual]);
+	const value = [text, ...sources.map(({ url }) => url)].join("\n");
+	const label = t("cards.research.copy");
+	async function copy() {
+		try {
+			await navigator.clipboard.writeText(value);
+			setManual(false);
+			toast.success((tr) => tr("admin.copied"));
+		} catch {
+			selection.current?.select();
+			setManual(true);
+			toast.info((tr) => tr("admin.manualCopy"));
+		}
+	}
+	return (
+		<>
+			<Button variant="secondary" onClick={copy}>
+				{label}
+			</Button>
+			{manual && <TextArea label={label} readOnly value={value} ref={selection} />}
+		</>
 	);
 }
 
@@ -151,6 +239,7 @@ function Findings({ item }: { item: ResearchVersion }) {
 									</a>
 								))}
 							</div>
+							{added && <CopyFinding text={text} sources={sources} />}
 						</li>
 					);
 				})}
@@ -181,7 +270,7 @@ function Findings({ item }: { item: ResearchVersion }) {
 function Version({ item, newest }: { item: ResearchVersion; newest: boolean }) {
 	const t = useT();
 	const { language } = useLanguage();
-	const { status, reason } = item;
+	const { status } = item;
 	return (
 		<details open={newest} className="border-t border-hairline">
 			<summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">
@@ -194,15 +283,7 @@ function Version({ item, newest }: { item: ResearchVersion; newest: boolean }) {
 				{!item.sameContact && <p>{t("cards.research.other")}</p>}
 				{status === "done" && <Findings item={item} />}
 				{status === "empty" && <p>{t("cards.research.noResults")}</p>}
-				{status === "failed" && (
-					<p className="text-danger-700">
-						{errorText(t, {
-							code: isErrorCode(reason) ? reason : "upstream_failed",
-							reason,
-							details: {},
-						})}
-					</p>
-				)}
+				{status === "failed" && <p className="text-danger-700">{failure(t, item)}</p>}
 			</div>
 		</details>
 	);
@@ -221,7 +302,14 @@ export function PublicBackground({ cardId }: { cardId: string }) {
 		<Card as="section" aria-label={title} className="grid grid-cols-1 gap-2">
 			<SectionHeader title={title} />
 			<QueryError query={history} />
-			{history.data && <RequestResearch cardId={cardId} running={!!history.data.running} />}
+			{history.data && (
+				<ResearchControls
+					key={cardId}
+					cardId={cardId}
+					running={!!history.data.running}
+					latest={history.data.items[0]}
+				/>
+			)}
 			{history.data?.items.map((item, i) => (
 				<Version key={item.id} item={item} newest={i === 0} />
 			))}

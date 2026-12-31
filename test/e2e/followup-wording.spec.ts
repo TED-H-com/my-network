@@ -156,7 +156,9 @@ for (const language of ["en", "zh-TW"] as const) {
 		expect(request.headers()["x-ai-destination"]).toBe(
 			encodeURIComponent(JSON.stringify(["gemini", mock.url])),
 		);
-		await expect(dialog.getByRole("status")).toContainText(en ? "Asking AI" : "正在請 AI");
+		const live = dialog.getByRole("status");
+		await expect(live).toContainText(en ? "Asking AI" : "正在請 AI");
+		await live.evaluate((node) => node.setAttribute("data-held", "yes"));
 		await expect(ask).toBeDisabled();
 		await edit(subject, "Later subject");
 		await edit(message, "Later message");
@@ -164,6 +166,10 @@ for (const language of ["en", "zh-TW"] as const) {
 		await expect(
 			dialog.getByRole("heading", { name: en ? "Suggested wording" : "AI 建議的用字" }),
 		).toBeVisible();
+		expect(await dialog.locator('[data-held="yes"]').allTextContents()).toEqual([
+			en ? "Suggested wording" : "AI 建議的用字",
+		]);
+		await expect(message).toBeFocused();
 		await target(button(use));
 		await target(button(discard));
 		await expect(dialog.getByText(answer.subject, { exact: true })).toBeVisible();
