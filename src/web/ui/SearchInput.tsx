@@ -117,7 +117,7 @@ export function SearchInput({
 				onKeyDown={handleKeyDown}
 				className={cx(
 					"min-h-11 w-full rounded-[var(--radius-control)] border bg-surface",
-					"py-2.5 pl-10 pr-11 text-base text-ink-primary placeholder:text-ink-tertiary",
+					"py-2.5 pl-10 pr-13 text-base text-ink-primary placeholder:text-ink-tertiary",
 					"transition-colors focus:border-brand-500",
 					fieldBorder,
 					"disabled:bg-surface-subtle disabled:text-ink-tertiary disabled:cursor-not-allowed",
@@ -132,7 +132,7 @@ export function SearchInput({
 					title={t("common.clear")}
 					onClick={handleClear}
 					className={cx(
-						"absolute right-1 inline-flex size-9 items-center justify-center rounded-lg",
+						"absolute right-1 inline-flex size-11 items-center justify-center rounded-lg",
 						"text-ink-secondary hover:bg-surface-muted hover:text-ink-primary cursor-pointer",
 					)}
 				>

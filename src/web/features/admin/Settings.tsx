@@ -993,7 +993,7 @@ function About() {
 							<>
 								{" "}
 								<a
-									className="font-medium text-brand-700 underline"
+									className="inline-flex min-h-11 min-w-11 items-center justify-center font-medium text-brand-700 underline"
 									href={result.latest.url}
 									target="_blank"
 									rel="noopener noreferrer"

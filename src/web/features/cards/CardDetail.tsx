@@ -543,6 +543,12 @@ function ReviewPictures({ review }: { review: ReviewState }) {
 				busy={review.busy}
 				disabled={blocked || ai.isPending || ai.isError}
 				warning={pictureHint}
+				outlineError={
+					review.operation.error instanceof ApiError &&
+					review.operation.error.reason === "picture_changed"
+						? errorText(t, review.operation.error)
+						: null
+				}
 			/>
 			<ProcessingStatus card={card} />
 			{canEdit && (

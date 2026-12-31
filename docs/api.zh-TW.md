@@ -528,9 +528,12 @@ GET 會在開始下載 ZIP 前，依圖片記錄的大小和清單的最大可�
 圖片不壓縮，文字只在壓縮後的累計壓縮比不超過 99 倍時才壓縮。
 解壓縮後的總大小超過上限時，會回傳 400 `bad_request`，原因為 `backup_expanded_size`（附 `maxBytes`）。
 項目數量、單行紀錄、單張圖片或清單超過上限時，會回傳 413 `payload_too_large`。
+原因為 `backup_entry_count`（附 `limit`）、`backup_row_size`、`backup_picture_size` 或 `backup_manifest_size`（後三者附 `maxBytes`）。
+預先檢查與下載都會執行上述檢查。預先檢查不會保留快照，下載時會依當時的資料重新檢查。
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
+| GET | `/api/backup/preflight` | owner | 依下載時的上限預先檢查，通過時回傳 204，沒有本文，也不產生 ZIP。預設包含圖片，指定 `photos=0` 可略過圖片。 |
 | GET | `/api/backup` | owner | 下載 ZIP 備份，預設包含圖片。指定 `photos=0` 可略過圖片。 |
 | POST | `/api/backup/inspect` | owner | 在空白的安裝環境驗證 ZIP，回傳備份清單、`uploadId` 與到期時間。 |
 | POST | `/api/backup/restore` | owner | 以 ZIP 檔或已驗證的 `uploadId` 將備份還原到空白的安裝環境。 |

@@ -206,3 +206,40 @@ it("explains research consent, completion and acceptance errors in both language
 		expect(errorText(en, error)).not.toMatch(/\p{Script=Han}|English server diagnostic|^errors\./u);
 	}
 });
+
+it.each([
+	["picture_changed", "conflict", "名片圖片已變更", "The card picture changed"],
+	["no_provider", "not_configured", "尚未設定 AI", "No AI provider is set"],
+	["not_requested", "conflict", "用 AI 辨識", "Read with AI"],
+	["destination_changed", "conflict", "核對新的傳送目的地", "Check the new destination"],
+	["wording_off", "not_configured", "追蹤信用字建議已關閉", "AI wording suggestions are off"],
+	["followup_wording", "not_configured", "請先設定 AI 服務", "Set up an AI provider"],
+	[
+		"scheduled_backups_changed",
+		"conflict",
+		"定期備份設定已變更",
+		"Scheduled backup settings changed",
+	],
+	["wording_changed", "conflict", "追蹤信用字設定已變更", "Follow-up wording settings changed"],
+] as const)("explains %s in both languages", (reason, code, local, english) => {
+	const details = reason === "followup_wording" ? { feature: reason } : { reason };
+	const error = new ApiError(code, diagnostic, 409, details);
+	expect(errorText(zh, error)).toContain(local);
+	expect(errorText(en, error)).toContain(english);
+});
+
+it.each([
+	["backup_row_size", { maxBytes: 64 * 1024 ** 2 }, "64 MiB", "一筆", "record"],
+	["backup_picture_size", { maxBytes: 256 * 1024 ** 2 }, "256 MiB", "圖片", "picture"],
+	["backup_manifest_size", { maxBytes: 144 * 1024 ** 2 }, "144 MiB", "清單", "manifest"],
+	["backup_entry_count", { limit: 2000000 }, "2000000", "項目", "entries"],
+] as const)("identifies the backup limit for %s", (reason, details, limit, local, english) => {
+	const error = new ApiError("payload_too_large", diagnostic, 413, { reason, ...details });
+	expect(errorText(zh, error)).toContain(local);
+	expect(errorText(en, error)).toContain(english);
+	for (const t of [zh, en]) {
+		expect(errorText(t, error)).toContain(limit);
+		const incomplete = new ApiError("payload_too_large", diagnostic, 413, { reason });
+		expect(errorText(t, incomplete)).toBe(t("errors.tooLarge"));
+	}
+});

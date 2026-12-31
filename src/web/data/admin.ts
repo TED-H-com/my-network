@@ -143,6 +143,13 @@ export function exportUrl(
 	return `/api/export/${filename}${params.size ? `?${params}` : ""}`;
 }
 
+export async function preflightBackup(photos: boolean) {
+	const response = await requestResponse(`/api/backup/preflight${queryString({ photos })}`);
+	if (response.status !== 204)
+		throw new ApiError("unexpected_reply", "Expected backup preflight status 204", response.status);
+	return backupUrl(photos);
+}
+
 export function backupUrl(photos: boolean) {
 	return `/api/backup${queryString({ photos })}`;
 }

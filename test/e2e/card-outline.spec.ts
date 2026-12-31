@@ -121,6 +121,7 @@ for (const language of ["en", "zh-TW"] as const) {
 		expect((await refused).status()).toBe(409);
 		await expect(undo).toBeEnabled();
 		await expect(undo).toBeFocused();
+		expect(await editor.innerText()).toContain(en ? "The card picture changed" : "名片圖片已變更");
 		await expect(polygon).toHaveAttribute("points", "0,0 900,0 900,540 0,540");
 		const restored = page.waitForResponse((r) => r.url().includes(`${front}/undo-adjust`));
 		await page.keyboard.press("Enter");

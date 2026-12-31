@@ -79,7 +79,7 @@ function Introducer({ value, onChange, introducer, onPick, holderId = null }: In
 					{label}
 					{gapAfter(label)}
 					<Link
-						className="inline-flex min-h-11 max-w-full items-center text-brand-700 underline"
+						className="inline-flex min-h-11 min-w-11 max-w-full items-center justify-center text-brand-700 underline"
 						href={`/people/${value.introducerPersonId}`}
 					>
 						{name}
