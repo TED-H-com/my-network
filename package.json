@@ -1,6 +1,6 @@
 {
   "name": "my-network",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "My Network 我的人脈 — a private, self-hosted business card manager that links cards to faces, keeps many identities per person, and stores Chinese and English side by side.",
   "type": "module",
   "license": "MIT",

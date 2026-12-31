@@ -17,7 +17,7 @@ import type { UiLanguage } from "../../src/shared/vocab.ts";
 import { Button } from "../../src/web/ui/Button.tsx";
 import { Card } from "../../src/web/ui/Card.tsx";
 import { IconButton } from "../../src/web/ui/IconButton.tsx";
-import { copy as c, repo, type Translate, why } from "./copy.ts";
+import { copy as c, releaseTag, repo, type Translate, why } from "./copy.ts";
 import { Designer } from "./Designer.tsx";
 import { chooseLanguage } from "./language.ts";
 import { Reference } from "./Reference.tsx";
@@ -137,7 +137,7 @@ function Hero(locale: Locale) {
 							GitHub
 							<ArrowUpRight size={17} />
 						</a>
-						<a href={`${repo}/releases/tag/v0.1.0`}>
+						<a href={`${repo}/releases/tag/${releaseTag}`}>
 							{t(c.release)}
 							<ArrowUpRight size={16} />
 						</a>

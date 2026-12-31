@@ -9,9 +9,10 @@
 數位名片（附 vCard QR code），以及手機和 Google 聯絡人匯入時不會把中文地址弄亂的檔案。
 
 [English](README.en.md) · [專案網站](https://ted-h-com.github.io/my-network/) ·
-[最新發布版本 v0.1.0](https://github.com/TED-H-com/my-network/releases/tag/v0.1.0)
+[最新發布版本 v0.2.0](https://github.com/TED-H-com/my-network/releases/tag/v0.2.0)
 
-這份說明適用於尚未發布的開發分支（`main`）。若要匯入名片快手備份、接收 LINE 照片、使用個人圖文選單或 LIFF 登入、同步 Google 聯絡人或設定 AI 每月額度，請依照[安裝步驟](#三步驟開始使用)建置開發版。
+v0.2.0 新增名片快手備份匯入、LINE 收圖、個人圖文選單、LIFF 登入、Google 聯絡人同步和 AI 每月額度。
+第一次使用請看[安裝步驟](#三步驟開始使用)。已有資料請先看[升級前的準備](#升級前的準備)。
 
 <p>
 <img src="docs/screenshots/person-390-zh-TW.webp" width="200" alt="一位在三個組織各有一個身分的聯絡人">
@@ -71,11 +72,22 @@ test/         測試素材、整合測試輔助、Playwright 端到端測試
 
 ## 升級前的準備
 
-從 v0.1.0 升級時，新版伺服器第一次啟動就會更新資料庫，尚未完成的名片辨識也可能繼續執行並產生費用。
+從 v0.1.0 升級至 v0.2.0 時，伺服器第一次啟動就會將資料庫從 `0001` 更新至 `0015`，尚未完成的名片辨識也可能繼續執行並產生費用。
 
 1. 先讓背景工作完成，暫停編輯。在「匯出與備份」下載含照片的 ZIP，確認沒有缺圖。ZIP 本身未加密，也不含登入密碼或主金鑰。
 2. 停止舊版伺服器，保留原本的程式版本、`.env` 和完整資料夾副本。若使用 Supabase，還要保留同一時間點的 Postgres 資料與 Storage 檔案。請妥善保管 `master.key` 或原本設定的 `MYNETWORK_MASTER_KEY`。
 3. 先在隔離的副本上試升級，避免連到正式資料庫、檔案儲存空間或外部服務。核對聯絡人數量、照片與草稿。正式升級時沿用原本的資料位置和主金鑰，確認舊服務已停止再啟動新版。
+
+若原本使用安裝程式從原始碼建置，請在原專案目錄確認沒有未儲存的 Git 變更，並確認 `.env` 中的 `MYNETWORK_DATA_PATH` 指向原資料夾。完成上述準備後執行下列指令。
+
+```sh
+git fetch origin tag v0.2.0
+git switch --detach v0.2.0
+docker compose up -d --build --wait my-network
+docker compose exec my-network mynetwork --version
+```
+
+確認顯示 `0.2.0`，重新載入網頁，登入後再核對資料。若自行串接 HTTP API，請檢查[用戶端升級注意事項](docs/api.zh-TW.md)。
 
 若要退回舊版，先停止新版，保留升級後的資料，另用升級前的完整副本啟動舊版。副本不含升級後的編輯。
 如要用 ZIP 搬到空白安裝，請看[還原說明](#資料放在哪裡)。
@@ -87,7 +99,7 @@ test/         測試素材、整合測試輔助、Playwright 端到端測試
 需要 Docker 與 Compose v2.24 以上。以下步驟採用預設的通行密語登入方式。
 
 ```sh
-git clone https://github.com/TED-H-com/my-network.git && cd my-network
+git clone --branch v0.2.0 https://github.com/TED-H-com/my-network.git && cd my-network
 scripts/install.sh            # 建置映像檔，資料放在 ~/my-network-data，只在 127.0.0.1:8787 提供服務
 # 打開 http://127.0.0.1:8787，輸入安裝程式印出的一次性設定碼，設定通行密語
 ```
@@ -101,7 +113,23 @@ scripts/install.sh            # 建置映像檔，資料放在 ~/my-network-data
 在 `.env` 中將 `MYNETWORK_CONTAINER_USER` 設為該使用者的 UID:GID。
 再執行 `docker compose up -d --build`。使用通行密語登入時，可用 `docker compose logs my-network` 查看設定碼。
 
-不用 Docker（Node 22.18 以上）：
+也可以使用 **GitHub Container Registry 的預建映像檔**（Linux amd64 和 arm64）。依上段準備好 `.env` 和資料夾後，在 `compose.yaml` 旁建立 `compose.override.yaml`，將映像檔固定在 `0.2.0`。`0.2` 標籤會隨後續的 0.2.x 版本更新。
+
+```yaml
+services:
+  my-network:
+    image: ghcr.io/ted-h-com/my-network:0.2.0
+```
+
+使用預建映像檔時，請略過安裝程式和本機建置步驟，執行下列指令。
+
+```sh
+docker compose pull my-network
+docker compose up -d --no-build --wait my-network
+docker compose logs my-network
+```
+
+若直接使用 Node 22.18 以上版本，請先依上方的 `git clone` 指令取得 v0.2.0，再於專案目錄執行下列指令。
 
 ```sh
 npm ci && npm run build

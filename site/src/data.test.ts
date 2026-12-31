@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 import { renderDigitalCard } from "../../src/server/print/digital-card.ts";
 import { personDetailSchema } from "../../src/shared/model.ts";
 import { UI_LANGUAGES } from "../../src/shared/vocab.ts";
-import { copy, tools } from "./copy.ts";
+import { copy, releaseTag, repo, tools } from "./copy.ts";
 import report from "./data/bench.json" with { type: "json" };
 import { selectBench, timing } from "./data/bench-selection.ts";
 import { people } from "./data/people.ts";
@@ -61,7 +61,9 @@ for (const language of UI_LANGUAGES) {
 	const file = language === "en" ? "README.en.md" : "README.md";
 	const readme = readFileSync(resolve(import.meta.dirname, "../..", file), "utf8");
 
-	it(`uses the install steps and HTTP reference from ${file}`, () => {
+	it(`links to the same release and uses the install steps and HTTP reference from ${file}`, () => {
+		expect(readme).toContain(`[${copy.release[language]}](${repo}/releases/tag/${releaseTag})`);
+		expect(copy.commands[0]?.[language]).toContain(`--branch ${releaseTag} `);
 		expect(readme).toContain(copy.commands.map((line) => line[language]).join("\n"));
 		expect(readme).toContain(`](docs/${copy.apiFile[language]})`);
 	});

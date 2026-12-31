@@ -2,6 +2,14 @@
 
 [繁體中文](api.zh-TW.md)
 
+**Upgrading a v0.1.0 client to v0.2.0**
+
+Include the original values in `base` when editing [tags](#tags) or updating [settings](#settings)
+such as preferences, AI connections and face thresholds. Omitting `base` returns 400.
+On a 409 conflict, compare the current values with the draft before retrying.
+For [card drafts](#cards), send the displayed `cardBase` when previewing or resetting a draft.
+Pass the version from the preview when confirming.
+
 Append each path to the server’s base URL (default `http://127.0.0.1:8787`) and replace path parameters such as `:id`.
 Send `Authorization: Bearer <token>` for token access. On protected routes and `GET /api/session`, an
 `Authorization` header takes precedence over the session cookie, even if the credential is invalid.

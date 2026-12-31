@@ -1,3 +1,4 @@
+import { version } from "../../package.json";
 import type { UiLanguage } from "../../src/shared/vocab.ts";
 import type { Screen } from "./data/screens.ts";
 
@@ -5,6 +6,8 @@ type Label = Record<UiLanguage, string>;
 export type Translate = (label: Label) => string;
 const pair = (zh: string, en: string): Label => ({ "zh-TW": zh, en });
 export const repo = "https://github.com/TED-H-com/my-network";
+export const releaseTag = `v${version}`;
+const clone = `git clone --branch ${releaseTag} ${repo}.git && cd my-network`;
 
 export const copy = {
 	title: pair(
@@ -34,7 +37,7 @@ export const copy = {
 		"自己架設的私人名片管理系統。用一張臉串起同一個人的名片與身分，每個身分都能製作中英文並列的數位名片。",
 		"Host your own private business card manager. Link each person’s cards and roles by face and make a bilingual digital card for every role.",
 	),
-	release: pair("最新發布版本 v0.1.0", "Latest release v0.1.0"),
+	release: pair(`最新發布版本 ${releaseTag}`, `Latest release ${releaseTag}`),
 	why: pair("為什麼要做我的人脈？", "Why My Network?"),
 	core: pair("一張臉，串起所有名片", "A face connects the cards"),
 	concept: pair(
@@ -140,8 +143,8 @@ export const copy = {
 		"Reimport My Network CSV or one owner vCard 4.0 per person as new contacts to keep bilingual names, readings, nicknames, roles, title order, contact details and their history, tag categories, notes and follow-ups. Both formats keep each detail with its person or role. CSV omits photos. To move the installation with source cards and all photos, use a ZIP backup with pictures.",
 	),
 	optionalInputs: pair(
-		"開發版可在「匯出與備份」匯入名片快手的 ZIP 或 JSON 備份檔。若匯入途中斷線，重新查看同一份預覽即可確認進度，並只重試尚未儲存的項目。預覽 CSV、vCard、Google 或名片快手資料時，可只看需要你決定的項目，依序核對候選人和相符原因。命令列匯入 CSV 或 vCard 時，--roles 會列出各身分。預設會略過檔案中每組重複資料的所有項目，包括第一筆。也可到「設定 → LINE」連結帳號，傳送照片建立草稿。LINE 預設關閉，目前只用本機模擬器測試過。",
-		"In the development build, go to Export & backup to import a 名片快手 backup (ZIP or JSON). If the connection drops, reopen the same preview to check progress and retry only unsaved rows. In CSV, vCard, Google or 名片快手 previews, show only rows needing a decision and compare ranked matches and their reasons. For CSV or vCard imports, the CLI shows roles with --roles and by default skips every row in a duplicate group in the file, including the first. Link your account under Settings → LINE to send photos as drafts. LINE is off by default and has been tested only with a local emulator.",
+		"在「匯出與備份」可匯入名片快手的 ZIP 或 JSON 備份檔。若匯入途中斷線，重新查看同一份預覽即可確認進度，並只重試尚未儲存的項目。預覽 CSV、vCard、Google 或名片快手資料時，可只看需要你決定的項目，依序核對候選人和相符原因。命令列匯入 CSV 或 vCard 時，--roles 會列出各身分。預設會略過檔案中每組重複資料的所有項目，包括第一筆。也可到「設定 → LINE」連結帳號，傳送照片建立草稿。LINE 預設關閉，目前只用本機模擬器測試過。",
+		"Go to Export & backup to import a 名片快手 backup (ZIP or JSON). If the connection drops, reopen the same preview to check progress and retry only unsaved rows. In CSV, vCard, Google or 名片快手 previews, show only rows needing a decision and compare ranked matches and their reasons. For CSV or vCard imports, the CLI shows roles with --roles and by default skips every row in a duplicate group in the file, including the first. Link your account under Settings → LINE to send photos as drafts. LINE is off by default and has been tested only with a local emulator.",
 	),
 	inputsReference: pair("匯入步驟與 LINE 設定", "Import steps and LINE setup"),
 	inputsPath: pair(
@@ -206,8 +209,8 @@ export const copy = {
 	upgrade: pair("升級前的準備", "Before upgrading"),
 	upgradePath: pair("README.md#升級前的準備", "README.en.md#before-upgrading"),
 	needs: pair(
-		"需要 Docker 與 Compose v2.24 以上。以下步驟會從 main 建置尚未發布的開發版，提供名片快手備份匯入、LINE 照片與個人圖文選單、LIFF 登入、Google 聯絡人同步和 AI 每月額度。",
-		"Requires Docker with Compose v2.24 or newer. These steps build the unreleased development branch (main), which includes 名片快手 backup import, LINE photos and personal rich menus, LIFF sign-in, Google Contacts sync and monthly AI limits.",
+		`需要 Docker 與 Compose v2.24 以上。以下步驟會從原始碼建置並安裝 ${releaseTag}。`,
+		`Requires Docker with Compose v2.24 or newer. These steps build and install ${releaseTag} from source.`,
 	),
 	steps: [
 		pair("下載專案", "Clone the repository"),
@@ -215,10 +218,7 @@ export const copy = {
 		pair("設定通行密語", "Choose a passphrase"),
 	],
 	commands: [
-		pair(
-			"git clone https://github.com/TED-H-com/my-network.git && cd my-network",
-			"git clone https://github.com/TED-H-com/my-network.git && cd my-network",
-		),
+		pair(clone, clone),
 		pair(
 			"scripts/install.sh            # 建置映像檔，資料放在 ~/my-network-data，只在 127.0.0.1:8787 提供服務",
 			"scripts/install.sh            # builds the image, keeps data in ~/my-network-data, listens on 127.0.0.1:8787",

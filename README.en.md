@@ -11,11 +11,11 @@ re-typeset bilingual digital card per role with a vCard QR code, and as files yo
 can import without mangling the Chinese address.
 
 [繁體中文](README.md) · [Project site](https://ted-h-com.github.io/my-network/) ·
-[Latest release v0.1.0](https://github.com/TED-H-com/my-network/releases/tag/v0.1.0)
+[Latest release v0.2.0](https://github.com/TED-H-com/my-network/releases/tag/v0.2.0)
 
-This guide covers the unreleased development branch (`main`). [Build from this branch](#quickstart)
-to import 名片快手 backups, receive photos through LINE, set up a personal rich menu, sign in through LIFF,
-sync Google Contacts or set monthly AI limits.
+v0.2.0 adds 名片快手 backup import, LINE photo intake, personal rich menus, LIFF sign-in,
+Google Contacts sync and monthly AI limits. See the [quickstart](#quickstart) for a new installation.
+If you already have data, read [Before upgrading](#before-upgrading) first.
 
 <p>
 <img src="docs/screenshots/person-390-en.webp" width="200" alt="A person with three roles in three organizations">
@@ -77,7 +77,7 @@ test/         fixtures, integration helpers, Playwright end-to-end tests
 
 ## Before upgrading
 
-When upgrading from v0.1.0, the new server migrates the database on first startup.
+When upgrading from v0.1.0 to v0.2.0, the server migrates the database from `0001` to `0015` on first startup.
 Pending card readings can resume and incur charges.
 
 1. Let background work finish and pause edits. In **Export & backup**, download a ZIP with photos
@@ -88,6 +88,20 @@ Pending card readings can resume and incur charges.
 3. Test the upgrade on an isolated copy with no connections to production data, storage or external services.
    Check contact counts, photos and drafts. For the actual upgrade, keep the original data location
    and master key. Make sure the old server has stopped before starting the new one.
+
+If you used the installer to build from source, check that the original checkout has no uncommitted
+changes and that `MYNETWORK_DATA_PATH` in `.env` points to the original data directory. After the
+steps above, run these commands in that checkout.
+
+```sh
+git fetch origin tag v0.2.0
+git switch --detach v0.2.0
+docker compose up -d --build --wait my-network
+docker compose exec my-network mynetwork --version
+```
+
+Check for `0.2.0`, reload the web app, sign in and check your data again.
+If you maintain an HTTP API client, review the [client upgrade notes](docs/api.md).
 
 To roll back, stop the new server, preserve the upgraded data and start the old version on a separate
 copy of the pre-upgrade installation. That copy excludes later edits. For a ZIP restore into an empty
@@ -100,7 +114,7 @@ Already have data? Read [Before upgrading](#before-upgrading) first. These steps
 Needs Docker with Compose v2.24 or newer. These steps use the default passphrase sign-in.
 
 ```sh
-git clone https://github.com/TED-H-com/my-network.git && cd my-network
+git clone --branch v0.2.0 https://github.com/TED-H-com/my-network.git && cd my-network
 scripts/install.sh            # builds the image, keeps data in ~/my-network-data, listens on 127.0.0.1:8787
 # open http://127.0.0.1:8787, enter the one-time setup code the installer printed, choose a passphrase
 ```
@@ -116,7 +130,26 @@ To install manually, run `cp .env.example .env` and create the data folder. Give
 or set `MYNETWORK_CONTAINER_USER` in `.env` to a non-root UID:GID that can write to the folder.
 Run `docker compose up -d --build`. For passphrase sign-in, read the setup code with `docker compose logs my-network`.
 
-Without Docker (Node 22.18 or newer):
+You can also use the **prebuilt GitHub Container Registry image** for Linux amd64 and arm64.
+Prepare the `.env` and data directory as above, then create `compose.override.yaml` next to
+`compose.yaml` to pin the image to `0.2.0`. The `0.2` tag tracks subsequent 0.2.x releases.
+
+```yaml
+services:
+  my-network:
+    image: ghcr.io/ted-h-com/my-network:0.2.0
+```
+
+For the prebuilt image, skip the installer and local build. Run these commands.
+
+```sh
+docker compose pull my-network
+docker compose up -d --no-build --wait my-network
+docker compose logs my-network
+```
+
+For a Node installation (22.18 or newer), use the `git clone` command above to get v0.2.0,
+then run these commands in the project directory.
 
 ```sh
 npm ci && npm run build
