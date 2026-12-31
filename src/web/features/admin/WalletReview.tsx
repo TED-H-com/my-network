@@ -2,7 +2,7 @@ import { useRef } from "react";
 import type { WalletDecision, WalletPreview, WalletRow } from "../../../shared/wallet.ts";
 import { useT } from "../../i18n/index.tsx";
 import { useFocusOnChange } from "../../ui/focus.ts";
-import { Button, LoadMore, TextField } from "../../ui/index.ts";
+import { Button, LoadMore, Switch, TextField } from "../../ui/index.ts";
 import { Facts, Save } from "./common.tsx";
 import { Radios } from "./WalletOptions.tsx";
 import { RecordRow } from "./WalletRow.tsx";
@@ -53,6 +53,7 @@ function Summary({ preview }: { preview: WalletPreview }) {
 export function WalletReview({
 	preview,
 	read,
+	onlyUndecided,
 	landing,
 	missing,
 	choices,
@@ -67,7 +68,8 @@ export function WalletReview({
 	report,
 }: {
 	preview: WalletPreview;
-	read: (cursor: string, append: boolean) => void;
+	read: (cursor: string, append: boolean, filtered?: boolean) => void;
+	onlyUndecided: boolean;
 	landing: WalletRow | undefined;
 	missing: () => void;
 	choices: Map<number, WalletDecision>;
@@ -85,8 +87,13 @@ export function WalletReview({
 	const t = useT();
 	const { summary, nextCursor, rows } = preview;
 	const list = useRef<HTMLFieldSetElement>(null);
-	// A read disables these controls meanwhile, and a disabled control loses focus. Focus that
-	// was lost this way goes to the first row read. Focus the owner put somewhere else stays.
+	// A read temporarily disables the controls. Restore lost focus to the switch on a
+	// filter change (even for an empty page), or to the first row read on other reads.
+	useFocusOnChange(onlyUndecided, () =>
+		document.activeElement === document.body
+			? list.current?.querySelector<HTMLElement>('[role="switch"]')
+			: null,
+	);
 	useFocusOnChange(landing, () =>
 		landing && document.activeElement === document.body
 			? list.current?.querySelectorAll<HTMLElement>("article h4")[rows.indexOf(landing)]
@@ -101,7 +108,16 @@ export function WalletReview({
 			)}
 			<Summary preview={preview} />
 			<fieldset ref={list} disabled={busy || stale} className="grid min-w-0 grid-cols-1 gap-3">
-				{summary.total > 0 && (
+				<Switch
+					label={
+						<>
+							{t("admin.onlyUndecided")} ({summary.undecided})
+						</>
+					}
+					checked={onlyUndecided}
+					onCheckedChange={(checked) => read("0", false, checked)}
+				/>
+				{!onlyUndecided && summary.total > 0 && (
 					<form
 						className="flex flex-wrap items-end gap-3"
 						onSubmit={(event) => {
@@ -140,7 +156,7 @@ export function WalletReview({
 					autoLoad={false}
 					hasMore={nextCursor !== null}
 					onLoadMore={() => {
-						if (nextCursor) read(nextCursor, true);
+						if (nextCursor) read(nextCursor, true, onlyUndecided);
 					}}
 				/>
 				<Radios

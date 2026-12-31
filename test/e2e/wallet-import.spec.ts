@@ -7,7 +7,7 @@ import { personDetailSchema } from "../../src/shared/model.ts";
 import { walletPreviewSchema } from "../../src/shared/wallet.ts";
 import { identity, person } from "../helpers/people.ts";
 import { walletZip } from "../helpers/wallet.ts";
-import { setUiLanguage } from "./support/a11y.ts";
+import { LANGUAGES, setUiLanguage } from "./support/a11y.ts";
 import { addPerson } from "./support/a11y-seed.ts";
 import { expect, test } from "./support/fixtures.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
@@ -960,6 +960,116 @@ test("overlong selection disables preview until all categories are selected", as
 	await expect(button(page, "重新預覽")).toBeEnabled();
 });
 
+for (const language of LANGUAGES) {
+	test(`keyboard filters wallet decisions and keeps hidden choices in ${language}`, async ({
+		page,
+		installation: { api },
+	}) => {
+		const en = language === "en";
+		const existing = await addPerson(api, person({ latin: name }));
+		await setUiLanguage(page, language);
+		await page.goto(path);
+		const chooser = page.waitForEvent("filechooser");
+		await enter(page, pick(page));
+		await (await chooser).setFiles(
+			await zip([
+				{ fn: "Paper Hidden" },
+				{ fn: name, note: "Merged paper" },
+				{ fn: "Paper Twin" },
+				{ fn: "Paper Twin" },
+			]),
+		);
+		await enter(page, button(page, en ? "Preview" : "預覽"));
+		const filter = page.getByRole("switch", {
+			name: en ? "Show only rows that need your decision (2)" : "只顯示需要你決定的項目 (2)",
+			exact: true,
+		});
+		const rows = page.getByRole("article");
+		await expect(filter).not.toBeChecked();
+		await expect(rows).toHaveCount(4);
+		await select(page, 1).press("End");
+		await expect(select(page, 1)).toHaveValue("skip");
+		await filter.press("Space");
+		await expect(filter).toBeChecked();
+		await expect(filter).toBeFocused();
+		await expect(page.getByRole("spinbutton")).toHaveCount(0);
+		await expect(rows.locator("h4")).toHaveText(
+			en ? [`#2 · ${name}`, "#4 · Paper Twin"] : [`第 2 筆 · ${name}`, "第 4 筆 · Paper Twin"],
+		);
+		await expect(row(page, 1).locator("strong")).toHaveText(
+			en ? `Match 1 · ${name}` : `可能對象 1 · ${name}`,
+		);
+		await select(page, 1).press("ArrowDown");
+		await select(page, 1).press("ArrowDown");
+		await expect(select(page, 1)).toHaveValue(existing.id);
+		await expectNoHorizontalOverflow(page);
+		await filter.press("Space");
+		await expect(filter).not.toBeChecked();
+		await expect(rows).toHaveCount(4);
+		await expect(page.getByRole("spinbutton")).toHaveValue("1");
+		await expect(select(page, 1)).toHaveValue("skip");
+		await expect(select(page, 2)).toHaveValue(existing.id);
+		await filter.press("Space");
+		await expect(rows).toHaveCount(2);
+		await enter(page, button(page, en ? "Start import" : "開始匯入"));
+		await enter(page, button(page.getByRole("dialog"), en ? "Confirm" : "確認"));
+		await fact(page, en ? "Contacts merged" : "合併聯絡人", 1);
+		await fact(page, en ? "Skipped by choice" : "依選擇略過", 1);
+		await fact(page, en ? "Contacts created" : "新增聯絡人", 1);
+		await enter(page, button(page, en ? "Record 4" : "第 4 筆"));
+		await expect(page.getByRole("switch")).not.toBeChecked();
+		await expect(page.getByRole("spinbutton")).toHaveValue("4");
+		await expect(rows.locator("h4")).toHaveText([en ? "#4 · Paper Twin" : "第 4 筆 · Paper Twin"]);
+		await expectNoHorizontalOverflow(page);
+	});
+}
+
+test("an empty wallet filter keeps focus without taking it back from another control", async ({
+	page,
+	installation: _installation,
+}) => {
+	await stage(page, [{ fn: "Paper Single" }]);
+	await page.reload();
+	const filter = page.getByRole("switch", { name: "只顯示需要你決定的項目 (0)" });
+	await expect(filter).not.toBeChecked();
+	await filter.press("Space");
+	await expect(filter).toBeChecked();
+	await expect(page.getByRole("article")).toHaveCount(0);
+	await expect(filter).toBeFocused();
+	const elsewhere = page.locator('main a[href="/export"]').first();
+	await page.route("**/rows?**", async (route) => {
+		await elsewhere.focus();
+		await route.continue();
+	});
+	await page.keyboard.press("Space");
+	await expect(page.getByRole("article")).toHaveCount(1);
+	await expect(filter).not.toBeChecked();
+	await expect(elsewhere).toBeFocused();
+});
+
+test("filtered wallet pages append in order and a new preview resets the switch", async ({
+	page,
+	installation: { api },
+}) => {
+	await addPerson(api, person({ latin: name }));
+	await stage(
+		page,
+		Array.from({ length: 101 }, (_, i) => [{ fn: `Paper ${i}` }, { fn: name }]).flat(),
+	);
+	const filter = page.getByRole("switch", { name: "只顯示需要你決定的項目 (101)" });
+	await filter.press("Space");
+	await expect(filter).toBeChecked();
+	await enter(page, button(page, "載入更多"));
+	await expect(page.getByRole("article").locator("h4")).toHaveText(
+		Array.from({ length: 101 }, (_, i) => `第 ${2 * i + 2} 筆 · ${name}`),
+	);
+	await expect(button(page, "載入更多")).toHaveCount(0);
+	await enter(page, button(page, "重新預覽"));
+	await expect(filter).not.toBeChecked();
+	await expect(page.getByRole("article")).toHaveCount(100);
+	await expect(page.getByRole("spinbutton")).toHaveValue("1");
+});
+
 test("English keyboard flow, focused results and removal", async ({
 	page,
 	installation: { api },
@@ -1154,7 +1264,7 @@ test("role, home phone, extension and Latin address lines beside the contact of 
 		"Paper Guild Keeper",
 		"姓名相同",
 	]);
-	await expect(row(page, 1).locator("strong")).toHaveText(["第 1 筆 · Papertest Fiction"]);
+	await expect(row(page, 1).locator("strong")).toHaveText(["可能對象 1 · Papertest Fiction"]);
 });
 
 interface Late {

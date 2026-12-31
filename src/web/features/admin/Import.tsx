@@ -17,7 +17,7 @@ import {
 } from "../../data/admin.ts";
 import { googleMessages } from "../../data/errors.ts";
 import { joinSentences, useT } from "../../i18n/index.tsx";
-import { Badge, Button, Card, LoadMore, Select, useConfirm } from "../../ui/index.ts";
+import { Badge, Button, Card, LoadMore, Select, Switch, useConfirm } from "../../ui/index.ts";
 import { OrganizationPicker } from "../people/Fields.tsx";
 import { Failure, FileField, Save, useAction, useResultHeading } from "./common.tsx";
 import {
@@ -25,6 +25,7 @@ import {
 	type Incoming,
 	importDecision,
 	type Match,
+	needsDecision,
 	type Selections,
 } from "./import-decision.ts";
 
@@ -128,7 +129,7 @@ function ReviewRow({
 				)}
 				{candidates.map(({ personId, displayName, headline, reasons }, index) => (
 					<div className="rounded-lg bg-surface-subtle p-3" key={personId}>
-						<strong>{t("admin.position", { position: index + 1, name: displayName })}</strong>
+						<strong>{t("admin.match", { index: index + 1, name: displayName })}</strong>
 						{headline && (
 							<p>
 								{joinBilingual(headline.organization)} {joinBilingual(headline.title)}
@@ -233,6 +234,8 @@ function Review({
 	const [choices, setChoices] = useState<Record<number, string>>({});
 	const [selections, setSelections] = useState<Record<number, Selections>>({});
 	const [limit, setLimit] = useState(30);
+	const [onlyUndecided, setOnlyUndecided] = useState(false);
+	const rows = onlyUndecided ? preview.contacts.filter(needsDecision) : preview.contacts;
 	const t = useT();
 	const confirm = useConfirm();
 	const decisions = preview.contacts.map((row) =>
@@ -294,7 +297,12 @@ function Review({
 			)}
 			<p>{t("admin.reviewHint")}</p>
 			<fieldset disabled={apply.isPending} className="grid min-w-0 grid-cols-1 gap-3">
-				{preview.contacts.slice(0, limit).map((row) => {
+				<Switch
+					label={t("admin.onlyUndecided")}
+					checked={onlyUndecided}
+					onCheckedChange={setOnlyUndecided}
+				/>
+				{rows.slice(0, limit).map((row) => {
 					const chosen = decision(row, choices[row.position]);
 					return (
 						<ReviewRow
@@ -314,7 +322,7 @@ function Review({
 				})}
 				<LoadMore
 					autoLoad={false}
-					hasMore={limit < decisions.length}
+					hasMore={limit < rows.length}
 					onLoadMore={() => setLimit(limit + 30)}
 				/>
 			</fieldset>

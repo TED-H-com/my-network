@@ -19,6 +19,7 @@ import { createApiToken } from "../../auth/tokens.ts";
 import * as blobs from "../../blobs/store.ts";
 import { createCard } from "../../domain/cards.ts";
 import { mergeDraftIntoPerson } from "../../domain/confirm.ts";
+import * as imports from "../../domain/import.ts";
 import { deleteCard, deletePerson } from "../../domain/lifecycle.ts";
 import { savePerson } from "../../domain/people.ts";
 import { preparePersonEdit } from "../../domain/person-edit.ts";
@@ -1022,6 +1023,97 @@ it("reports cancellation of a staged ZIP picture read", async () => {
 		400,
 		"wallet_cancelled",
 	);
+});
+
+it("pages undecided rows in file order with a file-wide summary and filtered offsets", async () => {
+	await savePerson(
+		runtime.ctx,
+		null,
+		{ edit: person({ latin: name }), baseUpdatedAt: null },
+		"owner",
+	);
+	const cards = [
+		{ fn: name, originalImageFile: path },
+		{ fn: " " },
+		{ fn: name },
+		...Array.from({ length: 199 }, (_, i) => [
+			{ fn: `Paper Test ${i}` },
+			{ fn: `Paper Test ${i}` },
+		]).flat(),
+		{ fn: "Paper Tail" },
+	];
+	const file = await stage(
+		await walletZip([
+			["data.json", JSON.stringify(cards)],
+			[path, await image().jpeg().toBuffer()],
+		]),
+		"records.zip",
+	);
+	expect(file.summary).toMatchObject({ total: 402, new: 402, blocked: 1, undecided: 200 });
+	expect(file.rows.slice(0, 5).map((r) => r.suggested)).toEqual([
+		"draft",
+		null,
+		"undecided",
+		"new",
+		"undecided",
+	]);
+	async function filtered(cursor: string) {
+		const response = await client.request(`${url(file)}&only=undecided&cursor=${cursor}`);
+		expect(response.status).toBe(200);
+		const body = await response.json();
+		const page = walletPageSchema.parse(body);
+		expect(page).toEqual(body);
+		expect(page.summary).toEqual(file.summary);
+		expect(page.rows.every((row) => row.suggested === "undecided")).toBe(true);
+		return page;
+	}
+	const first = await filtered("0");
+	expect(first.nextCursor).toBe("100");
+	const last = await filtered(String(first.nextCursor));
+	expect(last.nextCursor).toBeNull();
+	expect(first.rows).toHaveLength(100);
+	expect(last.rows).toHaveLength(100);
+	expect([...first.rows, ...last.rows].map((row) => row.position)).toEqual(
+		Array.from({ length: 200 }, (_, i) => 3 + i * 2),
+	);
+	expect(await filtered("199")).toMatchObject({
+		rows: [{ position: 401, duplicatePosition: 400 }],
+		nextCursor: null,
+	});
+	expect(await filtered("200")).toMatchObject({ rows: [], nextCursor: null });
+});
+
+it("looks up picture matches only for the unfiltered window, including its boundaries", async () => {
+	const lookup = vi.spyOn(imports, "previewInSnapshot");
+	const cards = Array.from({ length: 101 }, (_, i) => ({
+		fn: `Paper ${i}`,
+		originalImageFile: path,
+	}));
+	const file = await stage(
+		await walletZip([
+			["data.json", JSON.stringify(cards)],
+			[path, await image().jpeg().toBuffer()],
+		]),
+		"pictures.zip",
+	);
+	expect(lookup.mock.lastCall?.[1]).toHaveLength(100);
+	const last = await client.request(`${url(file)}&cursor=100`);
+	expect(await last.json()).toMatchObject({ rows: [{ position: 101 }], nextCursor: null });
+	expect(lookup.mock.lastCall?.[1].map((row) => row.position)).toEqual([101]);
+	const empty = await client.request(`${url(file)}&only=undecided`);
+	expect(await empty.json()).toEqual({ summary: file.summary, rows: [], nextCursor: null });
+	expect(lookup.mock.lastCall?.[1]).toHaveLength(0);
+});
+
+it("refuses unknown or empty wallet row filters as bad requests", async () => {
+	const file = await stage();
+	for (const only of ["new", "", "Undecided", "undecided&only=new", "undecided&only=undecided"]) {
+		const response = await client.request(`${url(file)}&only=${only}`);
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({
+			error: { code: "bad_request", details: { reason: "wallet_cursor" } },
+		});
+	}
 });
 
 it("ends paging at a full last page", async () => {

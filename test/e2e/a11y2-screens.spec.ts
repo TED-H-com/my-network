@@ -714,6 +714,13 @@ for (const lang of LANGUAGES) {
 		}) => {
 			await importFile(page, vcardFile);
 			const afterPreview = await destination(page);
+			await expect(
+				page.getByRole("switch", {
+					name: en ? "Show only rows that need your decision" : "只顯示需要你決定的項目",
+				}),
+			).toBeFocused();
+			await page.keyboard.press("Tab");
+			await expect(decision(page)).toBeFocused();
 			await button(page, apply).press("Enter");
 			await confirm(page);
 			await expect(page.getByRole("heading", { name: report })).toBeVisible();
@@ -724,7 +731,7 @@ for (const lang of LANGUAGES) {
 			).toMatchObject({
 				afterPreview: {
 					target: { isBody: false, tag: "h3", text: expect.stringMatching(/^vCard ·/) },
-					next: { tag: "select" },
+					next: { tag: "button" },
 				},
 				afterImport: {
 					target: { isBody: false, tag: "h3", text: report },
