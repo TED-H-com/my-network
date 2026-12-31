@@ -630,7 +630,7 @@ it("keeps omitted name parts on a versioned PUT and clears only explicit blanks"
 	const vcard = toVCards([stored], options);
 	expect(vcard).toContain(":歐陽;娜娜;;;");
 	expect(vcard).toContain(":Wang;Da-Ming;;;");
-	expect(toGoogleCsv([stored], options).split("\n")[1]).toMatch(/^,,Wang Da-Ming 歐陽娜娜,/);
+	expect(toGoogleCsv([stored], options).split("\n")[1]).toMatch(/^Wang Da-Ming 歐陽娜娜,,,/);
 	const clear = await send(path, { ...changed, givenName: bilingual() }, stored.updatedAt);
 	expect(await clear.json()).toMatchObject({ familyName, givenName: bilingual() });
 	expect((await send(path, legacy, stored.updatedAt)).status).toBe(409);
