@@ -75,8 +75,10 @@ it("uses the expected route, verb and body and propagates server conflicts", asy
 		Response.json({ error: { code: "conflict", message: "changed" } }, { status: 409 }),
 	);
 	vi.stubGlobal("fetch", send);
-	const preview = { personId: "p", draft, isSelf: false, autoLink: true };
+	const cardBase = "a".repeat(64);
+	const preview = { cardBase, personId: "p", draft, isSelf: false, autoLink: true };
 	const confirm = {
+		cardBase,
 		personId: "p",
 		draft,
 		isSelf: false,
@@ -106,7 +108,12 @@ it("uses the expected route, verb and body and propagates server conflicts", asy
 			"cards/id/relationship",
 			{ ...relationship, base: emptyRelationship() },
 		],
-		[() => cardsApi.reset("id"), "DELETE", "cards/id/draft"],
+		[() => cardsApi.reset("id", cardBase), "DELETE", `cards/id/draft?cardBase=${cardBase}`],
+		[
+			() => cardsApi.reset("id", cardBase, "reading"),
+			"DELETE",
+			`cards/id/draft?to=reading&cardBase=${cardBase}`,
+		],
 		[() => cardsApi.reprocess("id", false), "POST", "cards/id/reprocess", { replaceDraft: false }],
 		[
 			() => cardsApi.reprocess("id", true, undefined, draft),

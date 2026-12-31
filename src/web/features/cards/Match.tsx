@@ -204,8 +204,12 @@ function useMatchPreview(card: CardDetail, draft: CardDraft) {
 			};
 		},
 	});
-	const showPreview = (input: PreviewRequest) => preview.mutate({ input, source: draft });
-	const current = preview.data?.source === draft ? preview.data : undefined;
+	const showPreview = (input: PreviewRequest) =>
+		preview.mutate({ input: { ...input, cardBase: card.cardBase }, source: draft });
+	const current =
+		preview.data?.source === draft && preview.data.result.cardBase === card.cardBase
+			? preview.data
+			: undefined;
 
 	return { preview, showPreview, current };
 }
@@ -231,6 +235,7 @@ function useCardMatch(props: Props, faceIds: string[]) {
 				throw new ApiError("conflict", t("cards.conflict"), 409, { cardChanged: true });
 			await beforeConfirm();
 			return cardsApi.confirm(card.id, {
+				cardBase: result.cardBase,
 				draft: result.draft,
 				personId: result.personId,
 				baseUpdatedAt: result.baseUpdatedAt,

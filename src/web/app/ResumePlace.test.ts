@@ -336,6 +336,7 @@ it("checks card and organization replies against their own schemas and cache key
 		person: null,
 		introducer: null,
 		candidates: [],
+		cardBase: "a".repeat(64),
 		imageRev: 0,
 		confirmedAt: null,
 	};

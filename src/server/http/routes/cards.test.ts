@@ -431,6 +431,151 @@ describe("card HTTP API", () => {
 		});
 	});
 
+	it.each(["preview", "confirm", "reset"])(
+		"protects a saved correction from stale %s with a card base",
+		async (action) => {
+			const path = `/api/cards/${(await capture()).id}`;
+			const saved = await detail(`${path}/draft`, json({ draft: first }, "PUT"));
+			const cardBase = saved.cardBase;
+			const input = { draft: first, personId: null, isSelf: false, autoLink: true, cardBase };
+			const preview = await client.request(`${path}/preview`, json(input));
+			expect(preview.status).toBe(200);
+			const seen = confirmPreviewSchema.parse(await preview.json());
+			expect(seen.cardBase).toBe(cardBase);
+			expect(await detail(path)).toEqual(saved);
+			const other = await signedInApp(runtime);
+			const corrected = { ...first, sharedContacts: [cardContact("email", "fixed@example.org")] };
+			const put = await other.request(
+				`${path}/draft`,
+				json({ draft: corrected, base: first }, "PUT"),
+			);
+			expect(put.status).toBe(200);
+			const before = await snapshot();
+			const response =
+				action === "reset"
+					? await client.request(`${path}/draft?cardBase=${cardBase}`, { method: "DELETE" })
+					: await client.request(
+							`${path}/${action}`,
+							json({
+								...input,
+								draft: seen.draft,
+								baseUpdatedAt: seen.baseUpdatedAt,
+								relationship: meeting,
+								faceIds: [],
+							}),
+						);
+			expect(response.status).toBe(409);
+			expect((await detail(path)).draft).toEqual(corrected);
+			expect(await snapshot()).toEqual(before);
+			expect(await response.json()).toMatchObject({
+				error: { code: "conflict", details: { cardChanged: true } },
+			});
+		},
+	);
+
+	it("checks the card base independently of the contact, proposed fields and role links", async () => {
+		vi.spyOn(runtime.ctx, "now").mockReturnValue(new Date());
+		const form = upload("front", front);
+		form.set("draft", JSON.stringify(first));
+		const path = `/api/cards/${(await capture(form)).id}`;
+		const other = `/api/cards/${(await capture(form)).id}`;
+		const opened = await detail(path);
+		expect((await detail(other)).cardBase).not.toBe(opened.cardBase);
+		const target = await client.request(
+			`${other}/confirm`,
+			json({
+				draft: first,
+				personId: null,
+				baseUpdatedAt: null,
+				isSelf: false,
+				relationship: meeting,
+				faceIds: [],
+			}),
+		);
+		const { personId } = confirmResultSchema.parse(await target.json());
+		const input = {
+			draft: { ...first, sharedContacts: [cardContact("email", "new@example.org")] },
+			personId,
+			isSelf: false,
+			autoLink: true,
+		};
+		const preview = async () =>
+			confirmPreviewSchema.parse(
+				await (await client.request(`${path}/preview`, json(input))).json(),
+			);
+		const seen = await preview();
+		expect(seen.cardBase).toBe(opened.cardBase);
+		expect(seen.draft.identities[0]?.identityId).toBeTypeOf("string");
+		const confirm = (cardBase: string) =>
+			client.request(
+				`${path}/confirm`,
+				json({
+					cardBase,
+					draft: seen.draft,
+					personId,
+					baseUpdatedAt: seen.baseUpdatedAt,
+					isSelf: false,
+					relationship: meeting,
+					faceIds: [],
+				}),
+			);
+		const reject = async (cardBase: string) => {
+			const before = await snapshot();
+			expect((await confirm(cardBase)).status).toBe(409);
+			expect(
+				(await client.request(`${path}/draft?cardBase=${cardBase}`, { method: "DELETE" })).status,
+			).toBe(409);
+			expect(await snapshot()).toEqual(before);
+		};
+		const changed = await detail(
+			`${path}/relationship`,
+			json({ ...opened.relationship, note: "Later" }, "PUT"),
+		);
+		expect(changed.updatedAt).toBe(opened.updatedAt);
+		await reject(seen.cardBase);
+		const retaken = await detail(`${path}/sides/front`, {
+			method: "PUT",
+			body: upload("image", await renderTestCard({ lines: ["New picture"] })),
+		});
+		expect(retaken.imageRev).toBe(changed.imageRev + 1);
+		expect(retaken.draft).toEqual(first);
+		await reject(changed.cardBase);
+		expect((await confirm((await preview()).cardBase)).status).toBe(200);
+		expect(await detail(path)).toMatchObject({
+			personId,
+			draft: seen.draft,
+			relationship: meeting,
+		});
+		expect((await snapshot()).people).toHaveLength(1);
+	});
+
+	it("rejects malformed or repeated card bases instead of falling back to legacy writes", async () => {
+		const path = `/api/cards/${(await capture()).id}`;
+		const before = await detail(`${path}/draft`, json({ draft: first }, "PUT"));
+		for (const cardBase of [null, "", "a".repeat(63), "a".repeat(65), "z".repeat(64)]) {
+			const body = {
+				cardBase,
+				draft: second,
+				personId: null,
+				isSelf: false,
+				autoLink: true,
+				baseUpdatedAt: null,
+				relationship: meeting,
+				faceIds: [],
+			};
+			for (const part of ["preview", "confirm"])
+				expect((await client.request(`${path}/${part}`, json(body))).status).toBe(400);
+			expect(
+				(await client.request(`${path}/draft?cardBase=${cardBase}`, { method: "DELETE" })).status,
+			).toBe(400);
+		}
+		const param = `cardBase=${before.cardBase}`;
+		expect(
+			(await client.request(`${path}/draft?${param}&${param}`, { method: "DELETE" })).status,
+		).toBe(400);
+		expect(await detail(path)).toEqual(before);
+	});
+
 	it("returns 409 for stale draft and relationship content without changing either", async () => {
 		const { id } = await capture();
 		const path = `/api/cards/${id}`;

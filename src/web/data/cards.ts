@@ -53,8 +53,8 @@ export const cardsApi = {
 		request(`${path(id)}/neighbours${queryString({ status, q })}`, cardNeighboursSchema),
 	save: (id: string, draft: CardDraft, base: CardDraft) =>
 		detail(id, "/draft", jsonBody("PUT", { draft, base })),
-	reset: (id: string, to?: "reading") =>
-		detail(id, `/draft${queryString({ to })}`, { method: "DELETE" }),
+	reset: (id: string, cardBase: string, to?: "reading") =>
+		detail(id, `/draft${queryString({ to, cardBase })}`, { method: "DELETE" }),
 	relationship: (id: string, value: Relationship, base: Relationship) =>
 		detail(id, "/relationship", jsonBody("PUT", { ...value, base })),
 	reprocess: (id: string, replaceDraft: boolean, destination?: ReadDestination, base?: CardDraft) =>
@@ -78,7 +78,7 @@ export const cardsApi = {
 	self: () => request("/api/self", selfSchema),
 	preview: (id: string, input: PreviewRequest) =>
 		request(`${path(id)}/preview`, confirmPreviewSchema, jsonBody("POST", input)),
-	confirm: (id: string, input: ConfirmRequest) =>
+	confirm: (id: string, input: ConfirmRequest & { cardBase: string }) =>
 		request(`${path(id)}/confirm`, confirmResultSchema, jsonBody("POST", input)),
 	detach: (id: string, removeAdded: boolean) =>
 		request(`${path(id)}/detach`, cardDetachResultSchema, jsonBody("POST", { removeAdded })),

@@ -1,7 +1,7 @@
 import { isSupportedCountry } from "libphonenumber-js/min";
 import { z } from "zod";
 import { bilingualSchema } from "./bilingual.ts";
-import { relationshipSchema } from "./confirm.ts";
+import { cardBaseSchema, relationshipSchema } from "./confirm.ts";
 import {
 	contactEditSchema,
 	PERSON_LIMITS,
@@ -293,6 +293,7 @@ export type CardCandidate = z.infer<typeof cardCandidateSchema>;
 
 /** Everything the review screen of one card shows. */
 export const cardDetailSchema = cardSummarySchema.extend({
+	cardBase: cardBaseSchema,
 	processError: z.string(),
 	extractionProvider: z.string(),
 	extractionModel: z.string(),
