@@ -271,39 +271,43 @@ test("Not now leaves the LINE identity unlinked", async ({ page, installation })
 	await expect(page).toHaveURL(/\/login\?notice=line_pending$/);
 });
 
-test("the active service worker always bypasses LINE navigations and never replaces the offline shell", async ({
-	page,
-	installation,
-	context,
-}) => {
-	const liff = await enable(installation, page);
-	liff.ids.clear();
-	await page.goto("/login");
-	await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
-	const shell = () => page.evaluate(async () => (await caches.match("/"))?.text());
-	expect(await page.evaluate(() => caches.keys())).toContain("my-network-shell-v2");
-	const initial = await shell();
-	expect(initial).toContain('id="root"');
-	const policies = new Set<string>();
-	for (const path of ["/line", "/line/capture", "/line", "/line/capture"]) {
-		const response = await page.goto(path);
-		expect(response?.fromServiceWorker()).toBe(false);
-		policies.add(response?.headers()["content-security-policy"] ?? "");
-		await expect(page.getByRole("link", { name: "再試一次" })).toBeVisible();
-		expect(await shell()).toBe(initial);
-		expect(await page.evaluate(async (url) => !!(await caches.match(url)), path)).toBe(false);
-	}
-	expect(policies.size).toBe(4);
-	await context.setOffline(true);
-	try {
-		for (const path of ["/line", "/line/people"]) {
-			const offline = await context.newPage();
-			await expect(offline.goto(path)).rejects.toThrow(/ERR_INTERNET_DISCONNECTED|ERR_FAILED/);
-			await offline.close();
+test.describe("service worker navigation", () => {
+	test.use({ serviceWorkers: "allow" });
+
+	test("the active service worker always bypasses LINE navigations and never replaces the offline shell", async ({
+		page,
+		installation,
+		context,
+	}) => {
+		const liff = await enable(installation, page);
+		liff.ids.clear();
+		await page.goto("/login");
+		await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+		const shell = () => page.evaluate(async () => (await caches.match("/"))?.text());
+		expect(await page.evaluate(() => caches.keys())).toContain("my-network-shell-v2");
+		const initial = await shell();
+		expect(initial).toContain('id="root"');
+		const policies = new Set<string>();
+		for (const path of ["/line", "/line/capture", "/line", "/line/capture"]) {
+			const response = await page.goto(path);
+			expect(response?.fromServiceWorker()).toBe(false);
+			policies.add(response?.headers()["content-security-policy"] ?? "");
+			await expect(page.getByRole("link", { name: "再試一次" })).toBeVisible();
+			expect(await shell()).toBe(initial);
+			expect(await page.evaluate(async (url) => !!(await caches.match(url)), path)).toBe(false);
 		}
-	} finally {
-		await context.setOffline(false);
-	}
+		expect(policies.size).toBe(4);
+		await context.setOffline(true);
+		try {
+			for (const path of ["/line", "/line/people"]) {
+				const offline = await context.newPage();
+				await expect(offline.goto(path)).rejects.toThrow(/ERR_INTERNET_DISCONNECTED|ERR_FAILED/);
+				await offline.close();
+			}
+		} finally {
+			await context.setOffline(false);
+		}
+	});
 });
 
 test("ordinary sign-in while LINE is off makes no LINE requests and shows no dialog", async ({

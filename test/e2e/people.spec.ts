@@ -1718,9 +1718,6 @@ test("contact actions follow kind and status, copy printed values and keep keybo
 });
 
 test.describe("the number formatter is fetched on demand", () => {
-	// A service worker would answer the page's requests for script files out of this test's reach.
-	test.use({ serviceWorkers: "block" });
-
 	test("numbers stay as printed while local display is off or its formatter cannot be fetched", async ({
 		page,
 		installation,
