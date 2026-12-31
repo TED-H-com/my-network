@@ -695,7 +695,7 @@ GitHub 回傳 404 時結果為 `none`。本機版本號無效時回傳 `unknown`
 
 - 公開 POST 只接受同源的 `application/x-www-form-urlencoded` 表單，包含 `id_token` 和選填的 `key`。格式有誤或缺少權杖回傳 400，來源不符回傳 403 `cross_site`，超過 16 KiB 回傳 413。
 - 伺服器將權杖和登入頻道 ID 送至 LINE 驗證，最多等 10 秒。帳號符合時建立一般工作階段並以 303 前往 `/capture`、`/cards` 或 `/people`。未填或未知的鍵值前往 `/`。其餘情形以 303 前往 `/login?notice=代碼`，若目的地是上述三個頁面之一，會以網址編碼的 `next` 參數保留目的地。驗證遭拒為 `line_refused`，帳號不符為 `line_mismatch`，服務或暫存空間無法使用為 `line_unavailable`。這些失敗計入 LINE 登入自己的失敗次數上限，額度與一般登入相同，但分開計算：LINE 登入失敗不會占用通行密語的嘗試次數，通行密語輸入錯誤也不會擋住 LINE 登入。達到上限後同樣以 303 前往一般登入頁面（`line_unavailable`），伺服器不再向 LINE 驗證。
-- 尚未連結時回傳 `line_pending`，不建立工作階段。伺服器在記憶體暫存待確認資料 10 分鐘，最多 100 筆。隨機識別碼存於 `mn_liff_pending` Cookie（HttpOnly、SameSite=Lax、路徑 `/api/settings/line`、有效 600 秒，Secure 規則同工作階段）。再次操作會替換 Cookie。
+- 尚未連結時回傳 `line_pending`，不建立工作階段。伺服器在記憶體暫存待確認資料，最多 100 筆，每筆保留 10 分鐘。同一個 LINE 帳號在相同登入頻道和 LIFF 應用程式再次登入時，原識別碼失效，10 分鐘重新起算，不會多占一筆。隨機識別碼存於 `mn_liff_pending` Cookie（HttpOnly、SameSite=Lax、路徑 `/api/settings/line`、有效 600 秒，Secure 規則同工作階段）。再次操作會替換 Cookie。
 - 在同一瀏覽器登入後，GET 查詢回傳 200 `{pending: false}` 或 `{pending: true, name?, tag}`。若已過期、任一開關關閉、任一識別碼改變或已有連結，伺服器會丟棄待確認資料。
 - 確認連結時，請將查詢回傳的 UUID 填入 JSON 本文 `{"tag": …}`。若未傳本文、本文格式錯誤、缺少 UUID、UUID 格式錯誤或有多餘欄位，回傳 400 並保留待確認資料。格式正確的確認要求會用掉待確認資料。若 UUID 不符、資料遺失或過期、已連結、任一開關關閉或任一識別碼改變，回傳 409 `conflict`，原因為 `line_changed`。
 - 即使離線，對話框也會立即送出連結要求，最多等 10 秒。逾時無法撤銷伺服器已接受的寫入。連結只儲存驗證過的使用者 ID。解除連結不需本文。連結與解除連結皆不傳 `base`，成功回傳 204，不變更設定版本。

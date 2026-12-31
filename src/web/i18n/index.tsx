@@ -96,6 +96,12 @@ export function translate(
 	return interpolate(template, params);
 }
 
+/** Editor rows use translated labels. User-entered names keep common.removeItem’s space. */
+export function removeRowLabel(language: UiLanguage, label: string): string {
+	const gap = language === "zh-TW" && !/^[A-Za-z0-9]/.test(label) ? "" : " ";
+	return `${translate(language, "common.remove")}${gap}${label}`;
+}
+
 function readInitialBrowserLanguage(): UiLanguage {
 	let stored: string | null = null;
 	if (typeof window !== "undefined") {
