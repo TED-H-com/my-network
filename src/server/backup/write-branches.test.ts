@@ -211,6 +211,37 @@ it("stops the stream if a restored row understates the actual picture length", a
 	}
 });
 
+it.each([
+	[0, 0],
+	[780, 6],
+	[1600, 6],
+] as const)(
+	"preserves the manifest compression decision with %i setting values",
+	async (count, level) => {
+		await picture();
+		// The tables alone fit against the first table. The repetitive manifest
+		// needs STORE with no values, needs its own trial with 780, and fits
+		// against the earlier tables alone with 1600.
+		await runtime.ctx.db
+			.insertInto("setting")
+			.values({
+				key: "test",
+				value_json: JSON.stringify(Array.from({ length: count }, (_, i) => i)),
+				updated_at: at,
+			})
+			.execute();
+		using entries = vi.spyOn(ZipFile.prototype, "addReadStream");
+		await save("a".repeat(256 * 1024));
+		expect(entries).toHaveBeenCalledWith(
+			expect.anything(),
+			"manifest.json",
+			expect.objectContaining({ compressionLevel: level }),
+		);
+		const archive = await openVerifiedBackup(join(runtime.dataDir, "out.zip"));
+		archive.zip.close();
+	},
+);
+
 it("counts the compressed size of earlier tables when deciding whether the next fits", async () => {
 	// The first table fits. The second would only fit if we credited the first
 	// at its uncompressed size or forgot the first table's expanded bytes.

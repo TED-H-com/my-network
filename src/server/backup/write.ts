@@ -168,6 +168,7 @@ async function prepareTables(
 		name: string,
 		size: number,
 		read: () => AsyncIterable<Buffer> | Buffer,
+		textBound: number,
 	) => Promise<void>,
 ) {
 	const { maxRestoreBytes } = source.config;
@@ -215,12 +216,19 @@ async function prepareTables(
 			Buffer.byteLength(JSON.stringify(manifest)),
 			pictures?.keys.size ?? 0,
 		);
-		checkExpandedSize(tableBytes + (pictures?.bytes ?? 0) + manifestBytes, maxRestoreBytes);
+		const textBound = tableBytes + manifestBytes;
+		checkExpandedSize(textBound + (pictures?.bytes ?? 0), maxRestoreBytes);
 		if (addEntry) {
 			for (const { name, start, end } of ranges) {
 				signal.throwIfAborted();
-				await addEntry(`data/${name}.ndjson`, end - start, () =>
-					end === start ? Buffer.alloc(0) : createReadStream(path, { start, end: end - 1, signal }),
+				await addEntry(
+					`data/${name}.ndjson`,
+					end - start,
+					() =>
+						end === start
+							? Buffer.alloc(0)
+							: createReadStream(path, { start, end: end - 1, signal }),
+					textBound,
 				);
 			}
 		}
@@ -243,23 +251,33 @@ async function populate(
 ) {
 	const { maxRestoreBytes } = source.config;
 	let expanded = 0;
-	let compressed = 0;
-	async function addEntry(name: string, size: number, read: () => AsyncIterable<Buffer> | Buffer) {
+	let compressedFloor = 0;
+	async function addEntry(
+		name: string,
+		size: number,
+		read: () => AsyncIterable<Buffer> | Buffer,
+		textBound?: number,
+	) {
 		signal.throwIfAborted();
 		expanded += size;
 		checkExpandedSize(expanded, maxRestoreBytes);
-		// At every prefix we can afford either the measured DEFLATE size or STORE.
-		// STORE adds the same number of bytes to both totals, preserving the bound.
 		let compressionLevel = 0;
 		let storedSize = size;
 		if (!name.startsWith("blobs/")) {
-			const candidate = await deflatedSize(read(), signal);
-			if (fitsCompressionLimit(expanded, compressed + candidate)) {
+			// Once all tables plus the largest manifest fit at 99:1 against earlier
+			// compressed bytes alone, every remaining DEFLATE decision is certain.
+			// Count zero for those entries. STORE pictures add equally to both totals.
+			// Until then measure exactly: a later table may need the full credit.
+			// The manifest comes last, so its exact prefix includes the actual pictures.
+			const candidate = fitsCompressionLimit(textBound ?? expanded, compressedFloor)
+				? 0
+				: await deflatedSize(read(), signal);
+			if (fitsCompressionLimit(expanded, compressedFloor + candidate)) {
 				compressionLevel = DEFLATE_LEVEL;
 				storedSize = candidate;
 			}
 		}
-		compressed += storedSize;
+		compressedFloor += storedSize;
 		// yazl retains descriptors until the central directory. Keep image buffers out of them.
 		const input = new PassThrough();
 		zip.addReadStream(input, name, { size, compressionLevel });

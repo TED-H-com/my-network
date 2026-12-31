@@ -1,4 +1,4 @@
-import { createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import { open, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -16,7 +16,11 @@ import { BACKUP_TABLES, openVerifiedBackup } from "./index.ts";
 
 vi.mock("node:fs", async (original) => {
 	const fs = await original<typeof import("node:fs")>();
-	return { ...fs, createWriteStream: vi.fn(fs.createWriteStream) };
+	return {
+		...fs,
+		createReadStream: vi.fn(fs.createReadStream),
+		createWriteStream: vi.fn(fs.createWriteStream),
+	};
 });
 vi.mock("node:fs/promises", async (original) => {
 	const fs = await original<typeof import("node:fs/promises")>();
@@ -50,6 +54,40 @@ it("creates only the table spool and delivers ZIP bytes before reading pictures"
 	expect(open).not.toHaveBeenCalled();
 	expect(writeFile).not.toHaveBeenCalled();
 });
+
+it.each([32, 48 * 1024])(
+	"avoids redundant compression trials without changing the method for a %i-byte setting",
+	async (length) => {
+		const { ctx, dataDir } = runtime;
+		await ctx.db
+			.insertInto("setting")
+			.values({
+				key: "test",
+				value_json: JSON.stringify("a".repeat(length)),
+				updated_at: ctx.now().toISOString(),
+			})
+			.execute();
+		const file = join(dataDir, "out.zip");
+		vi.mocked(createReadStream).mockClear();
+		await writeInstallationBackup(ctx, createWriteStream(file));
+		const reads = vi
+			.mocked(createReadStream)
+			.mock.calls.filter(([path]) => String(path).endsWith("tables.ndjson"));
+		const archive = await openVerifiedBackup(file);
+		try {
+			// The larger setting needs the compressed bytes of person_photo to fit at 99:1.
+			// Checking just the current prefix would skip that trial and store the setting raw.
+			expect(archive.tables.get("setting")?.deflated).toBe(true);
+			if (length === 32) {
+				// For the smaller setting the first table alone covers the whole archive.
+				const nonempty = [...archive.tables.values()].filter((table) => table.size > 0);
+				expect(reads).toHaveLength(nonempty.length + 1);
+			}
+		} finally {
+			archive.zip.close();
+		}
+	},
+);
 
 function command(file: string) {
 	const program = new Command();
