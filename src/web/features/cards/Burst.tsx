@@ -5,6 +5,7 @@ import { prepareUpload, QueueFull, UPLOAD_LIMIT, uploads } from "../../data/uplo
 import { useT } from "../../i18n/index.tsx";
 import { useFocusOnChange } from "../../ui/focus.ts";
 import { Button } from "../../ui/index.ts";
+import { LimitButton } from "../../ui/textLimits.tsx";
 import { carriedDetails } from "./batch.ts";
 import { RelationshipFields } from "./shared.tsx";
 import { Thumbnail } from "./Uploads.tsx";
@@ -169,14 +170,14 @@ export function Burst({
 								{t("capture.shutter")}
 							</Button>
 						) : (
-							<Button
+							<LimitButton
 								className="flex-1"
 								loading={camera.starting}
 								disabled={!relationshipSchema.safeParse(details).success}
 								onClick={camera.start}
 							>
 								{t(setup ? "capture.startCamera" : "capture.restartCamera")}
-							</Button>
+							</LimitButton>
 						)}
 						<Button variant="ghost" disabled={saving} onClick={finish}>
 							{t(setup ? "capture.returnFront" : "capture.finish")}

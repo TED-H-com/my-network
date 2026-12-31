@@ -1,6 +1,7 @@
 import { type InputHTMLAttributes, type ReactNode, type Ref, useId } from "react";
 import { FormField } from "./FormField.tsx";
 import { cx, fieldBorder } from "./helpers.tsx";
+import { useTextLimit } from "./textLimits.tsx";
 
 export interface TextFieldProps extends InputHTMLAttributes<HTMLInputElement> {
 	readonly ref?: Ref<HTMLInputElement> | undefined;
@@ -20,7 +21,12 @@ export function TextField({
 	label,
 	hint,
 	actionError,
-	error,
+	error: fieldError,
+	value,
+	defaultValue,
+	maxLength,
+	onCompositionStart,
+	onCompositionEnd,
 	required = false,
 	leading,
 	trailing,
@@ -31,6 +37,20 @@ export function TextField({
 	"aria-describedby": ariaDescribedBy,
 	...rest
 }: TextFieldProps) {
+	const { message, control: input } = useTextLimit(
+		{
+			ref,
+			value,
+			defaultValue,
+			maxLength,
+			onCompositionStart,
+			onCompositionEnd,
+			onChange,
+			onValueChange,
+		},
+		rest.type === "search",
+	);
+	const error = message ?? fieldError;
 	const generatedId = useId();
 	const inputId = id ?? generatedId;
 	const hasError = error !== undefined && error !== null && error !== false && error !== "";
@@ -47,15 +67,11 @@ export function TextField({
 				</span>
 			)}
 			<input
-				ref={ref}
+				{...input}
 				id={inputId}
 				required={required}
 				aria-invalid={hasError || undefined}
 				aria-describedby={describedBy}
-				onChange={(event) => {
-					onChange?.(event);
-					onValueChange?.(event.target.value);
-				}}
 				className={cx(
 					"min-h-11 w-full rounded-[var(--radius-control)] border bg-surface px-3.5 py-2.5",
 					"text-base text-ink-primary placeholder:text-ink-tertiary",
@@ -74,7 +90,13 @@ export function TextField({
 		</div>
 	);
 
-	if (label === undefined && !hasHint && !hasError) {
+	if (
+		containerClassName === undefined &&
+		maxLength === undefined &&
+		label === undefined &&
+		!hasHint &&
+		!hasError
+	) {
 		return control;
 	}
 

@@ -338,11 +338,7 @@ function SearchForm({ search }: { search: SearchState }) {
 					icon={Search}
 					variant="primary"
 					type="submit"
-					disabled={
-						!online ||
-						(ai && (pending || !text.trim())) ||
-						text.length > (ai ? MAX_QUESTION_LENGTH : 200)
-					}
+					disabled={!online || (ai && (pending || !text.trim()))}
 					loading={ask.isPending}
 					label={t("nav.search")}
 				/>
@@ -371,13 +367,10 @@ function SearchForm({ search }: { search: SearchState }) {
 export function SearchBar({ query, question }: { query: PeopleQuery; question: string }) {
 	const t = useT();
 	const search = useSearchBar(query, question);
-	const { ai, text, state, ask, run, chips, apply, open, show } = search;
+	const { text, state, ask, run, chips, apply, open, show } = search;
 	return (
 		<div className="space-y-2">
 			<SearchForm search={search} />
-			{ai && text.length > MAX_QUESTION_LENGTH && (
-				<p role="alert">{t("people.tooLong", { n: MAX_QUESTION_LENGTH })}</p>
-			)}
 			{state && (
 				<p className="text-sm text-brand-700" role="status">
 					{joinSentences(

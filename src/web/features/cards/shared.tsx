@@ -168,7 +168,6 @@ export function RelationshipFields(
 						label={t("capture.introducer")}
 						value={value.introducerText}
 						maxLength={200}
-						error={value.introducerText.length > 200 && t("people.tooLong", { n: 200 })}
 						onValueChange={(introducerText) => onChange({ ...value, introducerText })}
 					/>
 					<Introducer {...props} />

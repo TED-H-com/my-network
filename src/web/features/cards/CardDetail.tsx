@@ -40,6 +40,7 @@ import {
 	useToast,
 } from "../../ui/index.ts";
 import { Alert } from "../../ui/recoveryFocus.tsx";
+import { LimitButton, TextLimitScope, useOverLimitField } from "../../ui/textLimits.tsx";
 import { DraftEditor } from "./DraftEditor.tsx";
 import { Match } from "./Match.tsx";
 import { canPreview, editChanged, wallCardUrl, wallFilters, wallUrl } from "./model.ts";
@@ -105,7 +106,9 @@ export default function CardDetailPage({ params }: RoutePageProps) {
 			{/* A pending confirmation belongs to this card and must close when we leave it. */}
 			{query.data && (
 				<ConfirmProvider key={id}>
-					<Review card={query.data} back={back} continueReview={!!(previous || next)} />
+					<TextLimitScope>
+						<Review card={query.data} back={back} continueReview={!!(previous || next)} />
+					</TextLimitScope>
 				</ConfirmProvider>
 			)}
 		</>
@@ -213,6 +216,7 @@ function useCardReview({ card, back, continueReview }: ReviewProps) {
 	const invalidate = useInvalidate();
 	const toast = useToast();
 	const edits = useCardEdits(card);
+	const overLimit = useOverLimitField();
 	const { dirty, valid, draft, relationship, data, checkLatest, update } = edits;
 	const [confirming, setConfirming] = useState(false);
 	const operation = useSubmission({
@@ -242,7 +246,7 @@ function useCardReview({ card, back, continueReview }: ReviewProps) {
 			? t("cards.saving")
 			: conflict
 				? t("cards.reload")
-				: !valid
+				: !valid && !overLimit
 					? t("capture.dateError")
 					: "";
 	const invalidTag = draft?.value.tags.some(({ name }) => name.trim() && !hasMatchableText(name));
@@ -272,7 +276,8 @@ function useCardReview({ card, back, continueReview }: ReviewProps) {
 		draftReason,
 		relationshipReason,
 		canEdit: card.status === "draft",
-		previewValid: canPreview(data),
+		previewValid: !overLimit && canPreview(data),
+		overLimit,
 		showDraft: card.status === "draft" || !!draft,
 	};
 }
@@ -643,14 +648,14 @@ function DraftPanel({ review }: { review: ReviewState }) {
 			<SectionHeader title={t("cards.editor")} count={data.uncertain.length} />
 			<ReadingPanel card={card} draft={data} onChange={change} />
 			<DraftEditor addToNote={review.edits.addToNote} draft={data} onChange={change} />
-			<Button
+			<LimitButton
 				fullWidth
 				disabled={!!draftReason}
 				loading={operation.isPending}
 				onClick={() => operation.mutate(save)}
 			>
 				{t("cards.save")}
-			</Button>
+			</LimitButton>
 			{draftReason && <p className="text-center text-sm text-ink-secondary">{draftReason}</p>}
 		</fieldset>
 	);
@@ -689,7 +694,7 @@ function RelationshipPanel({ review }: { review: ReviewState }) {
 					onChange={(value) => setRelationship({ base: relationship?.base ?? card, value })}
 				/>
 			</fieldset>
-			<Button
+			<LimitButton
 				fullWidth
 				disabled={!!relationshipReason}
 				onClick={() =>
@@ -700,7 +705,7 @@ function RelationshipPanel({ review }: { review: ReviewState }) {
 				}
 			>
 				{t("cards.saveRelationship")}
-			</Button>
+			</LimitButton>
 			{relationshipReason && (
 				<p className="text-center text-sm text-ink-secondary">{relationshipReason}</p>
 			)}
@@ -799,7 +804,7 @@ function LeaveDialog({ review }: { review: ReviewState }) {
 		<Dialog open title={t("cards.leave")} onClose={stay}>
 			<div className="grid gap-2">
 				<Button
-					disabled={!!draftReason}
+					disabled={!!draftReason || !!review.overLimit}
 					onClick={() => {
 						operation.mutate(() => save(leave), { onError: stay });
 					}}

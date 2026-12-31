@@ -27,6 +27,7 @@ import {
 	useConfirm,
 } from "../../ui/index.ts";
 import { sharedFailure, useUploadFocus } from "../../ui/recoveryFocus.tsx";
+import { LimitButton, TextLimitScope } from "../../ui/textLimits.tsx";
 import {
 	Facts,
 	Failure,
@@ -56,7 +57,7 @@ function Contacts() {
 	for (const key of ["q", "cursor", "limit", "status"]) params.delete(key);
 	const invalid = filtered && !filter.success;
 	return (
-		<>
+		<TextLimitScope>
 			<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 				<Select
 					label={t("admin.selection")}
@@ -106,7 +107,7 @@ function Contacts() {
 							<h3 className="font-semibold text-ink-primary">{t(`admin.formats.${format}`)}</h3>
 							<p>{t(`admin.hints.${format}`)}</p>
 						</div>
-						<Button
+						<LimitButton
 							className="shrink-0"
 							variant="secondary"
 							size="sm"
@@ -127,11 +128,11 @@ function Contacts() {
 							}}
 						>
 							{t("admin.get")}
-						</Button>
+						</LimitButton>
 					</div>
 				))}
 			</div>
-		</>
+		</TextLimitScope>
 	);
 }
 function Backup() {

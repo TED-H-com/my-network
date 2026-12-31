@@ -77,6 +77,8 @@ export const en = {
 		openMenu: "Open menu",
 		notifications: "Notifications",
 		viewSaved: "View saved changes",
+		textTooLong: "{length} characters entered. The limit is {max}.",
+		searchTooLong: "Search paused. {length} characters entered. The limit is {max}.",
 		searchPlaceholder: "Search contacts",
 		emptyTitle: "Nothing here yet",
 		errorTitle: "Unable to load data",

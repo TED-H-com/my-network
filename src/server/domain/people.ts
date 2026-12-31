@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Contacted, PeopleQuery, PersonList } from "../../shared/api.ts";
 import { matchKey } from "../../shared/bilingual.ts";
-import type { PersonEdit, PersonSave } from "../../shared/edit.ts";
+import { completeNameParts, type PersonEdit, type PersonSave } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { localDate, newId } from "../../shared/ids.ts";
 import type { PersonDetail } from "../../shared/model.ts";
@@ -366,7 +366,7 @@ export async function persistPerson(
 	const at = ctx.now().toISOString();
 	const creation =
 		personId === null && save.clientKey !== undefined
-			? { key: save.clientKey, hash: creationHash(save.edit) }
+			? { key: save.clientKey, hash: creationHash(completeNameParts(save.edit)) }
 			: null;
 	async function persist(tx: Queryable) {
 		if (creation !== null) {
@@ -378,7 +378,7 @@ export async function persistPerson(
 			if (prior) {
 				if (prior.client_key_hash === creation.hash) return prior.id;
 				// Earlier clients could not send parts and older fingerprints omit them.
-				const { familyName, givenName, ...legacy } = save.edit;
+				const { familyName, givenName, ...legacy } = completeNameParts(save.edit);
 				if (
 					!familyName.local &&
 					!familyName.latin &&

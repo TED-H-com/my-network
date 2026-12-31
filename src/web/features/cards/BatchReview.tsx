@@ -2,6 +2,7 @@ import { type Relationship, relationshipSchema } from "../../../shared/confirm.t
 import { UPLOAD_LIMIT } from "../../data/uploads.ts";
 import { useT } from "../../i18n/index.tsx";
 import { Button } from "../../ui/index.ts";
+import { LimitButton } from "../../ui/textLimits.tsx";
 import type { Batch } from "./batch.ts";
 import { RelationshipFields } from "./shared.tsx";
 import { Thumbnail } from "./Uploads.tsx";
@@ -99,14 +100,14 @@ export function BatchReview({
 					{count > 0 && (
 						<>
 							{billing && <p className="text-sm text-ink-secondary">{billing}</p>}
-							<Button
+							<LimitButton
 								fullWidth
 								loading={saving}
 								disabled={!relationshipSchema.safeParse(details).success}
 								onClick={save}
 							>
 								{count === 1 ? t("capture.addOne") : t("capture.addMany", { count })}
-							</Button>
+							</LimitButton>
 						</>
 					)}
 				</fieldset>
