@@ -237,6 +237,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 仍有效的項目會提供目前的草稿作為 PUT 草稿的 `base`，或提供 PUT 聯絡人所需的 `personId`、`baseUpdatedAt` 以及依序列出的關聯身分 `identityIds`。已確認的名片以目前的聯絡人、關聯身分、現任職稱和使用中的聯絡方式為準。請透過原有編輯路徑套用選擇。比對本身不會變更已儲存的資料或影像。
 - `read-waiting` 傳 `{includeFailed}`（布林值），回傳 `queued`（200）。只處理請求開始時已準備好且符合條件的草稿。每月剩餘額度必須足夠每張至少呼叫一次並使用一個詞元，否則回傳 429 `quota_exceeded`，整批都不會排入佇列。每次呼叫 AI 服務前仍會檢查額度。回傳的數量只計算新排入佇列的名片，略過期間已編輯、確認或排入佇列的草稿。中斷後可重試，將剩餘草稿排入佇列。
 - 在同一個伺服器行程中，若已有 `read-waiting` 請求正在將名片排入佇列，對同一個資料庫再次提出請求會回傳 503 `busy`，並附上 `Retry-After: 3`。請至少等三秒再重試。重試時會重新選取當時符合條件的草稿。
+- `read-waiting` 或 `readings/compare` 在排入佇列前因額度不足而拒絕多張名片時，`error.details` 除了 `which`（`calls` 或 `tokens`）、`limit`、`usage` 和 `resetsAt`，還會回傳 `selectedCards`（本次名片張數）。請減少張數或調高額度。每張一個詞元只是最低需求。
 - [預覽](../src/shared/confirm.ts)傳 `{draft, personId, isSelf, autoLink}`。將 `autoLink` 設為 `true` 可依組織比對身分。請檢查預計套用的 `edit`、`changes` 和 `questions`。
 - `confirm` 傳預覽回傳的 `draft`、`personId` 和 `baseUpdatedAt`，另加 `isSelf`、`relationship` 和 `faceIds`（限這張名片相關照片中的人臉，最多 50 個）。
 - 若加入新標籤後會超過 200 個不同的標籤，`preview` 和 `confirm` 都會回傳 409 `conflict`，`error.details` 包含 `reason: "tag_limit"`、`limit: 200` 和 `atLimit: 1`，名片仍未確認。草稿沒有加入新標籤時，即使原有標籤已超過上限，仍可預覽和確認，並保留所有標籤。

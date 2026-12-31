@@ -15,7 +15,7 @@ import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import { AI_PROVIDERS } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
-import { getAiUsage, meteredLLM } from "./ai-usage.ts";
+import { checkAiQuota, getAiUsage, meteredLLM } from "./ai-usage.ts";
 import { askPeople } from "./ask.ts";
 import { savePerson } from "./people.ts";
 import { writeSetting } from "./settings.ts";
@@ -172,8 +172,14 @@ describe("AI usage", () => {
 		await limit(null, 200);
 		await adapter.generate(request);
 		expect((await getAiUsage(ctx)).state.tokens).toBe("warning");
+		await checkAiQuota(ctx, 40);
+		await expect(checkAiQuota(ctx, 41)).rejects.toMatchObject({
+			message: expect.stringContaining("41 cards (160/200 tokens used)"),
+			details: { which: "tokens", limit: 200, usage: 160, selectedCards: 41 },
+		});
 		await limit(null, 160);
 		await expect(adapter.generate(request)).rejects.toMatchObject({
+			message: expect.stringContaining("Monthly AI limit reached (160/160 tokens)"),
 			details: { which: "tokens", limit: 160, usage: 160 },
 		});
 		await adapter.listModels();

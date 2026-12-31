@@ -70,10 +70,19 @@ async function quotaError(db: Queryable, month: string, timeZone: string, calls 
 		// There is no advance token count. Even a minimal answer needs a token per call.
 		if (limit !== null && usage + calls > limit) {
 			const resetsAt = resetTime(month, timeZone);
+			const details = { which, limit, usage, resetsAt };
+			if (calls > 1) {
+				const minimum = which === "tokens" ? " Each card needs at least one token." : "";
+				return new AppError(
+					"quota_exceeded",
+					`Not enough AI quota left this month for ${calls} cards (${usage}/${limit} ${which} used).${minimum} Try fewer cards or raise the limit.`,
+					{ details: { ...details, selectedCards: calls } },
+				);
+			}
 			return new AppError(
 				"quota_exceeded",
 				`Monthly AI limit reached (${usage}/${limit} ${which}). Raise the limit or try again after ${resetsAt}.`,
-				{ details: { which, limit, usage, resetsAt } },
+				{ details },
 			);
 		}
 	}

@@ -862,6 +862,9 @@ count toward quota. A direct request such as a key check returns HTTP 429 (`quot
 If a background reading hits the limit, the upload has already succeeded and you can still edit the draft.
 After raising the limit or waiting for the monthly reset, choose **Read again** or use **Read waiting cards**
 on the Cards screen. To retry failed readings too, check **Include previous failures** before you start.
+When you read waiting cards or compare readings, the app checks for one call and at least one token per card.
+If the remaining monthly allowance falls short, it queues none of the cards. Read individual drafts,
+select fewer cards to compare or raise the limit. Actual token use can be higher.
 Tokens are counted when the provider reports them, so calls in progress can take you over the token limit.
 
 If the database is temporarily busy, the server retries saving the AI answer before retrying the reading.

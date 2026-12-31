@@ -25,6 +25,23 @@ it.each([...ERROR_CODES, "network", "unexpected_reply"] as const)(
 	},
 );
 
+it("uses selection advice only for multi-card quota refusals", () => {
+	const quota = (which: string, selectedCards: unknown) =>
+		new ApiError("quota_exceeded", diagnostic, 429, { which, selectedCards });
+	for (const t of [zh, en]) {
+		for (const count of [undefined, 1, "2"])
+			expect(errorText(t, quota("calls", count))).toBe(t("admin.quotaReached"));
+		expect(errorText(t, quota("unknown", 2))).toBe(t("admin.quotaReached"));
+		expect(errorText(t, new ApiError("conflict", diagnostic, 409, quota("calls", 2).details))).toBe(
+			t("errors.conflict"),
+		);
+	}
+	expect(errorText(en, quota("calls", 151))).toContain("AI calls left this month for 151 cards");
+	expect(errorText(zh, quota("calls", 151))).toContain("AI 呼叫次數不足以辨識這 151 張名片");
+	expect(errorText(en, quota("tokens", 151))).toContain("at least one token");
+	expect(errorText(zh, quota("tokens", 151))).toContain("至少需要一個 Token");
+});
+
 it.each([
 	["ask_fallback_length", 200, "縮短問題", "shorter question"],
 	["ask_word_length", 60, "關鍵字", "keyword"],
