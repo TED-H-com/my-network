@@ -16,7 +16,7 @@ import { zhTW } from "../../src/web/i18n/zh-TW.ts";
 import { draft, draftIdentity } from "../helpers/drafts.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { LANGUAGES, setUiLanguage, structure } from "./support/a11y.ts";
-import { draftCard } from "./support/a11y-seed.ts";
+import { dashboard, draftCard } from "./support/a11y-seed.ts";
 import { expect, type Installation, test } from "./support/fixtures.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 
@@ -123,6 +123,54 @@ for (const language of LANGUAGES) {
 	const start = (page: Page) => button(page, cards.compare.start);
 	const field = (section: Locator, name: RegExp) => section.getByRole("checkbox", { name });
 	const apply = (section: Locator) => button(section, cards.compare.apply);
+	test(`waiting and comparison explain insufficient monthly quota in ${language}`, async ({
+		page,
+		installation: { api, mock },
+	}) => {
+		const limits = async (monthlyCalls: number | null, monthlyTokens: number | null) => {
+			const response = await api.put("/api/settings/ai/limits", {
+				data: { monthlyCalls, monthlyTokens, warningPercent: 80, base: null },
+			});
+			expect(response.status()).toBe(200);
+		};
+		await limits(0, null);
+		for (const name of ["Quill Example", "Ink Example"]) {
+			const front = {
+				name: "card.jpg",
+				mimeType: "image/jpeg",
+				buffer: await renderTestCard({ lines: [name] }),
+			};
+			expect((await api.post("/api/cards", { multipart: { front } })).status()).toBe(201);
+		}
+		await expect.poll(async () => (await dashboard(api)).drafts.unread.skipped).toBe(2);
+		await limits(1, null);
+		await setUiLanguage(page, language);
+		await page.goto("/cards");
+		await button(page, cards.read).press("Enter");
+		await button(page.getByRole("dialog"), common.confirm).press("Enter");
+		await expect(
+			page.getByText(
+				language === "en"
+					? /enough AI calls left this month for 2 cards.*fewer cards or raise the limit/
+					: /本月剩餘的 AI 呼叫次數不足以辨識這 2 張名片.*減少張數或調高額度/,
+			),
+		).toBeVisible();
+		await limits(null, 1);
+		await mode(page).press("Enter");
+		const boxes = page.locator("main li").getByRole("checkbox");
+		await boxes.nth(0).press("Space");
+		await boxes.nth(1).press("Space");
+		await start(page).press("Enter");
+		await expect(
+			page.getByText(
+				language === "en"
+					? /AI tokens left this month for 2 cards.*at least one token.*fewer cards or raise the limit.*Tokens · 0\/1 · Resets/
+					: /本月剩餘的 Token 不足以辨識這 2 張名片.*至少.*Token.*減少張數或調高額度.*Token 數 · 0\/1 · 額度重設時間/,
+			),
+		).toBeFocused();
+		await expectNoHorizontalOverflow(page);
+		expect(mock.control.requests).toHaveLength(0);
+	});
 	test(`comparison refusals preserve selection and focus in ${language}`, async ({
 		page,
 		installation,

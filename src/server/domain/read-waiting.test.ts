@@ -181,14 +181,14 @@ it("rolls back a failed second batch and publishes only committed jobs before re
 	expect(await queued()).toEqual(ids);
 });
 
-it("refuses the whole request before queueing if quota covers only the first batch", async () => {
+it.each(["calls", "tokens"])("explains insufficient %s for 151 cards", async (which) => {
 	await waitingDrafts(runtime, batch + 1);
 	const client = await signedInApp(runtime);
 	await writeSetting(
 		ctx.db,
 		ctx.now().toISOString(),
 		"aiLimits",
-		aiLimitsSchema.parse({ monthlyCalls: batch }),
+		aiLimitsSchema.parse(which === "calls" ? { monthlyCalls: batch } : { monthlyTokens: batch }),
 	);
 	const response = await client.request("/api/cards/read-waiting", {
 		method: "POST",
@@ -198,6 +198,23 @@ it("refuses the whole request before queueing if quota covers only the first bat
 	expect(response.status).toBe(429);
 	expect(await queued()).toEqual([]);
 	expect(await countUnreadCards(ctx.db)).toEqual({ skipped: batch + 1, failed: 0 });
+	expect(await ctx.db.selectFrom("ai_usage").select("id").execute()).toEqual([]);
+	expect(await response.json()).toEqual({
+		error: {
+			code: "quota_exceeded",
+			message:
+				which === "calls"
+					? "Not enough AI quota left this month for 151 cards (0/150 calls used). Try fewer cards or raise the limit."
+					: "Not enough AI quota left this month for 151 cards (0/150 tokens used). Each card needs at least one token. Try fewer cards or raise the limit.",
+			details: {
+				which,
+				limit: batch,
+				usage: 0,
+				resetsAt: expect.any(String),
+				selectedCards: batch + 1,
+			},
+		},
+	});
 });
 
 it("advances over a fully withdrawn page without announcing jobs", async () => {
