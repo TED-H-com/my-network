@@ -462,6 +462,15 @@ If a backup marks several contacts as your profile, restore keeps every contact,
 If restoring an archived contact would create a second active profile, clear **My profile** on one contact first.
 The web app inspects one upload at a time and keeps only the last successful inspection for up to 30 minutes.
 
+If you deleted a card before its photos were prepared, restore it with the photos. The next background
+check can queue the skipped preparation again. When recovering that work, the app checks the local job
+history for the same card and photo revision. If a reading already ended, the app marks the pending
+reading as failed so you can retry it manually. Finished jobs normally stay on this installation for
+one week. Without that history, a pending reading can run again and incur another charge.
+
+Restoring a card with imported fields gives no new permission to send it to AI. If you never requested
+a reading or the provider or server URL has changed, confirm the destination before sending.
+
 Restore keeps local API tokens and capture keys, preferring local rows when primary keys match.
 If the restored AI key is unreadable, restore can reuse a working local key with its provider and URL.
 Check the AI settings and whether Google or LINE needs to reconnect.
