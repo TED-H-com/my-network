@@ -161,6 +161,9 @@ for (const language of ["en", "zh-TW"] as const) {
 		await expect(preview).toContainText(`Gemini (${mock.url})`);
 		await expect(preview).toContainText(en ? "English" : "繁體中文");
 		await expect(preview).toContainText(en ? "contact details" : "聯絡方式");
+		await expect(preview).toContainText(
+			en ? "personal information in the text" : "寫在文字中的個人資料",
+		);
 		await expect(preview).toContainText(en ? "signature" : "署名");
 		await expect(preview).not.toContainText(/Private signature|kai@example.test/);
 		for (const [name, text] of [

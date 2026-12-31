@@ -233,7 +233,7 @@ export function createMcpServer(ctx: AppContext, { scope, actor }: Access): McpS
 	tool(
 		"ask_contacts",
 		"write",
-		"Find contacts from a question (up to 500 UTF-16 units after trimming). This bills the configured AI provider. If AI finds neither search intent nor filters, every word must match. This fallback refuses questions over 200 UTF-16 units. Ask a shorter question. An oversized interpretation fails in full (8 groups, 8 alternatives per group, 50 tag filters, 60 units per keyword, 300 per summary). For more pages, call search_contacts with the returned query as filters and people.nextCursor as cursor.",
+		"Find contacts from a question (up to 500 UTF-16 units after trimming). This bills the configured AI provider. It receives the question, up to 200 tag names, the reply language, today’s date and date ranges for the current and previous week, month and year, without contact records. The question and tags may contain personal information. If AI finds neither search intent nor filters, every word must match. This fallback refuses questions over 200 UTF-16 units. Ask a shorter question. An oversized interpretation fails in full (8 groups, 8 alternatives per group, 50 tag filters, 60 units per keyword, 300 per summary). For more pages without another AI call, use search_contacts with the returned query as filters and people.nextCursor as cursor.",
 		z.strictObject({ question: askRequestSchema.shape.question, limit: page.limit }),
 		async (input, signal) => {
 			const answer = await askPeople(ctx, input, { signal });

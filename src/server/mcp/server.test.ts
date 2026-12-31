@@ -433,7 +433,18 @@ describe("address book MCP tools", () => {
 				if (tool.name in writes(wang.id))
 					expect(tool.description).toContain("Requires write scope");
 			}
-			expect(tools.find((t) => t.name === "ask_contacts")?.description).toContain("bills");
+			const ask = tools.find((t) => t.name === "ask_contacts")?.description;
+			for (const disclosure of [
+				"bills",
+				"question",
+				"up to 200 tag names",
+				"reply language",
+				"today’s date",
+				"current and previous week, month and year",
+				"without contact records",
+				"search_contacts",
+			])
+				expect(ask).toContain(disclosure);
 		},
 	);
 

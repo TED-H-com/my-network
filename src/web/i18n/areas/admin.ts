@@ -421,7 +421,7 @@ export const adminZh = {
 	contents:
 		"ZIP 含聯絡人、名片、標籤、歷史、設定及 API 權杖雜湊等資料。不含通行密語、登入狀態、私人日曆連結及工作佇列。",
 	encryption:
-		"只有儲存的 AI 金鑰以此安裝的主金鑰加密。換到其他主金鑰時須重填。請妥善保管整份備份。",
+		"ZIP 本身未加密，請妥善保管。儲存的 AI 金鑰、Google 憑證和 LINE 頻道密鑰由主金鑰加密。還原後請檢查 AI 設定和各項連線。",
 	pictures: "包含圖片",
 	noPictures: "不含圖片的備份無法還原照片與名片影像。",
 	estimate: "壓縮前估計約 {size}，實際檔案大小可能不同。",
@@ -452,7 +452,7 @@ export const adminZh = {
 	no: "否",
 	written: "寫入 {written} 張圖片，略過 {skipped} 張。",
 	cleared: "AI 金鑰無法解密，已清除，請重新輸入。",
-	kept: "若備份含有 AI 金鑰，已保留。",
+	kept: "請確認還原後的 AI 設定。",
 	expires: "請在 {when} 前還原。",
 	import: "匯入聯絡人",
 	limits:
@@ -1003,7 +1003,7 @@ export const adminEn = {
 	contents:
 		"The ZIP includes contacts, cards, tags, history, settings and API token hashes. It excludes sign-in secrets, sessions, calendar links and queued jobs.",
 	encryption:
-		"Only the stored AI key is encrypted with this installation’s master key. Enter it again if the master key changes. Keep the ZIP private.",
+		"Keep the ZIP private. The archive itself is unencrypted. The master key encrypts saved AI keys, Google credentials and the LINE channel secret. Check AI settings and connections after restoring.",
 	pictures: "Include pictures",
 	noPictures: "A backup without pictures cannot restore photos or scans.",
 	estimate: "About {size} before compression. Actual size may vary.",
@@ -1035,7 +1035,7 @@ export const adminEn = {
 	no: "No",
 	written: "Wrote {written} picture files and skipped {skipped}.",
 	cleared: "The AI key could not be decrypted and was cleared. Enter it again.",
-	kept: "The AI key was kept if present.",
+	kept: "Check your AI settings after restoring.",
 	expires: "Restore before {when}.",
 	import: "Import contacts",
 	limits:

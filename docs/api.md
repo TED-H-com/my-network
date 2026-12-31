@@ -117,7 +117,7 @@ If the edit differs or the original fingerprint is missing, the server changes n
 The key and fingerprint stay with the record until deletion and survive backup and restore.
 Omitting the key creates a separate contact on each request. See the [request schema](../src/shared/edit.ts).
 
-Contact details and edits include bilingual `familyName` and `givenName`. On POST, omitted parts default to blank. On PUT, omitting either key keeps that part in both scripts. Send `{"local":"","latin":""}` for a key to clear it. Exports use the parts for a single script only when both parts are nonempty after trimming and match `name` after NFKC normalization and whitespace folding (local `familygiven` or `family given`, Latin `given family`, `family given` or `family, given`).
+Contact details and edits include bilingual `familyName` and `givenName`. On POST, omitted parts default to blank. On PUT, omitting either key keeps that part in both scripts. Send `{"local":"","latin":""}` for a key to clear it. Exports use the parts for a single script only when both parts are nonempty after trimming and match `name` after NFKC normalization and whitespace folding (local `familygiven` or `family given`, Latin `given family`, `family given` or `family, given`). When a name stays unsplit, including when combining both scripts, Google Contacts CSV puts the full name in `First Name` and leaves `Last Name` blank.
 
 | Method | Path | Access | What it does |
 |---|---|---|---|
@@ -210,7 +210,7 @@ Contact details and edits include bilingual `familyName` and `givenName`. On POS
 - Optional `frontCropped` and `backCropped` files require `draft` and the corresponding original. The server normalizes these files, strips metadata and uses them for thumbnails, QR codes and face detection. The outline editor starts at the supplied corners or the full frame. Editing the outline, turning or replacing that side generates a fresh crop from the original.
 - Malformed JSON, unknown or duplicate parts, invalid draft fields or corners, and missing prerequisites give 400 `bad_request` naming the part. A back outline requires `back`.
 - A supplied draft creates an unassigned card with `status: "draft"`, `hasImportDraft: true`, `draftSource: "import"` and `extractionStatus: "not_requested"`. The app prepares the pictures locally and keeps the supplied fields. Processing continues to `ready`. Codes stay visible alongside the draft. Edits change the source to `owner`. Reset without `to` restores the supplied fields.
-- No AI reading of that card takes place until the signed-in owner calls this card’s `reprocess` route (tokens get 403 on the first request). Until then, picture changes and `read-waiting` skip AI reading. The first reading keeps the draft even with `replaceDraft: true`. Later picture changes can trigger another reading.
+- No AI reading of that card takes place until the signed-in owner calls this card’s `reprocess` route (tokens get 403 on the first request). Until then, picture changes and `read-waiting` skip AI reading. The first reading keeps the draft even with `replaceDraft: true`. Later picture changes can trigger another reading. After confirmation, separate requests for public research or tag suggestions can send saved contact and role details without any prior AI reading.
 - Each plain-text QR code (`kind: "text"`) allows up to 500 UTF-16 code units before whitespace cleanup. Longer text is left out in full from local draft filling and every AI request, including late readings and comparisons. The photos still go to the provider as usual. There is no extra call. This limit does not apply to vCards or URLs.
 - Card details retain the full original in `codes[].text`. A structured QR code that exceeds a reading limit is omitted whole from local filling and the decoded hints sent to the provider. If merging an otherwise valid code would exceed a limit, only that code is left out of the result. The reading and other codes remain usable.
 - Match `codeId` to `codes[].id` in `extraction.omittedQrCodes`, or in the card’s top-level `omittedQrCodes` for local checks while a reading is pending, skipped or failed. Match the current code IDs because a previous reading can remain after a retake. Completed comparisons use `items[].omittedQrCodes`. Entries are `{codeId, reason: "text_too_long", limit: 500}` for plain text or `{codeId, reason: "field_too_long", field, limit}` for structured data.
@@ -541,6 +541,10 @@ computed before streaming, the download fails. Retry the request to get an updat
 - `GET /api/self/cards` returns roles in `person.roles`, or `{"person":null}` without an active profile.
 
 ## Backup
+
+Keep the ZIP private. The archive itself is unencrypted and includes API token hashes and saved signatures.
+The master key encrypts stored AI keys, Google credentials and the LINE channel secret. Keep that key
+separately. It is excluded from the archive.
 
 Inspection and restore return 400 `bad_request` when the [expansion limits](../README.en.md#where-your-data-lives)
 are exceeded. The reason is `backup_expanded_size` (with `maxBytes`) or `backup_compression_ratio` (with `maxRatio`).

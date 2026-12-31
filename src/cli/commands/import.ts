@@ -81,7 +81,7 @@ export function importCommand(program: Command) {
 		.addOption(
 			new Option(
 				"--duplicates <action>",
-				"skip address book matches and duplicates within the file or create separate people",
+				"skip address book matches and every row in a duplicate group, including the first. Use new to create separate contacts",
 			)
 				.choices(["skip", "new"])
 				.default("skip"),
