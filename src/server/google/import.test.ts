@@ -45,7 +45,8 @@ import { batchSize } from "./people.ts";
 const fixture = googleFixture();
 const root = "/api/google/import";
 const links = () => fixture().ctx.db.selectFrom("google_link").selectAll().execute();
-const stored = () => fixture().ctx.db.selectFrom("google_import").selectAll().execute();
+const stored = () =>
+	fixture().ctx.db.selectFrom("google_import").selectAll().orderBy("position").execute();
 const membership = (contactGroupResourceName: string) => ({
 	contactGroupMembership: { contactGroupResourceName },
 });
