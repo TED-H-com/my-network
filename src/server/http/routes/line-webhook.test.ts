@@ -588,11 +588,15 @@ it("commits a minimal job before acknowledgement, then captures a front-only unr
 	});
 	for (const hidden of [owner, channelSecret, picture.replyToken, picture.webhookEventId])
 		expect(JSON.stringify(queued)).not.toContain(hidden);
+	// Check the LINE insert before preparation can replace its empty draft key.
+	await drain();
+	expect(await cards()).toMatchObject([{ search_text: "", process_status: "queued" }]);
 	await capture();
 	const [card] = await cards();
 	expect(card).toMatchObject({
 		status: "draft",
 		process_status: "ready",
+		search_text: "",
 		extraction_status: "skipped",
 		received_date: null,
 		occasion: "",

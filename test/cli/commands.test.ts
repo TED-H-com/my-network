@@ -343,19 +343,51 @@ it("protects exports, refuses unknown tags and applies the query schema", async 
 	);
 });
 
+it("skips both file duplicates by default and creates both with --duplicates new", async () => {
+	const runtime = await createTestRuntime({}, {}, dir);
+	try {
+		const file = join(dir, "peers.csv");
+		await writeFile(
+			file,
+			"Name,Email,Company,Title\nAda Kite,desk@example.org,Paper Moon,Pilot\nBo Kite,desk@example.org,Paper Moon,Designer\n",
+		);
+		const env = storageEnv();
+		const args = ["import", file, "--apply"];
+		const skipped = await cli(args, { env });
+		expect(skipped.stdout).not.toContain("Possible match:");
+		expect(skipped.stdout).toContain("#1 Ada Kite\n  Pilot — Paper Moon → new organization");
+		expect(skipped.stdout).toContain("#2 Bo Kite\n  Designer — Paper Moon → new organization");
+		expect(skipped.stdout).toContain("Created: 0, merged: 0, skipped: 2, failed: 0");
+		expect(skipped.stdout).toContain(
+			"Skipped positions: 1, 2. Open the file in the web app to review matches.",
+		);
+		const people = runtime.ctx.db.selectFrom("person").select("id");
+		expect(await people.execute()).toHaveLength(0);
+		const created = await cli([...args, "--duplicates", "new"], { env });
+		expect(created.stdout).toContain("Created: 2, merged: 0, skipped: 0, failed: 0");
+		expect(await people.execute()).toHaveLength(2);
+	} finally {
+		await runtime.dispose();
+	}
+});
+
 it("previews a candidate and imports only new people unless explicitly asked", async () => {
 	await seed();
 	const file = join(dir, "contacts.csv");
 	await writeFile(
 		file,
-		"Name,Email,Unmapped\n王大明,david.wang@example.com,123\nAda Lin,ada@example.com,456\n",
+		"Name,Email,Company,Unmapped\n王大明,david.wang@example.com,Paper Moon,123\nAda Lin,ada@example.com,Cloud Kite,456\n",
 	);
 	const preview = await cli(["import", file, "--encoding", "utf-8"]);
 	expect(preview.stdout).toContain("Contacts: 2");
 	expect(preview.stdout).toContain("Unmapped");
 	expect(preview.stdout).toMatch(/Possible match: 王大明.*範例科技.*email/);
-	const applied = await cli(["import", file, "--apply"]);
+	expect(preview.stdout).toContain("Paper Moon → new organization");
+	expect(preview.stdout).not.toContain("Ada Lin");
+	const applied = await cli(["import", file, "--apply", "--roles"]);
+	expect(applied.stdout).toContain("#2 Ada Lin\n  Cloud Kite → new organization");
 	expect(applied.stdout).toContain("Created: 1, merged: 0, skipped: 1");
+	expect(applied.stdout).toContain("Skipped positions: 1.");
 	const saved = JSON.parse((await cli(["export", "json", "--out", "-"])).stdout);
 	expect(saved.people).toHaveLength(2);
 	expect(saved.people).toContainEqual(

@@ -110,6 +110,13 @@ export function matchKey(text: string): string {
 	return foldText(text).replace(separators, "").normalize("NFC");
 }
 
+/** Card search also accepts literal LIKE metacharacters, including their full-width forms. */
+export function matchKeyWithLiterals(text: string): string {
+	return foldText(text)
+		.replace(/(?![%_\\])[\s\p{P}\p{S}]/gu, "")
+		.normalize("NFC");
+}
+
 // Legal-form words that do not tell two organisations apart. Longest first, so that
 // "股份有限公司" is removed whole instead of leaving "股份" behind.
 const CJK_LEGAL_FORMS = [

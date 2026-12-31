@@ -6,6 +6,7 @@ import type { AppConfig } from "./config.ts";
 import type { AppContext } from "./context.ts";
 import { sweepUnreferencedBlobs } from "./domain/lifecycle.ts";
 import { type CardWork, createCardWork, reconcileCards } from "./domain/pipeline.ts";
+import { scheduledBackups } from "./domain/scheduled-backups.ts";
 import { seedDefaultTags } from "./domain/tags.ts";
 import { startGoogleWorker } from "./google/jobs.ts";
 import { createApp } from "./http/app.ts";
@@ -26,6 +27,8 @@ export interface RunningServer {
 }
 
 interface ServerTimings {
+	backupInitialDelayMs?: number;
+	backupIntervalMs?: number;
 	sweepInitialDelayMs?: number;
 	sweepIntervalMs?: number;
 	idleTimeoutMs?: number;
@@ -144,11 +147,13 @@ export async function startServer(
 	faceModels.installInBackground();
 	startGoogleWorker(runtime.ctx);
 	const stopSweeps = scheduleBlobSweeps(runtime.ctx, timings);
+	const backups = scheduledBackups(runtime.ctx);
+	backups.start(timings.backupInitialDelayMs, timings.backupIntervalMs);
 
 	let closing: Promise<void> | undefined;
 	const close = (): Promise<void> => {
 		closing ??= (async () => {
-			await Promise.all([closeServer(), stopSweeps()]);
+			await Promise.all([closeServer(), stopSweeps(), backups.stop()]);
 			// Running jobs are interrupted and handed back to the queue before storage closes.
 			await Promise.all([work.stop(), imaging.close()]);
 			// Stops a download of the face models, releases them, then closes storage.

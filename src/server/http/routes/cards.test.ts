@@ -22,6 +22,7 @@ import {
 import { Hold, readsTable } from "../../../../test/helpers/staging.ts";
 import {
 	cardCandidateListSchema,
+	cardCaptureResultSchema,
 	cardDetachResultSchema,
 	cardDetailSchema,
 	cardListSchema,
@@ -81,7 +82,7 @@ describe("card HTTP API", () => {
 	async function capture(form = upload("front", front)) {
 		const result = await client.request("/api/cards", { method: "POST", body: form });
 		expect(result.status).toBe(201);
-		return cardSummarySchema.parse(await result.json());
+		return cardCaptureResultSchema.parse(await result.json());
 	}
 
 	async function detail(path: string, init?: RequestInit) {
@@ -470,6 +471,75 @@ describe("card HTTP API", () => {
 		events.length = 0;
 		expect((await client.request(path, { method: "DELETE" })).status).toBe(204);
 		expect(events).toEqual([personId]);
+	});
+
+	it("links a capture but keeps only the text if the introducer no longer exists", async () => {
+		const { ctx } = runtime;
+		const { id } = await savePerson(
+			ctx,
+			null,
+			{ edit: personWithTags("Test Guide", 0), baseUpdatedAt: null },
+			"owner",
+		);
+		const linked = { ...meeting, introducerPersonId: id, introducerText: "Workshop guide" };
+		const form = upload("front", front);
+		form.set("relationship", JSON.stringify(linked));
+		form.set("clientKey", "guide-capture");
+		const card = await capture(form);
+		expect(card).not.toHaveProperty("introducerCleared");
+		form.set("relationship", JSON.stringify({ ...linked, introducerPersonId: "invalid" }));
+		const retry = await client.request("/api/cards", { method: "POST", body: form });
+		expect(retry.status).toBe(400);
+		form.delete("clientKey");
+		form.set("relationship", JSON.stringify(linked));
+		const path = `/api/cards/${card.id}`;
+		expect(await detail(path)).toMatchObject({ relationship: linked, introducer: { id } });
+		await deletePerson(ctx, id, { deleteCards: false }, "owner");
+		const cleared = { relationship: { ...linked, introducerPersonId: null }, introducer: null };
+		expect(await detail(path)).toMatchObject(cleared);
+		const late = await capture(form);
+		expect(late.introducerCleared).toBe(true);
+		expect(await detail(`/api/cards/${late.id}`)).toMatchObject(cleared);
+		form.set("draft", JSON.stringify(first));
+		form.set("relationship", JSON.stringify({ ...linked, introducerPersonId: card.id }));
+		expect((await capture(form)).introducerCleared).toBe(true);
+		const edit = await client.request(`${path}/relationship`, json(linked, "PUT"));
+		expect(edit.status).toBe(400);
+		expect(await edit.json()).toMatchObject({
+			error: { code: "bad_request", message: "The introducer does not exist" },
+		});
+		expect(await detail(path)).toMatchObject(cleared);
+	});
+
+	it("rejects a malformed introducer on capture and the holder on a relationship edit", async () => {
+		const form = upload("front", front);
+		form.set("relationship", JSON.stringify({ ...meeting, introducerPersonId: "not-an-id" }));
+		const invalid = await client.request("/api/cards", { method: "POST", body: form });
+		expect(invalid.status).toBe(400);
+		const card = await capture();
+		expect(card).not.toHaveProperty("introducerCleared");
+		const path = `/api/cards/${card.id}`;
+		const response = await client.request(
+			`${path}/confirm`,
+			json({
+				draft: first,
+				personId: null,
+				baseUpdatedAt: null,
+				isSelf: false,
+				relationship: meeting,
+				faceIds: [],
+			}),
+		);
+		const { personId } = confirmResultSchema.parse(await response.json());
+		const edit = await client.request(
+			`${path}/relationship`,
+			json({ ...meeting, introducerPersonId: personId }, "PUT"),
+		);
+		expect(edit.status).toBe(400);
+		expect(await edit.json()).toMatchObject({
+			error: { code: "bad_request", message: "A person cannot be their own introducer" },
+		});
+		expect((await detail(path)).relationship).toEqual(meeting);
 	});
 
 	it("captures both sides, portrait and meeting once even when a client retries", async () => {

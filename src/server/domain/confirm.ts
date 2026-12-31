@@ -38,6 +38,7 @@ import { isTaxId } from "../../shared/tax-id.ts";
 import type { AppContext } from "../context.ts";
 import type { CardTable, Queryable, ReviewItemTable, Tx } from "../db/schema.ts";
 import { writeTransaction } from "../db/util.ts";
+import { cardSearchText, meetingColumns } from "./card-search.ts";
 import { checkedDraft } from "./cards.ts";
 import { recordChange } from "./changelog.ts";
 import { loadCardAdditions, personAfterDetach } from "./detach.ts";
@@ -819,19 +820,18 @@ async function writeConfirmedCard(
 	{ at, cardId, personId }: Confirmation,
 	request: ConfirmRequest,
 ) {
-	const relationship = request.relationship;
+	const fields = {
+		...meetingColumns(request.relationship),
+		draft_json: JSON.stringify(request.draft),
+	};
 	await tx
 		.updateTable("card")
 		.set({
 			person_id: personId,
 			status: "confirmed",
 			confirmed_at: at,
-			received_date: relationship.receivedDate,
-			occasion: relationship.occasion.trim(),
-			introducer_text: relationship.introducerText.trim(),
-			introducer_person_id: relationship.introducerPersonId,
-			note: relationship.note.trim(),
-			draft_json: JSON.stringify(request.draft),
+			...fields,
+			search_text: cardSearchText(fields, await defaultRegion(tx)),
 			updated_at: at,
 		})
 		.set(settleCardReading)

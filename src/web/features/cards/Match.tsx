@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Search, UserPlus } from "lucide-react";
 import { useState } from "react";
 import { blobUrl, type CardCandidate, type CardDetail } from "../../../shared/api.ts";
@@ -14,7 +14,6 @@ import {
 	type DraftIdentity,
 	HISTORY_DECISIONS,
 } from "../../../shared/extraction.ts";
-import type { PersonSummary } from "../../../shared/model.ts";
 import { cardsApi } from "../../data/cards.ts";
 import { ApiError } from "../../data/client.ts";
 import { errorText } from "../../data/errors.ts";
@@ -23,137 +22,20 @@ import { useSaveCompletion } from "../../data/saveCompletion.tsx";
 import { useSubmission } from "../../data/submission.ts";
 import { gapBetween, useT } from "../../i18n/index.tsx";
 import {
-	Avatar,
 	Badge,
 	BilingualText,
 	Button,
 	Card,
 	Checkbox,
-	EmptyState,
 	ErrorState,
-	LoadMore,
-	SearchInput,
 	SectionHeader,
 	Select,
 	Skeleton,
 	useConfirm,
 } from "../../ui/index.ts";
+import { PersonChoice, PersonSearch } from "../people/PersonSearch.tsx";
 import { forMatch } from "./model.ts";
 import { QueryError, useInvalidate, useOnline } from "./shared.tsx";
-
-function Choice({
-	person,
-	candidate,
-	strongest,
-	pick,
-}: {
-	person: PersonSummary;
-	candidate?: CardCandidate;
-	strongest?: boolean;
-	pick: () => void;
-}) {
-	const t = useT();
-	const details = useQuery({
-		queryKey: queryKeys.person(person.id),
-		queryFn: () => cardsApi.person(person.id),
-		enabled: !!candidate,
-	});
-	return (
-		<div
-			className={
-				strongest
-					? "grid gap-2 rounded-xl border border-brand-500 p-3"
-					: "grid gap-2 border-t border-hairline pt-3"
-			}
-		>
-			<div className="flex items-start gap-3">
-				<Avatar size={56} name={person.name} src={person.avatarSha && blobUrl(person.avatarSha)} />
-				<div className="min-w-0 space-y-1">
-					<BilingualText value={person.name} />
-					{details.data
-						? details.data.identities
-								.filter((role) => role.isCurrent)
-								.map((role) => (
-									<p key={role.id} className="text-sm text-ink-secondary">
-										{[
-											role.organization && joinBilingual(role.organization.name),
-											joinBilingual(role.department),
-											...role.titles
-												.filter((title) => title.isCurrent)
-												.map((title) => joinBilingual(title.title)),
-										]
-											.filter(Boolean)
-											.join(" · ")}
-									</p>
-								))
-						: person.headline && (
-								<p className="text-sm">
-									{joinBilingual(person.headline.organization)}{" "}
-									{joinBilingual(person.headline.title)}
-								</p>
-							)}
-					{candidate && (
-						<div className="flex flex-wrap gap-2 items-center text-sm text-ink-secondary">
-							<Badge
-								className="whitespace-normal!"
-								tone={strongest || candidate.strength === "likely" ? "brand" : "neutral"}
-							>
-								{t(`cards.${candidate.strength}`)}
-							</Badge>
-							{candidate.reasons.map((reason) => t(`cards.match.${reason}`)).join(" · ")}
-						</div>
-					)}
-				</div>
-			</div>
-			<QueryError query={details} />
-			<Button variant="secondary" onClick={pick}>
-				{t("cards.pick", {
-					name: joinBilingual(person.name) || person.nickname || t("cards.unnamed"),
-				})}
-			</Button>
-		</div>
-	);
-}
-
-function SearchPeople({ pick }: { pick: (id: string | null) => void }) {
-	const t = useT();
-	const [q, setQ] = useState("");
-	const results = useInfiniteQuery({
-		queryKey: [...queryKeys.people, "card-match", q],
-		queryFn: ({ pageParam }) => cardsApi.people(q, pageParam),
-		initialPageParam: null as string | null,
-		getNextPageParam: (page) => page.nextCursor,
-	});
-	return (
-		<div className="space-y-3">
-			<SearchInput onSearch={setQ} maxLength={200} />
-			<QueryError query={results} />
-			{results.isPending && <Skeleton variant="card" />}
-			{results.data?.pages[0]?.items.length === 0 && (
-				<EmptyState
-					titleAs="h3"
-					title={t("cards.noMatch")}
-					action={
-						<Button variant="secondary" onClick={() => pick(null)}>
-							{t("cards.new")}
-						</Button>
-					}
-				/>
-			)}
-			{results.data?.pages
-				.flatMap((page) => page.items)
-				.map((person) => (
-					<Choice key={person.id} person={person} pick={() => pick(person.id)} />
-				))}
-			<LoadMore
-				hasMore={results.hasNextPage}
-				autoLoad={false}
-				loading={results.isFetchingNextPage}
-				onLoadMore={() => void results.fetchNextPage()}
-			/>
-		</div>
-	);
-}
 
 // The stored value a card line meets, set off the way the language sets off a note.
 function StoredNote({ value, stored }: { value: string; stored: string }) {
@@ -478,7 +360,7 @@ function PersonChoices({ card, match }: { card: CardDetail; match: MatchState })
 	return (
 		<>
 			{card.candidates.map((candidate) => (
-				<Choice
+				<PersonChoice
 					key={candidate.personId}
 					person={candidate.person}
 					candidate={candidate}
@@ -494,7 +376,7 @@ function PersonChoices({ card, match }: { card: CardDetail; match: MatchState })
 			>
 				{t("cards.search")}
 			</Button>
-			{searching && <SearchPeople pick={pick} />}
+			{searching && <PersonSearch pick={(person) => pick(person.id)} create={() => pick(null)} />}
 			<Button variant="secondary" leadingIcon={UserPlus} onClick={() => pick(null)}>
 				{t("cards.new")}
 			</Button>

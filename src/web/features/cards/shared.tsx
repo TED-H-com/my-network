@@ -1,24 +1,18 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useSyncExternalStore } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Link } from "wouter";
 import { type Relationship, relationshipSchema } from "../../../shared/confirm.ts";
+import type { PersonSummary } from "../../../shared/model.ts";
 import { cardsApi } from "../../data/cards.ts";
-import { errorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { gapAfter, useT } from "../../i18n/index.tsx";
-import { DateField, ErrorState, TextArea, TextField } from "../../ui/index.ts";
+import { useFocusOnChange } from "../../ui/focus.ts";
+import { Button, DateField, TextArea, TextField } from "../../ui/index.ts";
+import { personLabel } from "../people/model.ts";
+import { PersonSearch } from "../people/PersonSearch.tsx";
 
-function subscribe(listener: () => void) {
-	window.addEventListener("online", listener);
-	window.addEventListener("offline", listener);
-	return () => {
-		window.removeEventListener("online", listener);
-		window.removeEventListener("offline", listener);
-	};
-}
-export function useOnline() {
-	return useSyncExternalStore(subscribe, () => navigator.onLine);
-}
+export { QueryError, useOnline } from "../QueryError.tsx";
+
 const cardSettings = {
 	queryKey: [...queryKeys.settings, "card-provider"],
 	queryFn: cardsApi.settings,
@@ -54,33 +48,101 @@ export function ManualNote() {
 		</p>
 	);
 }
-export function QueryError({
-	query,
-}: {
-	query: { error: Error | null; refetch: () => Promise<unknown> };
-}) {
-	const t = useT();
-	const online = useOnline();
-	return query.error ? (
-		<ErrorState
-			compact
-			description={errorText(t, query.error)}
-			onRetry={online ? () => void query.refetch() : undefined}
-		/>
-	) : null;
-}
-
-export function RelationshipFields({
-	sharedOnly = false,
-	introducerLink,
-	value,
-	onChange,
-}: {
-	sharedOnly?: boolean;
-	introducerLink?: ReactNode;
+interface RelationshipProps {
 	value: Relationship;
 	onChange: (value: Relationship) => void;
-}) {
+}
+interface IntroducerProps extends RelationshipProps {
+	sharedOnly?: false;
+	holderId?: string | null;
+	introducer: PersonSummary | null;
+	onPick: (person: PersonSummary | null) => void;
+}
+
+function Introducer({ value, onChange, introducer, onPick, holderId = null }: IntroducerProps) {
+	const t = useT();
+	const [open, setOpen] = useState(false);
+	const button = useRef<HTMLButtonElement>(null);
+	useFocusOnChange(value.introducerPersonId, () => button.current);
+	function close() {
+		setOpen(false);
+		button.current?.focus();
+	}
+	if (value.introducerPersonId !== null) {
+		const name = introducer
+			? personLabel(introducer, t("cards.unnamed"))
+			: value.introducerText || t("cards.unnamed");
+		const label = t("capture.introducedBy");
+		return (
+			<div className="flex flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
+				<span>
+					{label}
+					{gapAfter(label)}
+					<Link
+						className="inline-flex min-h-11 max-w-full items-center text-brand-700 underline"
+						href={`/people/${value.introducerPersonId}`}
+					>
+						{name}
+					</Link>
+				</span>
+				<Button
+					ref={button}
+					variant="secondary"
+					aria-label={t("capture.unlinkPerson", { name })}
+					onClick={() => {
+						onPick(null);
+						onChange({ ...value, introducerPersonId: null });
+					}}
+				>
+					{t("capture.unlink")}
+				</Button>
+			</div>
+		);
+	}
+	return (
+		<fieldset
+			className="min-w-0 space-y-3"
+			onKeyDownCapture={(event) => {
+				if (open && event.key === "Escape") {
+					event.preventDefault();
+					event.stopPropagation();
+					close();
+				}
+			}}
+		>
+			<Button
+				ref={button}
+				variant="secondary"
+				aria-expanded={open}
+				onClick={() => (open ? close() : setOpen(true))}
+			>
+				{t("capture.linkContact")}
+			</Button>
+			{open && (
+				<PersonSearch
+					excludeId={holderId}
+					pick={(person) => {
+						setOpen(false);
+						onPick(person);
+						onChange({
+							...value,
+							introducerPersonId: person.id,
+							// Text of only spaces counts as empty: the server would save it as no text.
+							introducerText: value.introducerText.trim()
+								? value.introducerText
+								: personLabel(person, t("cards.unnamed")),
+						});
+					}}
+				/>
+			)}
+		</fieldset>
+	);
+}
+
+export function RelationshipFields(
+	props: IntroducerProps | (RelationshipProps & { sharedOnly: true }),
+) {
+	const { value, onChange } = props;
 	const t = useT();
 	return (
 		<div className="grid gap-3">
@@ -100,15 +162,16 @@ export function RelationshipFields({
 				maxLength={500}
 				onValueChange={(occasion) => onChange({ ...value, occasion })}
 			/>
-			{!sharedOnly && (
+			{!props.sharedOnly && (
 				<>
 					<TextField
 						label={t("capture.introducer")}
 						value={value.introducerText}
 						maxLength={200}
+						error={value.introducerText.length > 200 && t("people.tooLong", { n: 200 })}
 						onValueChange={(introducerText) => onChange({ ...value, introducerText })}
 					/>
-					{introducerLink}
+					<Introducer {...props} />
 					<TextArea
 						label={t("capture.note")}
 						value={value.note}

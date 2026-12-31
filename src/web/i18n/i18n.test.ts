@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AppError } from "../../shared/errors.ts";
+import { formatMonth } from "./format.ts";
 import {
 	en,
 	formatDate,
@@ -130,6 +131,13 @@ describe("language detection and html lang reflection", () => {
 });
 
 describe("Intl date helpers", () => {
+	it("formats backup months in the UI language without shifting the calendar month", () => {
+		expect(formatMonth("2026-12", "en")).toBe("December 2026");
+		expect(formatMonth("2026-12", "zh-TW")).toBe("2026 年 12 月");
+		expect(formatMonth("2027-01", "en")).toBe("January 2027");
+		expect(formatMonth("2027-01", "zh-TW")).toBe("2027 年 1 月");
+	});
+
 	it("formats fixed calendar dates without time-zone drift", () => {
 		expect(formatDate("2026-01-01", "zh-TW")).toBe("2026年1月1日");
 		expect(formatDate("2026-01-01", "en")).toBe("Jan 1, 2026");

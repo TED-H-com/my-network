@@ -66,7 +66,7 @@ export default function MyCards() {
 								loading="lazy"
 								className="aspect-[5/3] w-full rounded-xl border border-hairline object-contain"
 							/>
-							<DigitalCard id={me.id} role={role.identityId} updatedAt={me.updatedAt} />
+							<DigitalCard person={me} role={role.identityId} />
 						</Card>
 					))}
 				</div>

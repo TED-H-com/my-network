@@ -8,6 +8,7 @@ import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
 import { useMockUpstream } from "../../../tools/mock-upstream/testkit.ts";
 import { emptyDraft, emptyExtraction } from "../../shared/extraction.ts";
 import type { AppContext } from "../context.ts";
+import * as transactions from "../db/util.ts";
 import {
 	createCard,
 	getCardDetail,
@@ -153,10 +154,9 @@ describe("saving an open card", () => {
 		const hold = new Hold(readsTable("card"));
 		const db = ctx.db.withPlugin(hold);
 		// Stage the competing change on the same connection so SQLite can run it mid-transaction.
-		const transaction = db.transaction();
-		const execute = transaction.execute.bind(transaction);
-		transaction.execute = (run) =>
-			execute(async (tx) => {
+		const execute = transactions.writeTransaction;
+		vi.spyOn(transactions, "writeTransaction").mockImplementationOnce((db, run) =>
+			execute(db, async (tx) => {
 				const saving = run(tx);
 				await hold.reached;
 				try {
@@ -169,8 +169,8 @@ describe("saving an open card", () => {
 					hold.release();
 				}
 				return saving;
-			});
-		vi.spyOn(db, "transaction").mockReturnValueOnce(transaction);
+			}),
+		);
 		await expect(
 			saveCardRelationship({ ...ctx, db }, id, meeting, "owner", relationship()),
 		).rejects.toMatchObject(conflict);
@@ -233,12 +233,17 @@ describe("cards across edits and deletions", () => {
 		await expect(setCardSide(ctx, id, "front", front, "owner")).rejects.toMatchObject(conflict);
 	});
 
-	it("rolls back capture when the chosen introducer disappears before storage", async () => {
+	it("keeps the capture when the chosen introducer disappears before storage", async () => {
 		const introducerPersonId = await add();
-		const hold = new Hold(readsTable("person"));
+		const hold = new Hold(readsTable("capture_key"));
+		const introducerText = "Test guide";
 		const creating = createCard(
 			{ ...ctx, db: ctx.db.withPlugin(hold) },
-			{ front, relationship: relationship({ introducerPersonId }) },
+			{
+				front,
+				clientKey: "offline-capture",
+				relationship: relationship({ introducerPersonId, introducerText }),
+			},
 		);
 		await hold.reached;
 		try {
@@ -246,11 +251,12 @@ describe("cards across edits and deletions", () => {
 		} finally {
 			hold.release();
 		}
-		await expect(creating).rejects.toMatchObject({
-			code: "bad_request",
-			message: "The introducer does not exist",
+		const card = await creating;
+		expect(card.introducerCleared).toBe(true);
+		expect(await getCardDetail(ctx.db, card.id)).toMatchObject({
+			introducer: null,
+			relationship: { introducerPersonId: null, introducerText },
 		});
-		expect((await listCards(ctx.db, { status: "active", limit: 10 })).items).toEqual([]);
 	});
 
 	it("drops a deleted candidate and introducer while loading a draft", async () => {

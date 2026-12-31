@@ -1,6 +1,7 @@
 import type { Context, Hono } from "hono";
 import {
 	cardCandidateListSchema,
+	cardCaptureResultSchema,
 	cardCaptureSchema,
 	cardDetachResultSchema,
 	cardDetachSchema,
@@ -14,7 +15,6 @@ import {
 	cardRelationshipSaveSchema,
 	cardReprocessSchema,
 	cardSideUploadSchema,
-	cardSummarySchema,
 	cardsQuerySchema,
 	readWaitingCardsSchema,
 	readWaitingResultSchema,
@@ -136,7 +136,7 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 						},
 						actor,
 					);
-		return c.json(cardSummarySchema.parse(card), card.created ? 201 : 200);
+		return c.json(cardCaptureResultSchema.parse(card), card.created ? 201 : 200);
 	});
 
 	app.get("/api/cards", async (c) => {

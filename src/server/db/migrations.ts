@@ -608,5 +608,16 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 				await db.schema.alterTable("card").dropColumn("import_draft_json").execute();
 			},
 		},
+		"0011_card_search": {
+			async up(db) {
+				await db.schema
+					.alterTable("card")
+					.addColumn("search_text", "text", (c) => c.notNull().defaultTo(""))
+					.execute();
+			},
+			async down(db) {
+				await db.schema.alterTable("card").dropColumn("search_text").execute();
+			},
+		},
 	};
 }

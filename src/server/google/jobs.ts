@@ -7,7 +7,7 @@ import { GOOGLE_REVIEW_KINDS } from "../../shared/vocab.ts";
 import type { AppContext } from "../context.ts";
 import type { Queryable } from "../db/schema.ts";
 import { writeTransaction } from "../db/util.ts";
-import { readSetting } from "../domain/settings.ts";
+import { readSetting, writeSetting } from "../domain/settings.ts";
 import { enqueueJob } from "../jobs/queue.ts";
 import { createJobWorker, isRetryable, type JobRun } from "../jobs/worker.ts";
 import { importKind, pendingImport, requireImportPreview, runGoogleImport } from "./import.ts";
@@ -82,6 +82,11 @@ export async function googleStatus(
 		stoppedStatus(ctx, includeContacts),
 	]);
 	const { auth, run, email, linkEmail, accountMismatch } = account;
+	const sameAccount = !run.importRead || run.importRead.email === email;
+	const emptyAt = run.importRead?.emptyAt;
+	// A preview can also have supplied the read count shown under Last receive.
+	if (!sameAccount && emptyAt && run.lastReceive?.fullReadAt === emptyAt)
+		delete run.lastReceive.fullReadAt;
 	// Older versions reported a per-receive count with no full-read timestamp.
 	if (run.lastReceive && !run.lastReceive.fullReadAt) delete run.lastReceive.unlinked;
 	return {
@@ -94,8 +99,13 @@ export async function googleStatus(
 		accountMismatch,
 		options,
 		active: !!active,
-		importPreview: email && !accountMismatch ? await pendingImport(ctx.db, email) : undefined,
-		unlinkedRead: run.unlinkedRead,
+		importPreview:
+			email && !accountMismatch
+				? sameAccount && emptyAt
+					? { count: 0, at: emptyAt }
+					: await pendingImport(ctx.db, email)
+				: undefined,
+		unlinkedRead: sameAccount ? run.unlinkedRead : undefined,
 		lastReceive: run.lastReceive ?? null,
 		conflicts: Number(conflicts.count),
 		...stopped,
@@ -161,8 +171,13 @@ async function queueGoogle(
 		)
 			throw googleBusy();
 		if (requested === importKind) {
-			const email = requireGoogleAccount(await googleAccount(tx));
+			const account = await googleAccount(tx);
+			const email = requireGoogleAccount(account);
 			if (input) await requireImportPreview(tx, input.previewId, email);
+			else if (account.run.importRead?.emptyAt) {
+				delete account.run.importRead.emptyAt;
+				await writeSetting(tx, ctx.now().toISOString(), "googleRun", account.run);
+			}
 		}
 		return enqueueGoogle(tx, ctx.now().toISOString(), requested, input);
 	});

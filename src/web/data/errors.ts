@@ -83,6 +83,8 @@ export function errorText(
 		});
 	}
 	switch (reason) {
+		case "qr_unavailable":
+			return t("people.noQr");
 		case "client_key_reused":
 			return t("people.creationConflict");
 		case "no_reading":
@@ -159,6 +161,14 @@ export function errorText(
 			return t("admin.walletVersion");
 		case "wallet_shape":
 			return t("admin.walletShape");
+		case "scheduled_backup_consent":
+			return t("admin.scheduledAccept");
+		case "scheduled_backup_busy":
+			return t("admin.scheduledBusy");
+		case "scheduled_backup_off":
+			return t("admin.scheduledOff");
+		case "scheduled_backup_failed":
+			return t("admin.scheduledError");
 		case "backup_replaced":
 			return t("admin.backupReplaced");
 		case "backup_inspection_busy":
