@@ -93,6 +93,8 @@ async function receive() {
 
 const updates = () =>
 	fixture().control.requests.filter((r) => r.path.endsWith(":batchUpdateContacts"));
+const writes = () =>
+	fixture().control.requests.filter((r) => r.path.startsWith("/v1/") && r.method !== "GET");
 async function compareUnchanged() {
 	// An equal updateTime would bypass the field comparisons in receive.
 	const { google } = fixture().control;
@@ -362,8 +364,6 @@ it("keeps shared work details linked and sends an owner move to the second role 
 		emailAddresses: { carried: { 0: email }, contactIds: [saved.contacts[0]?.id] },
 		phoneNumbers: { carried: { 0: phone }, contactIds: [saved.contacts[1]?.id] },
 	});
-	const writes = () =>
-		control.requests.filter((r) => r.path.startsWith("/v1/") && r.method !== "GET");
 	expect(await send()).toMatchObject({ unchanged: 1, updated: 0, conflicts: 0 });
 	expect(writes()).toHaveLength(0);
 	await compareUnchanged();
@@ -431,6 +431,7 @@ it("sends a shared work email move once after taking a sibling deletion", async 
 	const baseline = (await links())[0]?.baseline_json;
 	expect(baseline).not.toContain(home.value);
 	expect(baseline).not.toContain(removed.id);
+	expect(readBaseline(baseline).emailAddresses).not.toHaveProperty("resend");
 	expect.soft(readBaseline(baseline).emailAddresses).toMatchObject({
 		contactIds: [kept.id],
 		sharedWorkIds: [kept.id],
@@ -450,6 +451,198 @@ it("sends a shared work email move once after taking a sibling deletion", async 
 	await compareUnchanged();
 	expect(await send()).toMatchObject({ unchanged: 1, updated: 0, conflicts: 0 });
 	expect(updates()).toHaveLength(1);
+});
+
+async function mergeBeforeSend(
+	contacts: ReturnType<typeof contact>[],
+	fields: Record<string, unknown>,
+) {
+	const { ctx, connect, control } = fixture();
+	await connect();
+	const edit = person({ latin: "Wren" }, { contacts });
+	const { id } = await savePerson(ctx, null, { edit, baseUpdatedAt: null }, "owner");
+	const name = "people/wren";
+	control.google.edit(name, {
+		names: [{ givenName: "Wren" }],
+		organizations: [{ name: "Fable" }, { name: "Quill" }],
+		memberships,
+		...fields,
+	});
+	const { previewId } = await preview();
+	const report = await apply(previewId, [{ position: 1, action: "merge", personId: id }]);
+	expect(report.merged).toMatchObject([{ personId: id }]);
+	expect(await links()).toMatchObject([{ person_id: id, resource_name: name }]);
+	return { name, saved: await getPerson(ctx.db, id) };
+}
+
+async function checkMergeSend(name: string, expected: Record<string, unknown>, write = true) {
+	expect(writes()).toHaveLength(0);
+	expect(await send()).toMatchObject({ updated: write ? 1 : 0, conflicts: 0, created: 0 });
+	expect(fixture().control.google.contacts.get(name)).toMatchObject(expected);
+	expect(writes().map((r) => r.path)).toEqual(write ? ["/v1/people:batchUpdateContacts"] : []);
+	await compareUnchanged();
+	expect(await send()).toMatchObject({ unchanged: 1, updated: 0, conflicts: 0, created: 0 });
+	expect(writes()).toHaveLength(write ? 1 : 0);
+}
+
+it.each(["unchanged", "move work", "delete local", "correct local"])(
+	"respects pending merge emails after taking a sibling deletion (%s)",
+	async (action) => {
+		const { ctx, control } = fixture();
+		const local = { type: "Desk", value: "desk@example.test" };
+		const work = { type: "work", value: "wren@example.test" };
+		const removed = { type: "work", value: "gone@example.test" };
+		const { name, saved } = await mergeBeforeSend(
+			[contact("email", local.value, { label: local.type })],
+			{ emailAddresses: [removed, work] },
+		);
+		const [desk, gone, kept] = saved.contacts;
+		expect.assert(desk && gone && kept);
+		control.google.edit(name, { emailAddresses: [work] });
+		expect(await takeUpdate()).toMatchObject({
+			before: { emails: { removed: [removed] } },
+			manual: [],
+			destinations: [],
+		});
+		expect((await getPerson(ctx.db, saved.id)).contacts.map((c) => c.id)).toEqual([
+			desk.id,
+			kept.id,
+		]);
+		const json = (await links())[0]?.baseline_json;
+		expect(json).not.toContain(removed.value);
+		expect(json).not.toContain(gone.id);
+		const converted = { ...work, type: "公司" };
+		expect(readBaseline(json).emailAddresses).toMatchObject({
+			contactIds: [desk.id, kept.id],
+			sharedWorkIds: [kept.id],
+			carried: { 1: work },
+			mine: [local, converted],
+			resend: [converted],
+		});
+		const corrected = { ...local, value: "corrected@example.test" };
+		if (action !== "unchanged") {
+			await editImported((edit) => {
+				const [pending, shared] = edit.contacts;
+				const role = edit.identities[1];
+				expect.assert(pending && shared && role);
+				if (action === "move work") {
+					edit.contacts = [pending];
+					role.contacts.push(shared);
+				} else if (action === "delete local") edit.contacts = [shared];
+				else pending.value = corrected.value;
+			});
+		}
+		const deleted = action === "delete local";
+		const expected = [action === "move work" ? converted : work];
+		if (!deleted) expected.push(action === "correct local" ? corrected : local);
+		await checkMergeSend(name, { emailAddresses: expected }, !deleted);
+	},
+);
+
+it.each(["wren", "Wren", "WREN"])(
+	"respects pending merge spelling after a sibling deletion (Google has %s)",
+	async (spelling) => {
+		const local = { type: "Desk", value: "Wren@example.test" };
+		const original = { ...local, value: "wren@example.test" };
+		const removed = { type: "work", value: "gone@example.test" };
+		const { name } = await mergeBeforeSend([contact("email", local.value, { label: local.type })], {
+			emailAddresses: [original, removed],
+		});
+		const incoming = { ...local, value: `${spelling}@example.test` };
+		fixture().control.google.edit(name, { emailAddresses: [incoming] });
+		expect(await takeUpdate()).toMatchObject({ manual: [] });
+		const pending = incoming.value === original.value;
+		const field = readBaseline((await links())[0]?.baseline_json).emailAddresses;
+		if (pending) expect(field).toMatchObject({ resend: [original] });
+		else expect(field).not.toHaveProperty("resend");
+		await checkMergeSend(name, { emailAddresses: [pending ? local : incoming] }, pending);
+	},
+);
+
+it.each([
+	{ type: "Studio", label: "Studio", action: "send" },
+	{ type: "home", label: "住家", action: "send" },
+	{ type: "home", label: "住家", action: "take again" },
+	{ type: "home", label: "住家", action: "relabel locally" },
+])(
+	"keeps pending merge spelling after taking a $type relabel and a sibling deletion ($action)",
+	async ({ type, label, action }) => {
+		const { ctx, control } = fixture();
+		const local = { type: "Desk", value: "Wren@example.test" };
+		const original = { ...local, value: "wren@example.test" };
+		const removed = { type: "work", value: "gone@example.test" };
+		const more = action === "take again" ? [{ type: "work", value: "also-gone@example.test" }] : [];
+		const { name, saved } = await mergeBeforeSend(
+			[contact("email", local.value, { label: local.type })],
+			{ emailAddresses: [original, removed, ...more] },
+		);
+		control.google.edit(name, { emailAddresses: [{ ...original, type }, ...more] });
+		expect(await takeUpdate()).toMatchObject({ manual: [] });
+		if (more.length) {
+			control.google.edit(name, { emailAddresses: [{ ...original, type }] });
+			expect(await takeUpdate()).toMatchObject({ manual: [] });
+		}
+		expect((await getPerson(ctx.db, saved.id)).contacts).toMatchObject([
+			{ label, value: local.value },
+		]);
+		if (action === "relabel locally")
+			await editImported((edit) => {
+				const [point] = edit.contacts;
+				expect.assert(point);
+				point.label = "Personal";
+			});
+		await checkMergeSend(name, {
+			emailAddresses: [{ ...local, type: action === "relabel locally" ? "Personal" : type }],
+		});
+	},
+);
+
+it("matches one agreed occurrence when two pending merge emails look identical", async () => {
+	const desk = { type: "Desk", value: "desk@example.test" };
+	const removed = { type: "work", value: "gone@example.test" };
+	const point = contact("email", desk.value, { label: desk.type });
+	const { name } = await mergeBeforeSend([point, { ...point }], {
+		emailAddresses: [desk, removed],
+	});
+	fixture().control.google.edit(name, { emailAddresses: [desk] });
+	expect(await takeUpdate()).toMatchObject({ manual: [] });
+	expect(readBaseline((await links())[0]?.baseline_json).emailAddresses).toMatchObject({
+		mine: [desk, desk],
+		resend: [desk],
+	});
+	await editImported((edit) => {
+		edit.contacts.pop();
+	});
+	await checkMergeSend(name, { emailAddresses: [desk] }, false);
+});
+
+it("sends a pending merge phone once after taking a deletion and a Google reorder", async () => {
+	const { control } = fixture();
+	const local = { type: "Desk", value: "+12025550140" };
+	const removed = { type: "home", value: "+1 202 555 0141" };
+	const fax = { type: "workFax", value: "+1 202 555 0142,42" };
+	const mobile = { type: "workMobile", value: "+1 202 555 0143" };
+	const { name, saved } = await mergeBeforeSend(
+		[contact("phone", local.value, { label: local.type })],
+		{ phoneNumbers: [fax, removed, mobile] },
+	);
+	const [desk, faxPoint, gone, cell] = saved.contacts;
+	expect.assert(desk && faxPoint && gone && cell);
+	const added = { type: "work", value: "+1 202 555 0144" };
+	control.google.edit(name, { phoneNumbers: [mobile, fax, added] });
+	expect(await takeUpdate()).toMatchObject({
+		before: { phones: { removed: [removed] } },
+		manual: [],
+	});
+	const json = (await links())[0]?.baseline_json;
+	expect(json).not.toContain(gone.id);
+	expect(json).not.toContain(removed.value);
+	expect(readBaseline(json).phoneNumbers).toMatchObject({
+		contactIds: [expect.any(String), desk.id, faxPoint.id, cell.id],
+		sharedWorkIds: [faxPoint.id, cell.id],
+		carried: { 2: fax, 3: mobile },
+	});
+	await checkMergeSend(name, { phoneNumbers: [mobile, fax, added, local] });
 });
 
 it("keeps untouched phone types in Google order after taking a work addition and relabel", async () => {

@@ -383,6 +383,8 @@ export function projection(mapped: Mapped, groups: ManagedGroups): Projection {
 
 export type Agreement = z.infer<typeof agreement>;
 export type BaselineChange = {
+	// The optional value is Google's spelling after accepting a label-only edit.
+	pendingContacts?: Map<string, string | undefined>;
 	untouched?: { id: string; local: Fields; original: Fields; sharedWork: boolean }[];
 	sharedWorkIds?: string[];
 	resend?: Rows;
@@ -415,8 +417,8 @@ export function baseline(
 	if (previous === undefined) saved.linkId = newId();
 	const mine = projection(mapped, groups);
 	for (const change of changes) {
-		const { key, pending, keptPastJob, resend, acceptGoogle, removals } = change;
-		let { carried, sharedWorkIds } = change;
+		const { key, pending, keptPastJob, acceptGoogle, removals, pendingContacts } = change;
+		let { carried, sharedWorkIds, resend } = change;
 		// Taking a sibling edit can shift rows or put a new role detail first.
 		// Only the saved projection knows the new slots and any local corrections.
 		for (const { id, local, original, sharedWork } of change.untouched ?? []) {
@@ -430,6 +432,16 @@ export function baseline(
 				sharedWorkIds ??= [];
 				sharedWorkIds.push(id);
 			}
+		}
+		// Start with the saved projection so accepted additions keep Google's
+		// formatting and removed details cannot return in the resend subset.
+		if (pendingContacts?.size) {
+			resend = mine[key].flatMap<Fields>((row, i) => {
+				const id = mapped.contactIds[key]?.[i] ?? "";
+				if (!pendingContacts.has(id)) return row;
+				const spelling = pendingContacts.get(id);
+				return spelling === undefined ? (carried?.[i] ?? []) : { ...row, value: spelling };
+			});
 		}
 		const google = pending?.google ?? snapshot(remote, key, groups);
 		const previousPrimary =

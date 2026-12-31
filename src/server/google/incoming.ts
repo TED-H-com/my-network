@@ -527,12 +527,12 @@ function reviewField(field: IncomingField, review: IncomingReview, groups: Manag
 		});
 	}
 	const keepPrimary = carryPrimary(change, prior, resend, changed);
-	return { change, resend, removals, keepPrimary };
+	return { change, resend, removals, keepPrimary, pairs };
 }
 
 function prepareKeepMine(
 	{ key, prior, current, localEdit, mine }: IncomingField,
-	{ change, resend, removals, keepPrimary }: NonNullable<ReturnType<typeof reviewField>>,
+	{ change, resend, removals, keepPrimary, pairs }: NonNullable<ReturnType<typeof reviewField>>,
 	{ mapped, received }: IncomingReview,
 ) {
 	if (keepPrimary) {
@@ -552,6 +552,31 @@ function prepareKeepMine(
 		...(key === "memberships" && { tagIds: mapped.tagIds }),
 	};
 	if (localEdit || received.manual.includes(reviewKeys[key])) change.resend = resend;
+	else if (prior.resend && prior.contactIds) {
+		// A merge can leave local details pending without any subsequent edit.
+		// Match each agreed occurrence once, before Take changes the row order.
+		const agreed = new Set(prior.resend);
+		const untouched = new Set(change.untouched?.map(({ id }) => id));
+		change.pendingContacts = new Map();
+		for (const [i, id] of prior.contactIds.entries()) {
+			const match = [...agreed].find((row) => equal(row, prior.mine[i]));
+			if (match) {
+				agreed.delete(match);
+				continue;
+			}
+			// Taking a label alone leaves our spelling pending, even across
+			// another review. A changed or removed address settles it instead.
+			const pair =
+				key === "emailAddresses" && !untouched.has(id)
+					? pairs?.find((item) => item.index === i)
+					: undefined;
+			if (pair?.found && pair.found.value !== prior.mine[i]?.value) {
+				if (pair.next && pair.next.value === pair.found.value)
+					change.pendingContacts.set(id, String(pair.next.value));
+			} else if (!prior.carried?.[i] || untouched.has(id))
+				change.pendingContacts.set(id, undefined);
+		}
+	}
 	return reverse;
 }
 
