@@ -4,12 +4,10 @@ import { contact, identity, person } from "../../../test/helpers/people.ts";
 import { editFromDetail, type PersonEdit } from "../../shared/edit.ts";
 import { archivePerson, deletePerson } from "../domain/lifecycle.ts";
 import { mergePeople, undoMergePeople } from "../domain/merge.ts";
-import { projectedValues, transferred } from "../domain/merge-values.ts";
 import { getPerson, savePerson } from "../domain/people.ts";
 import { reviewPayload } from "../domain/review.ts";
 import { answerReviewItem } from "../domain/review-actions.ts";
 import { type Fields, fieldNames, mask } from "./fields.ts";
-import { eraseBaseline } from "./mapping.ts";
 
 const { fixture, add, send, receive, link, questions, conflict, duringHold } = googleLeaseFixture();
 const david = { latin: "David Wang" };
@@ -232,39 +230,6 @@ async function legacyMerge(keeper: string, source: string) {
 		.where("group_id", "=", mergeId)
 		.execute();
 }
-
-it("drops an unreadable biography containing a copied phrase unless the keeper owns it", async () => {
-	const { ctx } = fixture();
-	const note = "Schedule orchid delivery tomorrow morning";
-	const keeper = await add(person(david, { note: "Office hours" }));
-	const source = await add(person(meiching, { note }));
-	const record = await mergePeople(ctx, keeper, source, "owner");
-	await undoMergePeople(ctx, source, "owner");
-	const detail = await getPerson(ctx.db, keeper);
-	// A numeric update time makes the agreement unreadable, but its Google text survives.
-	const raw = {
-		biographies: {
-			mine: [],
-			google: [{ value: "Reminder: orchid delivery tomorrow" }],
-			updateTime: 3,
-		},
-	};
-	function clean(keeperNote: string) {
-		const values = projectedValues(
-			record.originals,
-			transferred(record),
-			record.mergeId,
-			undefined,
-			{
-				...detail,
-				note: keeperNote,
-			},
-		);
-		return JSON.parse(eraseBaseline(ctx.masterKey, JSON.stringify(raw), values));
-	}
-	expect(clean(`Calendar reminder: ${note}`)).toEqual(raw);
-	expect(clean(detail.note).biographies).toBeUndefined();
-});
 
 it("discards an unreadable biography when Send mine finishes after legacy undo and deletion", async () => {
 	const { ctx, keeper, name, saved, control } = await setup({ note: "Meet in Taipei." });

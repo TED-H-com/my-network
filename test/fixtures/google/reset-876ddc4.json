@@ -1,0 +1,885 @@
+{
+  "trace": [
+    {
+      "calls": ["POST /token", "GET /v1/contactGroups", "POST /v1/people:batchCreateContacts"],
+      "state": 0
+    },
+    { "calls": [], "state": 0 },
+    {
+      "calls": [
+        "POST /token",
+        "GET /v1/contactGroups",
+        "GET /v1/people:batchGet",
+        "POST /v1/people:batchUpdateContacts"
+      ],
+      "state": 1
+    },
+    { "calls": [], "state": 2 },
+    { "calls": [], "state": 3 },
+    { "calls": [], "state": 3 },
+    {
+      "calls": ["POST /token", "GET /v1/people/me/connections", "GET /v1/contactGroups"],
+      "state": 3
+    },
+    {
+      "calls": ["POST /token", "GET /v1/people/me/connections", "GET /v1/contactGroups"],
+      "state": 3
+    },
+    {
+      "calls": ["POST /token", "GET /v1/people/me/connections", "GET /v1/contactGroups"],
+      "state": 3
+    },
+    { "calls": [], "state": 3 },
+    { "calls": [], "state": 4 },
+    {
+      "calls": ["POST /token", "GET /v1/contactGroups", "POST /v1/people:batchCreateContacts"],
+      "state": 5
+    }
+  ],
+  "states": [
+    {
+      "links": [
+        {
+          "person_id": "id0",
+          "resource_name": "people/cid1",
+          "etag": "id2",
+          "baseline_json": {
+            "linkId": "id3",
+            "names": {
+              "mine": [
+                {
+                  "givenName": "",
+                  "middleName": "",
+                  "familyName": "River",
+                  "phoneticFamilyName": "",
+                  "honorificPrefix": "",
+                  "honorificSuffix": ""
+                }
+              ],
+              "written": "id4",
+              "split": 0,
+              "language": "zh-TW",
+              "google": [
+                {
+                  "givenName": "",
+                  "middleName": "",
+                  "familyName": "River",
+                  "phoneticFamilyName": "",
+                  "honorificPrefix": "",
+                  "honorificSuffix": ""
+                }
+              ],
+              "updateTime": "time"
+            },
+            "nicknames": {
+              "mine": [],
+              "written": "id4",
+              "language": "zh-TW",
+              "google": [],
+              "updateTime": "time"
+            },
+            "organizations": {
+              "mine": [],
+              "written": "id4",
+              "language": "zh-TW",
+              "google": [],
+              "updateTime": "time"
+            },
+            "emailAddresses": {
+              "mine": [],
+              "written": "id4",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "phoneNumbers": {
+              "mine": [],
+              "written": "id4",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "addresses": {
+              "mine": [],
+              "written": "id4",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "urls": {
+              "mine": [],
+              "written": "id4",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "biographies": {
+              "mine": [],
+              "written": "id4",
+              "noteLength": 0,
+              "language": "zh-TW",
+              "google": [],
+              "updateTime": "time"
+            },
+            "memberships": {
+              "mine": [
+                {
+                  "contactGroupMembership": {
+                    "contactGroupResourceName": "contactGroups/myContacts"
+                  }
+                }
+              ],
+              "language": "zh-TW",
+              "google": [
+                {
+                  "contactGroupMembership": {
+                    "contactGroupResourceName": "contactGroups/myContacts"
+                  }
+                }
+              ],
+              "updateTime": "time",
+              "tagIds": []
+            },
+            "contributors": ["id0"]
+          },
+          "deleted_in_google": 0,
+          "keep_after_merge": 0,
+          "last_synced_at": "time",
+          "last_error": ""
+        },
+        {
+          "person_id": "id5",
+          "resource_name": "people/cid6",
+          "etag": "id7",
+          "baseline_json": {
+            "linkId": "id8",
+            "names": {
+              "mine": [
+                {
+                  "givenName": "",
+                  "middleName": "",
+                  "familyName": "Pine",
+                  "phoneticFamilyName": "",
+                  "honorificPrefix": "",
+                  "honorificSuffix": ""
+                }
+              ],
+              "written": "id9",
+              "split": 0,
+              "language": "zh-TW",
+              "google": [
+                {
+                  "givenName": "",
+                  "middleName": "",
+                  "familyName": "Pine",
+                  "phoneticFamilyName": "",
+                  "honorificPrefix": "",
+                  "honorificSuffix": ""
+                }
+              ],
+              "updateTime": "time"
+            },
+            "nicknames": {
+              "mine": [{ "value": "Oriole" }],
+              "written": "id9",
+              "language": "zh-TW",
+              "carried": { "0": { "value": "Oriole" } },
+              "google": [{ "value": "Oriole" }],
+              "updateTime": "time"
+            },
+            "organizations": {
+              "mine": [],
+              "written": "id9",
+              "language": "zh-TW",
+              "google": [],
+              "updateTime": "time"
+            },
+            "emailAddresses": {
+              "mine": [],
+              "written": "id9",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "phoneNumbers": {
+              "mine": [],
+              "written": "id9",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "addresses": {
+              "mine": [],
+              "written": "id9",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "urls": {
+              "mine": [],
+              "written": "id9",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "biographies": {
+              "mine": [],
+              "written": "id9",
+              "noteLength": 0,
+              "language": "zh-TW",
+              "google": [],
+              "updateTime": "time"
+            },
+            "memberships": {
+              "mine": [
+                {
+                  "contactGroupMembership": {
+                    "contactGroupResourceName": "contactGroups/myContacts"
+                  }
+                }
+              ],
+              "language": "zh-TW",
+              "google": [
+                {
+                  "contactGroupMembership": {
+                    "contactGroupResourceName": "contactGroups/myContacts"
+                  }
+                }
+              ],
+              "updateTime": "time",
+              "tagIds": []
+            },
+            "contributors": ["id5"]
+          },
+          "deleted_in_google": 0,
+          "keep_after_merge": 0,
+          "last_synced_at": "time",
+          "last_error": ""
+        }
+      ],
+      "reviews": []
+    },
+    {
+      "links": [
+        {
+          "person_id": "id0",
+          "resource_name": "people/cid1",
+          "etag": "id10",
+          "baseline_json": {
+            "linkId": "id3",
+            "names": {
+              "mine": [
+                {
+                  "givenName": "",
+                  "middleName": "",
+                  "familyName": "River",
+                  "phoneticFamilyName": "",
+                  "honorificPrefix": "",
+                  "honorificSuffix": ""
+                }
+              ],
+              "written": "id4",
+              "split": 0,
+              "language": "zh-TW",
+              "google": [
+                {
+                  "givenName": "",
+                  "middleName": "",
+                  "familyName": "River",
+                  "phoneticFamilyName": "",
+                  "honorificPrefix": "",
+                  "honorificSuffix": ""
+                }
+              ],
+              "updateTime": "time"
+            },
+            "nicknames": {
+              "mine": [{ "value": "Oriole" }],
+              "written": "id11",
+              "language": "zh-TW",
+              "carried": { "0": { "value": "Oriole" } },
+              "google": [{ "value": "Oriole" }],
+              "updateTime": "time"
+            },
+            "organizations": {
+              "mine": [],
+              "written": "id4",
+              "language": "zh-TW",
+              "google": [],
+              "updateTime": "time"
+            },
+            "emailAddresses": {
+              "mine": [],
+              "written": "id4",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "phoneNumbers": {
+              "mine": [],
+              "written": "id4",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "addresses": {
+              "mine": [],
+              "written": "id4",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "urls": {
+              "mine": [],
+              "written": "id4",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "biographies": {
+              "mine": [],
+              "written": "id4",
+              "noteLength": 0,
+              "language": "zh-TW",
+              "google": [],
+              "updateTime": "time"
+            },
+            "memberships": {
+              "mine": [
+                {
+                  "contactGroupMembership": {
+                    "contactGroupResourceName": "contactGroups/myContacts"
+                  }
+                }
+              ],
+              "language": "zh-TW",
+              "google": [
+                {
+                  "contactGroupMembership": {
+                    "contactGroupResourceName": "contactGroups/myContacts"
+                  }
+                }
+              ],
+              "updateTime": "time",
+              "tagIds": []
+            },
+            "contributors": ["id0", "id5"]
+          },
+          "deleted_in_google": 0,
+          "keep_after_merge": 0,
+          "last_synced_at": "time",
+          "last_error": ""
+        },
+        {
+          "person_id": "id5",
+          "resource_name": "people/cid6",
+          "etag": "id7",
+          "baseline_json": {
+            "linkId": "id8",
+            "names": {
+              "mine": [
+                {
+                  "givenName": "",
+                  "middleName": "",
+                  "familyName": "Pine",
+                  "phoneticFamilyName": "",
+                  "honorificPrefix": "",
+                  "honorificSuffix": ""
+                }
+              ],
+              "written": "id9",
+              "split": 0,
+              "language": "zh-TW",
+              "google": [
+                {
+                  "givenName": "",
+                  "middleName": "",
+                  "familyName": "Pine",
+                  "phoneticFamilyName": "",
+                  "honorificPrefix": "",
+                  "honorificSuffix": ""
+                }
+              ],
+              "updateTime": "time"
+            },
+            "nicknames": {
+              "mine": [{ "value": "Oriole" }],
+              "written": "id9",
+              "language": "zh-TW",
+              "carried": { "0": { "value": "Oriole" } },
+              "google": [{ "value": "Oriole" }],
+              "updateTime": "time"
+            },
+            "organizations": {
+              "mine": [],
+              "written": "id9",
+              "language": "zh-TW",
+              "google": [],
+              "updateTime": "time"
+            },
+            "emailAddresses": {
+              "mine": [],
+              "written": "id9",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "phoneNumbers": {
+              "mine": [],
+              "written": "id9",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "addresses": {
+              "mine": [],
+              "written": "id9",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "urls": {
+              "mine": [],
+              "written": "id9",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "biographies": {
+              "mine": [],
+              "written": "id9",
+              "noteLength": 0,
+              "language": "zh-TW",
+              "google": [],
+              "updateTime": "time"
+            },
+            "memberships": {
+              "mine": [
+                {
+                  "contactGroupMembership": {
+                    "contactGroupResourceName": "contactGroups/myContacts"
+                  }
+                }
+              ],
+              "language": "zh-TW",
+              "google": [
+                {
+                  "contactGroupMembership": {
+                    "contactGroupResourceName": "contactGroups/myContacts"
+                  }
+                }
+              ],
+              "updateTime": "time",
+              "tagIds": []
+            },
+            "contributors": ["id5"]
+          },
+          "deleted_in_google": 0,
+          "keep_after_merge": 0,
+          "last_synced_at": "time",
+          "last_error": ""
+        }
+      ],
+      "reviews": [
+        {
+          "kind": "google_merged",
+          "person_id": "id0",
+          "payload": {
+            "mergedId": "id5",
+            "mergedName": "Pine",
+            "linkedResourceName": "people/cid6",
+            "resourceName": "people/cid6",
+            "etag": "id7",
+            "hash": "verified",
+            "deferred": false,
+            "google": {
+              "name": { "entries": [{ "familyName": "Pine" }] },
+              "nickname": { "entries": [{ "value": "Oriole" }] }
+            },
+            "contributors": ["id0", "id5"]
+          }
+        }
+      ]
+    },
+    {
+      "links": [
+        {
+          "person_id": "id0",
+          "resource_name": "people/cid1",
+          "etag": "id10",
+          "baseline_json": {
+            "linkId": "id3",
+            "names": {
+              "mine": [
+                {
+                  "givenName": "",
+                  "middleName": "",
+                  "familyName": "River",
+                  "phoneticFamilyName": "",
+                  "honorificPrefix": "",
+                  "honorificSuffix": ""
+                }
+              ],
+              "written": "id4",
+              "split": 0,
+              "language": "zh-TW",
+              "google": [
+                {
+                  "givenName": "",
+                  "middleName": "",
+                  "familyName": "River",
+                  "phoneticFamilyName": "",
+                  "honorificPrefix": "",
+                  "honorificSuffix": ""
+                }
+              ],
+              "updateTime": "time"
+            },
+            "nicknames": {
+              "mine": [{ "value": "Oriole" }],
+              "written": "id11",
+              "language": "zh-TW",
+              "carried": { "0": { "value": "Oriole" } },
+              "google": [{ "value": "Oriole" }],
+              "updateTime": "time"
+            },
+            "organizations": {
+              "mine": [],
+              "written": "id4",
+              "language": "zh-TW",
+              "google": [],
+              "updateTime": "time"
+            },
+            "emailAddresses": {
+              "mine": [],
+              "written": "id4",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "phoneNumbers": {
+              "mine": [],
+              "written": "id4",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "addresses": {
+              "mine": [],
+              "written": "id4",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "urls": {
+              "mine": [],
+              "written": "id4",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "biographies": {
+              "mine": [],
+              "written": "id4",
+              "noteLength": 0,
+              "language": "zh-TW",
+              "google": [],
+              "updateTime": "time"
+            },
+            "memberships": {
+              "mine": [
+                {
+                  "contactGroupMembership": {
+                    "contactGroupResourceName": "contactGroups/myContacts"
+                  }
+                }
+              ],
+              "language": "zh-TW",
+              "google": [
+                {
+                  "contactGroupMembership": {
+                    "contactGroupResourceName": "contactGroups/myContacts"
+                  }
+                }
+              ],
+              "updateTime": "time",
+              "tagIds": []
+            },
+            "contributors": ["id0", "id5"]
+          },
+          "deleted_in_google": 0,
+          "keep_after_merge": 0,
+          "last_synced_at": "time",
+          "last_error": ""
+        },
+        {
+          "person_id": "id5",
+          "resource_name": "people/cid6",
+          "etag": "id7",
+          "baseline_json": {
+            "linkId": "id8",
+            "names": {
+              "mine": [
+                {
+                  "givenName": "",
+                  "middleName": "",
+                  "familyName": "Pine",
+                  "phoneticFamilyName": "",
+                  "honorificPrefix": "",
+                  "honorificSuffix": ""
+                }
+              ],
+              "written": "id9",
+              "split": 0,
+              "language": "zh-TW",
+              "google": [
+                {
+                  "givenName": "",
+                  "middleName": "",
+                  "familyName": "Pine",
+                  "phoneticFamilyName": "",
+                  "honorificPrefix": "",
+                  "honorificSuffix": ""
+                }
+              ],
+              "updateTime": "time"
+            },
+            "nicknames": {
+              "mine": [{ "value": "Oriole" }],
+              "written": "id9",
+              "language": "zh-TW",
+              "carried": { "0": { "value": "Oriole" } },
+              "google": [{ "value": "Oriole" }],
+              "updateTime": "time"
+            },
+            "organizations": {
+              "mine": [],
+              "written": "id9",
+              "language": "zh-TW",
+              "google": [],
+              "updateTime": "time"
+            },
+            "emailAddresses": {
+              "mine": [],
+              "written": "id9",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "phoneNumbers": {
+              "mine": [],
+              "written": "id9",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "addresses": {
+              "mine": [],
+              "written": "id9",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "urls": {
+              "mine": [],
+              "written": "id9",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "biographies": {
+              "mine": [],
+              "written": "id9",
+              "noteLength": 0,
+              "language": "zh-TW",
+              "google": [],
+              "updateTime": "time"
+            },
+            "memberships": {
+              "mine": [
+                {
+                  "contactGroupMembership": {
+                    "contactGroupResourceName": "contactGroups/myContacts"
+                  }
+                }
+              ],
+              "language": "zh-TW",
+              "google": [
+                {
+                  "contactGroupMembership": {
+                    "contactGroupResourceName": "contactGroups/myContacts"
+                  }
+                }
+              ],
+              "updateTime": "time",
+              "tagIds": []
+            },
+            "contributors": ["id5"]
+          },
+          "deleted_in_google": 0,
+          "keep_after_merge": 0,
+          "last_synced_at": "time",
+          "last_error": ""
+        }
+      ],
+      "reviews": []
+    },
+    {
+      "links": [
+        {
+          "person_id": "id0",
+          "resource_name": "people/cid1",
+          "etag": "id10",
+          "baseline_json": { "linkId": "id3", "reset": true, "contributors": [] },
+          "deleted_in_google": 1,
+          "keep_after_merge": 0,
+          "last_synced_at": "time",
+          "last_error": ""
+        }
+      ],
+      "reviews": []
+    },
+    { "links": [], "reviews": [] },
+    {
+      "links": [
+        {
+          "person_id": "id0",
+          "resource_name": "people/cid12",
+          "etag": "id13",
+          "baseline_json": {
+            "linkId": "id14",
+            "names": {
+              "mine": [
+                {
+                  "givenName": "",
+                  "middleName": "",
+                  "familyName": "River",
+                  "phoneticFamilyName": "",
+                  "honorificPrefix": "",
+                  "honorificSuffix": ""
+                }
+              ],
+              "written": "id15",
+              "split": 0,
+              "language": "zh-TW",
+              "google": [
+                {
+                  "givenName": "",
+                  "middleName": "",
+                  "familyName": "River",
+                  "phoneticFamilyName": "",
+                  "honorificPrefix": "",
+                  "honorificSuffix": ""
+                }
+              ],
+              "updateTime": "time"
+            },
+            "nicknames": {
+              "mine": [],
+              "written": "id15",
+              "language": "zh-TW",
+              "google": [],
+              "updateTime": "time"
+            },
+            "organizations": {
+              "mine": [],
+              "written": "id15",
+              "language": "zh-TW",
+              "google": [],
+              "updateTime": "time"
+            },
+            "emailAddresses": {
+              "mine": [],
+              "written": "id15",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "phoneNumbers": {
+              "mine": [],
+              "written": "id15",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "addresses": {
+              "mine": [],
+              "written": "id15",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "urls": {
+              "mine": [],
+              "written": "id15",
+              "language": "zh-TW",
+              "contactIds": [],
+              "google": [],
+              "updateTime": "time"
+            },
+            "biographies": {
+              "mine": [],
+              "written": "id15",
+              "noteLength": 0,
+              "language": "zh-TW",
+              "google": [],
+              "updateTime": "time"
+            },
+            "memberships": {
+              "mine": [
+                {
+                  "contactGroupMembership": {
+                    "contactGroupResourceName": "contactGroups/myContacts"
+                  }
+                }
+              ],
+              "language": "zh-TW",
+              "google": [
+                {
+                  "contactGroupMembership": {
+                    "contactGroupResourceName": "contactGroups/myContacts"
+                  }
+                }
+              ],
+              "updateTime": "time",
+              "tagIds": []
+            },
+            "contributors": ["id0"]
+          },
+          "deleted_in_google": 0,
+          "keep_after_merge": 0,
+          "last_synced_at": "time",
+          "last_error": ""
+        }
+      ],
+      "reviews": []
+    }
+  ]
+}

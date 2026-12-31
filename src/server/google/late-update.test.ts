@@ -359,18 +359,12 @@ it("confirms a late Review write with the identity assigned to a legacy link", a
 });
 
 it.each([false, true])(
-	"ignores an outstanding send older than the merge (returned %s)",
+	"keeps an unsent merge out of the previous agreement (returned %s)",
 	async (returned) => {
 		const { ctx } = fixture();
 		const owner = await add();
 		await send();
 		const saved = JSON.parse((await link(owner)).baseline_json);
-		saved.mergedSend = { written: saved.names.written, fields: ["biographies"], language: "en" };
-		await ctx.db
-			.updateTable("google_link")
-			.set({ baseline_json: JSON.stringify(saved) })
-			.where("person_id", "=", owner)
-			.execute();
 		const other = await add(person({ latin: "Mei Chen" }, { note: copiedNote }));
 		const source = returned ? owner : other;
 		await mergePeople(ctx, returned ? other : owner, source, "owner");
@@ -399,7 +393,7 @@ it("does not stage contact details for a merged membership-only update", async (
 	expect(await send()).toMatchObject({ updated: 1 });
 	const after = JSON.parse((await link(keeper)).baseline_json);
 	expect(after.memberships).not.toEqual(before.memberships);
-	expect(after.erased).toEqual(before.erased);
+	expect(after).not.toHaveProperty("erased");
 });
 
 it("retains the merged send if a retry needs a refresh and the refresh is refused", async () => {

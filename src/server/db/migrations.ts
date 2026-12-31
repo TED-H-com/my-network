@@ -711,5 +711,258 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 				await db.schema.dropTable("reading_compare").execute();
 			},
 		},
+		"0015_google_erasure_legacy": {
+			async up(db: Kysely<unknown>) {
+				// Freeze the 0011 JSON formats here. The same upgrade runs on the
+				// temporary database used to restore a backup.
+				type Link = {
+					person_id: string;
+					baseline_json: string;
+					deleted_in_google: number;
+					last_error: string;
+				};
+				type Detail = { id: string };
+				const tx = db.withTables<{
+					google_link: Link;
+					change_log: { id: string; after_json: string | null };
+					review_item: {
+						id: string;
+						person_id: string | null;
+						kind: string;
+						status: string;
+						payload_json: string;
+						resolution_json: string | null;
+						resolved_at: string | null;
+					};
+					identity: Detail;
+					identity_title: Detail;
+					contact_point: Detail;
+				}>();
+				type Json = Record<string, unknown>;
+				function object(value: unknown): Json {
+					return value && typeof value === "object" && !Array.isArray(value) ? (value as Json) : {};
+				}
+				function parse(text: string) {
+					try {
+						return object(JSON.parse(text));
+					} catch {
+						return {};
+					}
+				}
+				// Only the slot itself was consulted on reads. Its nested writes
+				// are dormant, even if one of those writes exhausted its budget.
+				function active(value: unknown) {
+					const { values, notes } = object(value);
+					return (
+						values === null ||
+						notes === null ||
+						Object.keys(object(values)).length > 0 ||
+						(Array.isArray(notes) && notes.length > 0)
+					);
+				}
+				const affected = new Set<string>();
+				const revisions = new Set<string>();
+				function reset(link: Pick<Link, "person_id" | "baseline_json">) {
+					const saved = parse(link.baseline_json);
+					if (saved.reset === true) return;
+					const { linkId, sharedReservation, erased, mergedSend } = saved;
+					const fields = [
+						"names",
+						"nicknames",
+						"organizations",
+						"emailAddresses",
+						"phoneNumbers",
+						"addresses",
+						"urls",
+						"biographies",
+					].map((key) => object(saved[key]));
+					// W10.10 used an array with one salt. Later rows used an object
+					// keyed by slot, including a renewed hidden biography on Take.
+					const marked = fields.filter(
+						(field) => field.redacted !== undefined || field.hiddenNote !== undefined,
+					);
+					if (
+						!marked.length &&
+						!mergedSend &&
+						!saved.hiddenNote &&
+						erased !== null &&
+						!active(erased) &&
+						!active(object(erased).secondary)
+					)
+						return;
+					// A staged send alone is not evidence that anyone was erased.
+					for (const field of marked) {
+						for (const id of [field.written, field.carriedWritten, field.googleNoteWritten]) {
+							if (typeof id === "string") revisions.add(id);
+						}
+					}
+					affected.add(link.person_id);
+					return {
+						baseline_json: JSON.stringify({
+							linkId,
+							reset: true,
+							contributors: [],
+							sharedReservation,
+						}),
+						deleted_in_google: 1,
+						last_error: "",
+					};
+				}
+				// Keyset pages keep the large JSON strings out of memory between
+				// batches. The only retained data are affected IDs and revisions.
+				async function pages<T>(
+					read: (after: string) => Promise<T[]>,
+					key: (row: T) => string,
+					visit: (row: T) => Promise<void>,
+				) {
+					let after = "";
+					for (;;) {
+						const rows = await read(after);
+						if (!rows.length) return;
+						for (const row of rows) {
+							await visit(row);
+							after = key(row);
+						}
+					}
+				}
+				await pages(
+					(after) =>
+						tx
+							.selectFrom("google_link")
+							.select(["person_id", "baseline_json"])
+							.where("person_id", ">", after)
+							.orderBy("person_id")
+							.limit(100)
+							.execute(),
+					(row) => row.person_id,
+					async (row) => {
+						const change = reset(row);
+						if (change)
+							await tx
+								.updateTable("google_link")
+								.set(change)
+								.where("person_id", "=", row.person_id)
+								.execute();
+					},
+				);
+				await pages(
+					(after) =>
+						tx
+							.selectFrom("change_log")
+							.select(["id", "after_json"])
+							.where("after_json", "like", '%"googleLinkBeforeMerge"%')
+							.where("id", ">", after)
+							.orderBy("id")
+							.limit(100)
+							.execute(),
+					(row) => row.id,
+					async (row) => {
+						const record = parse(row.after_json ?? "");
+						const copy = record.googleLinkBeforeMerge as Link | undefined;
+						if (!copy || typeof copy.baseline_json !== "string") return;
+						const change = reset(copy);
+						if (!change) return;
+						Object.assign(copy, change);
+						await tx
+							.updateTable("change_log")
+							.set({ after_json: JSON.stringify(record) })
+							.where("id", "=", row.id)
+							.execute();
+					},
+				);
+				// The deepest displayed string is received.before.notes.entries[i].value.
+				// Do not recurse into arbitrary extensions in an imported archive.
+				function masked(value: unknown, depth = 5): boolean {
+					if (depth < 0) return false;
+					if (value === "…") return true;
+					if (Array.isArray(value)) return value.some((item) => masked(item, depth - 1));
+					return Object.entries(object(value)).some(
+						([key, entry]) => key !== "labels" && masked(entry, depth - 1),
+					);
+				}
+				// A field revision is not a person ID. Follow only revisions tied
+				// to hidden fields, and actual detail IDs in the old origin schema.
+				const names = new Set([
+					"name",
+					"nickname",
+					"organization",
+					"emails",
+					"phones",
+					"addresses",
+					"websites",
+					"notes",
+					"labels",
+				]);
+				async function orphaned(payload: Json) {
+					const refs = new Set<string>();
+					function detail(id: unknown) {
+						if (typeof id === "string") refs.add(id);
+					}
+					detail(payload.destinationRoleId);
+					const agreements = object(payload.agreements);
+					for (const key of Object.keys(agreements)) if (!names.has(key)) detail(key);
+					for (const origin of [payload.localJob, ...Object.values(agreements)]) {
+						const { written, roleId, titleIds, summaryIds } = object(origin);
+						if (typeof written === "string" && revisions.has(written)) return true;
+						detail(roleId);
+						if (Array.isArray(titleIds)) titleIds.forEach(detail);
+						if (Array.isArray(summaryIds)) summaryIds.flat().forEach(detail);
+					}
+					const ids = [...refs];
+					for (let i = 0; i < ids.length; i += 250) {
+						const part = ids.slice(i, i + 250);
+						const found = await tx
+							.selectFrom("identity")
+							.select("id")
+							.where("id", "in", part)
+							.union(tx.selectFrom("identity_title").select("id").where("id", "in", part))
+							.union(tx.selectFrom("contact_point").select("id").where("id", "in", part))
+							.execute();
+						if (found.length !== part.length) return true;
+					}
+					return false;
+				}
+				const at = new Date().toISOString();
+				await pages(
+					(after) =>
+						tx
+							.selectFrom("review_item")
+							.select(["id", "kind", "person_id", "payload_json"])
+							.where("status", "=", "open")
+							.where("kind", "in", [
+								"google_deleted",
+								"google_update",
+								"google_conflict",
+								"google_merged",
+							])
+							.where("id", ">", after)
+							.orderBy("id")
+							.limit(100)
+							.execute(),
+					(row) => row.id,
+					async (row) => {
+						const payload = parse(row.payload_json);
+						const contact =
+							row.kind !== "google_merged" && row.person_id && affected.has(row.person_id);
+						if (
+							!contact &&
+							![payload.mine, payload.google, payload.received, payload.take].some((value) =>
+								masked(value),
+							) &&
+							!(await orphaned(payload))
+						)
+							return;
+						await tx
+							.updateTable("review_item")
+							.set({ status: "dismissed", resolution_json: '{"reason":"reset"}', resolved_at: at })
+							.where("id", "=", row.id)
+							.execute();
+					},
+				);
+			},
+			async down() {
+				// No schema change. The removed private history cannot be recovered.
+			},
+		},
 	};
 }

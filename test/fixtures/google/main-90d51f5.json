@@ -1,0 +1,71 @@
+{
+  "live": {
+    "person_id": "01a2c9f7-a592-7799-af22-8f602da19bdf",
+    "resource_name": "people/c986151d7-83a3-43bf-a0a5-57317aed04e7",
+    "etag": "2cc44482-5780-4bfb-b9f4-241c4cbaee41",
+    "baseline_json": "{\"linkId\":\"01a2c9f7-a5d2-74d8-b40f-e93f4373e64e\",\"names\":{\"mine\":[{\"givenName\":\"\",\"middleName\":\"\",\"familyName\":\"Lark\",\"phoneticFamilyName\":\"\",\"honorificPrefix\":\"\",\"honorificSuffix\":\"\"}],\"written\":\"01a2c9f7-a5ba-72b8-b5b5-630d1c5b41d8\",\"split\":0,\"language\":\"zh-TW\",\"google\":[{\"givenName\":\"\",\"middleName\":\"\",\"familyName\":\"Lark\",\"phoneticFamilyName\":\"\",\"honorificPrefix\":\"\",\"honorificSuffix\":\"\"}],\"updateTime\":\"2026-12-31T02:39:39.984Z\"},\"nicknames\":{\"mine\":[],\"google\":[{}],\"updateTime\":\"2026-12-31T02:39:40.135Z\",\"written\":\"01a2c9f7-a620-7060-9a94-95c79259eb89\",\"language\":\"zh-TW\",\"redacted\":{\"0\":{\"salt\":\"j--7WLpQU-gXIZq15YhQGg\",\"digest\":\"7I8sEA0s4cFS5CZGGOvqjoZHpeaflWCKZHegwavFTyI\",\"identity\":\"7I8sEA0s4cFS5CZGGOvqjoZHpeaflWCKZHegwavFTyI\",\"managed\":true}}},\"organizations\":{\"mine\":[],\"written\":\"01a2c9f7-a5ba-72b8-b5b5-630d1c5b41d8\",\"language\":\"zh-TW\",\"google\":[],\"updateTime\":\"2026-12-31T02:39:39.984Z\"},\"emailAddresses\":{\"mine\":[],\"written\":\"01a2c9f7-a5ba-72b8-b5b5-630d1c5b41d8\",\"language\":\"zh-TW\",\"contactIds\":[],\"google\":[],\"updateTime\":\"2026-12-31T02:39:39.984Z\"},\"phoneNumbers\":{\"mine\":[],\"google\":[{}],\"updateTime\":\"2026-12-31T02:39:40.135Z\",\"written\":\"01a2c9f7-a620-7060-9a94-95c79259eb89\",\"returned\":[],\"contactIds\":[],\"language\":\"zh-TW\",\"redacted\":{\"0\":{\"salt\":\"IC9_tCTdHX0H4qCmCW7vMg\",\"digest\":\"b227cR-qkYRI3IAPHdJ4rW061cIoBse59E87ncXzW8g\",\"identity\":\"Ats9flkIEtG6LOtm4dKoxLb_tIoowhMVAi3Pq9-hcUc\",\"managed\":true}}},\"addresses\":{\"mine\":[],\"written\":\"01a2c9f7-a5ba-72b8-b5b5-630d1c5b41d8\",\"language\":\"zh-TW\",\"contactIds\":[],\"google\":[],\"updateTime\":\"2026-12-31T02:39:39.984Z\"},\"urls\":{\"mine\":[],\"written\":\"01a2c9f7-a5ba-72b8-b5b5-630d1c5b41d8\",\"language\":\"zh-TW\",\"contactIds\":[],\"google\":[],\"updateTime\":\"2026-12-31T02:39:39.984Z\"},\"biographies\":{\"mine\":[],\"google\":[{}],\"updateTime\":\"2026-12-31T02:39:40.135Z\",\"written\":\"01a2c9f7-a620-7060-9a94-95c79259eb89\",\"language\":\"zh-TW\",\"redacted\":{\"0\":{\"salt\":\"22pmMjorKNgK5qzauCnSng\",\"digest\":\"fCAfQTIouOy2y7N-ulkrr-m8ET8YPWdzqUHlkW2O_kY\",\"identity\":\"fCAfQTIouOy2y7N-ulkrr-m8ET8YPWdzqUHlkW2O_kY\",\"managed\":true}}},\"memberships\":{\"mine\":[{\"contactGroupMembership\":{\"contactGroupResourceName\":\"contactGroups/myContacts\"}}],\"language\":\"zh-TW\",\"google\":[{\"contactGroupMembership\":{\"contactGroupResourceName\":\"contactGroups/myContacts\"}}],\"updateTime\":\"2026-12-31T02:39:39.984Z\",\"tagIds\":[]},\"erased\":{\"region\":\"TW\",\"values\":{\"ePYEaL3QCF-ZDwN1kEKTy5xN_aEiZc3th68FAFe92O8\":[10],\"AqmQAwhcZDnkTrApd8tWa296JwFRaBf_C5_WbCTmHCY\":[],\"tFv_TqAojdSjh_C4jR0btKWDb6UD4mdMPt2s8FVOFyk\":[],\"4w6NydTUHXYAhKAyWL4Y-4Qn2JP24lqhF6FFPCbwbN0\":[12],\"E-8tDo5rm9qN15OtbTC-rp525mYHqL5Ksan27kVmoUA\":[],\"_pwQOkMNwdXzLgJk6-v-4O5Qdjoqyia1Nwd_g_-AZVA\":[20],\"mGdaylT-5TVd5OJjLnU41qBf8cl_-Ml0CvuDFRHfggs\":[]},\"notes\":[\"ph42oOQOpPV8u9WYVeSQy39z28TmZ9j6-LCXNGsmvro\"],\"salt\":\"4NcVkkxUDouQloH755Oizw\",\"check\":\"ycp6UKDAF_uVBJs2RisFgfXF-4uu1SQjMd1CTYQnHRE\",\"writes\":[{\"values\":{\"y6VaGWAptAy-NL2KrqLMXchKwxKM7nQBXu826OXDEFQ\":[5],\"ga7hIhssEraY7cfKUuuR5pBvRMHfAy38Rs6F4rMxiGg\":[]},\"notes\":[\"slQjDVF9jbRgZW00kK2C4wnrPQtdsogPoe5MQCdy9-o\"],\"owner\":\"01a2c9f7-a592-7799-af22-8f602da19bdf\",\"merge\":\"01a2c9f7-a5f9-7078-9d59-9714ae1f9285\",\"first\":\"01a2c9f7-a620-7060-9a94-95c79259eb89\",\"last\":\"01a2c9f7-a620-7060-9a94-95c79259eb89\"}]}}",
+    "deleted_in_google": 0,
+    "keep_after_merge": 0,
+    "last_synced_at": "2026-05-01T12:00:00.000Z",
+    "last_error": ""
+  },
+  "legacy": {
+    "salt": "IC9_tCTdHX0H4qCmCW7vMg",
+    "redacted": [
+      {
+        "digest": "b227cR-qkYRI3IAPHdJ4rW061cIoBse59E87ncXzW8g",
+        "identity": "Ats9flkIEtG6LOtm4dKoxLb_tIoowhMVAi3Pq9-hcUc",
+        "managed": true
+      }
+    ]
+  },
+  "saved": {
+    "person_id": "01a2c9f7-a77e-7661-b55e-663d6b7d898c",
+    "resource_name": "people/c346b735c-fc34-4159-82b4-3dda99f3c4ee",
+    "etag": "1147864a-834f-4e96-bf02-de4da350ee13",
+    "baseline_json": "{\"linkId\":\"01a2c9f7-a798-7740-a80c-b65e3f58897f\",\"names\":{\"mine\":[{\"givenName\":\"\",\"middleName\":\"\",\"familyName\":\"Lark\",\"phoneticFamilyName\":\"\",\"honorificPrefix\":\"\",\"honorificSuffix\":\"\"}],\"written\":\"01a2c9f7-a78e-74d0-b600-1fa502266dfd\",\"split\":0,\"language\":\"zh-TW\",\"google\":[{\"givenName\":\"\",\"middleName\":\"\",\"familyName\":\"Lark\",\"phoneticFamilyName\":\"\",\"honorificPrefix\":\"\",\"honorificSuffix\":\"\"}],\"updateTime\":\"2026-12-31T02:39:40.439Z\"},\"nicknames\":{\"mine\":[],\"google\":[{}],\"updateTime\":\"2026-12-31T02:39:40.489Z\",\"written\":\"01a2c9f7-a7b8-76f0-b784-4446d2dd2781\",\"language\":\"zh-TW\",\"redacted\":{\"0\":{\"salt\":\"g2oAt7Y-Mf55iVKUpxDK2A\",\"digest\":\"-ufxcN3HyT1XIT0Ogx5K7nR6kQ4iA0s9rSJD0Ac0ByU\",\"identity\":\"-ufxcN3HyT1XIT0Ogx5K7nR6kQ4iA0s9rSJD0Ac0ByU\",\"managed\":true}}},\"organizations\":{\"mine\":[],\"written\":\"01a2c9f7-a78e-74d0-b600-1fa502266dfd\",\"language\":\"zh-TW\",\"google\":[],\"updateTime\":\"2026-12-31T02:39:40.439Z\"},\"emailAddresses\":{\"mine\":[],\"written\":\"01a2c9f7-a78e-74d0-b600-1fa502266dfd\",\"language\":\"zh-TW\",\"contactIds\":[],\"google\":[],\"updateTime\":\"2026-12-31T02:39:40.439Z\"},\"phoneNumbers\":{\"mine\":[],\"written\":\"01a2c9f7-a78e-74d0-b600-1fa502266dfd\",\"language\":\"zh-TW\",\"contactIds\":[],\"google\":[],\"updateTime\":\"2026-12-31T02:39:40.439Z\"},\"addresses\":{\"mine\":[],\"written\":\"01a2c9f7-a78e-74d0-b600-1fa502266dfd\",\"language\":\"zh-TW\",\"contactIds\":[],\"google\":[],\"updateTime\":\"2026-12-31T02:39:40.439Z\"},\"urls\":{\"mine\":[],\"written\":\"01a2c9f7-a78e-74d0-b600-1fa502266dfd\",\"language\":\"zh-TW\",\"contactIds\":[],\"google\":[],\"updateTime\":\"2026-12-31T02:39:40.439Z\"},\"biographies\":{\"mine\":[],\"written\":\"01a2c9f7-a78e-74d0-b600-1fa502266dfd\",\"noteLength\":0,\"language\":\"zh-TW\",\"google\":[],\"updateTime\":\"2026-12-31T02:39:40.439Z\"},\"memberships\":{\"mine\":[{\"contactGroupMembership\":{\"contactGroupResourceName\":\"contactGroups/myContacts\"}}],\"language\":\"zh-TW\",\"google\":[{\"contactGroupMembership\":{\"contactGroupResourceName\":\"contactGroups/myContacts\"}}],\"updateTime\":\"2026-12-31T02:39:40.439Z\",\"tagIds\":[]},\"erased\":{\"values\":{\"6jXZjva6gGj0ndtURyWSE5axrJikJENEOyfTwAO3lx4\":[10],\"hZMtr6PuPwmGQENw5si4UXJ_oQiNDWUsPRLhwijfsgM\":[]},\"notes\":[],\"salt\":\"U5kRylSjRmTHNu8-oUijhg\",\"check\":\"Hi8--D7elUFSYNuB3ZbINCSX7hexclgJXiLOZXeWLRg\",\"writes\":[{\"values\":{},\"notes\":[],\"owner\":\"01a2c9f7-a77e-7661-b55e-663d6b7d898c\",\"merge\":\"01a2c9f7-a7a7-76c8-9149-6f0de6a2f66a\",\"first\":\"01a2c9f7-a7b8-76f0-b784-4446d2dd2781\",\"last\":\"01a2c9f7-a7b8-76f0-b784-4446d2dd2781\"}]}}",
+    "deleted_in_google": 0,
+    "keep_after_merge": 0,
+    "last_synced_at": "2026-05-01T12:00:00.000Z",
+    "last_error": ""
+  },
+  "staged": {
+    "written": "01a2c9f7-a620-7060-9a94-95c79259eb89",
+    "language": "zh-TW",
+    "fields": ["nicknames", "phoneNumbers", "biographies"]
+  },
+  "dormant": {
+    "person_id": "01a2c9f7-a592-7799-af22-8f602da19bdf",
+    "resource_name": "people/c986151d7-83a3-43bf-a0a5-57317aed04e7",
+    "etag": "2cc44482-5780-4bfb-b9f4-241c4cbaee41",
+    "baseline_json": "{\"linkId\":\"01a2c9f7-a5d2-74d8-b40f-e93f4373e64e\",\"names\":{\"mine\":[{\"givenName\":\"\",\"middleName\":\"\",\"familyName\":\"Lark\",\"phoneticFamilyName\":\"\",\"honorificPrefix\":\"\",\"honorificSuffix\":\"\"}],\"written\":\"01a2c9f7-a5ba-72b8-b5b5-630d1c5b41d8\",\"split\":0,\"language\":\"zh-TW\",\"google\":[{\"givenName\":\"\",\"middleName\":\"\",\"familyName\":\"Lark\",\"phoneticFamilyName\":\"\",\"honorificPrefix\":\"\",\"honorificSuffix\":\"\"}],\"updateTime\":\"2026-12-31T02:39:39.984Z\"},\"nicknames\":{\"mine\":[{\"value\":\"IndigoLoon\"}],\"written\":\"01a2c9f7-a620-7060-9a94-95c79259eb89\",\"language\":\"zh-TW\",\"carried\":{\"0\":{\"value\":\"IndigoLoon\"}},\"google\":[{\"value\":\"IndigoLoon\"}],\"updateTime\":\"2026-12-31T02:39:40.135Z\"},\"organizations\":{\"mine\":[],\"written\":\"01a2c9f7-a5ba-72b8-b5b5-630d1c5b41d8\",\"language\":\"zh-TW\",\"google\":[],\"updateTime\":\"2026-12-31T02:39:39.984Z\"},\"emailAddresses\":{\"mine\":[],\"written\":\"01a2c9f7-a5ba-72b8-b5b5-630d1c5b41d8\",\"language\":\"zh-TW\",\"contactIds\":[],\"google\":[],\"updateTime\":\"2026-12-31T02:39:39.984Z\"},\"phoneNumbers\":{\"mine\":[{\"type\":\"Mobile\",\"value\":\"+12025550173\"}],\"written\":\"01a2c9f7-a620-7060-9a94-95c79259eb89\",\"language\":\"zh-TW\",\"contactIds\":[\"01a2c9f7-a5e8-7430-a904-680f1ba0ac2c\"],\"google\":[{\"type\":\"Mobile\",\"value\":\"+12025550173\"}],\"updateTime\":\"2026-12-31T02:39:40.135Z\"},\"addresses\":{\"mine\":[],\"written\":\"01a2c9f7-a5ba-72b8-b5b5-630d1c5b41d8\",\"language\":\"zh-TW\",\"contactIds\":[],\"google\":[],\"updateTime\":\"2026-12-31T02:39:39.984Z\"},\"urls\":{\"mine\":[],\"written\":\"01a2c9f7-a5ba-72b8-b5b5-630d1c5b41d8\",\"language\":\"zh-TW\",\"contactIds\":[],\"google\":[],\"updateTime\":\"2026-12-31T02:39:39.984Z\"},\"biographies\":{\"mine\":[{\"value\":\"Lunch\\n\\nFeather ferry meadow\",\"contentType\":\"TEXT_PLAIN\"}],\"written\":\"01a2c9f7-a620-7060-9a94-95c79259eb89\",\"noteLength\":27,\"language\":\"zh-TW\",\"google\":[{\"value\":\"Lunch\\n\\nFeather ferry meadow\",\"contentType\":\"TEXT_PLAIN\"}],\"updateTime\":\"2026-12-31T02:39:40.135Z\"},\"memberships\":{\"mine\":[{\"contactGroupMembership\":{\"contactGroupResourceName\":\"contactGroups/myContacts\"}}],\"language\":\"zh-TW\",\"google\":[{\"contactGroupMembership\":{\"contactGroupResourceName\":\"contactGroups/myContacts\"}}],\"updateTime\":\"2026-12-31T02:39:39.984Z\",\"tagIds\":[]},\"erased\":{\"values\":{},\"notes\":[],\"salt\":\"4NcVkkxUDouQloH755Oizw\",\"check\":\"ycp6UKDAF_uVBJs2RisFgfXF-4uu1SQjMd1CTYQnHRE\",\"writes\":[{\"values\":{\"y6VaGWAptAy-NL2KrqLMXchKwxKM7nQBXu826OXDEFQ\":[5],\"ga7hIhssEraY7cfKUuuR5pBvRMHfAy38Rs6F4rMxiGg\":[]},\"notes\":[\"slQjDVF9jbRgZW00kK2C4wnrPQtdsogPoe5MQCdy9-o\"],\"owner\":\"01a2c9f7-a592-7799-af22-8f602da19bdf\",\"merge\":\"01a2c9f7-a5f9-7078-9d59-9714ae1f9285\",\"first\":\"01a2c9f7-a620-7060-9a94-95c79259eb89\",\"last\":\"01a2c9f7-a620-7060-9a94-95c79259eb89\"},{\"owner\":\"01a2c9f7-a5e0-77d1-9585-794bf33dcbb3\",\"merge\":\"01a2c9f7-a5f9-7078-9d59-9714ae1f9285\",\"first\":\"01a2c9f7-a620-7060-9a94-95c79259eb89\",\"last\":\"01a2c9f7-a620-7060-9a94-95c79259eb89\",\"values\":{\"ePYEaL3QCF-ZDwN1kEKTy5xN_aEiZc3th68FAFe92O8\":[10],\"AqmQAwhcZDnkTrApd8tWa296JwFRaBf_C5_WbCTmHCY\":[],\"tFv_TqAojdSjh_C4jR0btKWDb6UD4mdMPt2s8FVOFyk\":[],\"4w6NydTUHXYAhKAyWL4Y-4Qn2JP24lqhF6FFPCbwbN0\":[12],\"E-8tDo5rm9qN15OtbTC-rp525mYHqL5Ksan27kVmoUA\":[],\"_pwQOkMNwdXzLgJk6-v-4O5Qdjoqyia1Nwd_g_-AZVA\":[20],\"mGdaylT-5TVd5OJjLnU41qBf8cl_-Ml0CvuDFRHfggs\":[]},\"notes\":[\"ph42oOQOpPV8u9WYVeSQy39z28TmZ9j6-LCXNGsmvro\"],\"region\":\"TW\"}]}}",
+    "deleted_in_google": 0,
+    "keep_after_merge": 0,
+    "last_synced_at": "2026-05-01T12:00:00.000Z",
+    "last_error": ""
+  },
+  "masked": {
+    "id": "01a2c9f7-a6e0-7780-a7b6-67d41cda7d9f",
+    "kind": "google_conflict",
+    "status": "open",
+    "card_id": null,
+    "person_id": "01a2c9f7-a592-7799-af22-8f602da19bdf",
+    "subject_key": "google_conflict:01a2c9f7-a592-7799-af22-8f602da19bdf",
+    "payload_json": "{\"agreements\":{\"notes\":{\"written\":\"01a2c9f7-a620-7060-9a94-95c79259eb89\"}},\"proposalHash\":\"9119a7524aaa39f7f80d8796d698a965d76cc1b9387ae3ca294d8b0465792a84\",\"previewHash\":\"d33e27281ca5d99c4f2119e2196066a44be1212daceef9a59b13379cbeb182d8\",\"received\":{\"before\":{\"notes\":{\"entries\":[]}},\"after\":{\"notes\":{\"entries\":[],\"added\":[{\"value\":\"…\",\"contentType\":\"TEXT_PLAIN\"}]}},\"manual\":[\"notes\"],\"destinations\":[],\"updateTime\":\"2026-12-31T02:39:40.209Z\"},\"resourceName\":\"people/c986151d7-83a3-43bf-a0a5-57317aed04e7\",\"etag\":\"02e732b4-c8d4-4d17-adf2-c4ca7013fbf7\",\"hash\":\"1341e215ef9ade94e7d2a01f60fe1971421742ca8c1c33ca38c672e4adab9b59\",\"deferred\":false,\"mine\":{\"notes\":\"Lunch\"},\"google\":{\"notes\":\"…\"}}",
+    "resolution_json": null,
+    "created_at": "2026-05-01T12:00:00.000Z",
+    "resolved_at": null
+  },
+  "ordinary": {
+    "id": "01a2c9f7-a8b5-7170-8265-27b4407f9c4f",
+    "kind": "google_update",
+    "status": "open",
+    "card_id": null,
+    "person_id": "01a2c9f7-a872-75a1-aad3-2eb3246a3ec8",
+    "subject_key": "google_update:01a2c9f7-a872-75a1-aad3-2eb3246a3ec8",
+    "payload_json": "{\"agreements\":{\"nickname\":{\"written\":\"01a2c9f7-a884-7250-99b4-f33141e95dbf\"}},\"proposalHash\":\"efc85b04d715476ef84adc7e188daaf3c2bf183827b43856a40e3e635a365b0e\",\"previewHash\":\"6cbb8617010abd3a0a68b0176348587bb29759a6c0a689badd96ecc6272bcfcb\",\"received\":{\"before\":{\"nickname\":{\"entries\":[]}},\"after\":{\"nickname\":{\"entries\":[],\"added\":[{\"value\":\"Sky\"}]}},\"manual\":[],\"destinations\":[],\"updateTime\":\"2026-12-31T02:39:40.695Z\"},\"resourceName\":\"people/c682b63cd-2956-475d-8a44-2fdeaf7bd091\",\"etag\":\"19190460-3735-4d26-829a-3b0d33a422c2\",\"hash\":\"78895d1b8c9de1cfaacc79c90c05aef030fb55f3a032ea5c7e9bcac94abab122\",\"deferred\":false,\"mine\":{\"nickname\":{\"entries\":[]}},\"google\":{\"nickname\":{\"entries\":[],\"added\":[{\"value\":\"Sky\"}]}}}",
+    "resolution_json": null,
+    "created_at": "2026-05-01T12:00:00.000Z",
+    "resolved_at": null
+  }
+}

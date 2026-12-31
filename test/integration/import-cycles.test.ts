@@ -57,13 +57,6 @@ function cycles(graph: Graph) {
 	return result;
 }
 
-it("has no new import cycles among non-test TypeScript sources under src", () => {
-	// merge-values imports the Mapped type from mapping, which imports sentContributions
-	// back. Remove this allowance when the pair is separated.
-	const allowed = ["src/server/domain/merge-values.ts", "src/server/google/mapping.ts"];
-	const found = cycles(sourceImports());
-	expect(
-		found,
-		`Import cycles: ${JSON.stringify(found)}. Remove the allowance if the pair is gone.`,
-	).toEqual([allowed]);
+it("has no import cycles among non-test TypeScript sources under src", () => {
+	expect(cycles(sourceImports())).toEqual([]);
 });
