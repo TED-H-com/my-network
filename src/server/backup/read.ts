@@ -239,8 +239,12 @@ export function openVerifiedBackup(
 	return openArchive(path, true, signal, dialect, maxRestoreBytes);
 }
 
-export async function readBackupManifest(zipPath: string): Promise<BackupManifest> {
-	const archive = await openArchive(zipPath, false, undefined);
+export async function readBackupManifest(
+	zipPath: string,
+	dialect?: SqlDialect,
+	maxRestoreBytes?: number,
+): Promise<BackupManifest> {
+	const archive = await openArchive(zipPath, false, undefined, dialect, maxRestoreBytes);
 	archive.zip.close();
 	return archive.manifest;
 }

@@ -23,6 +23,8 @@ export function ScheduledBackups() {
 	);
 }
 
+type ScheduleAction = "save" | "run" | "remove";
+
 function Schedule({ status, refresh }: { status: ScheduledStatus; refresh: () => void }) {
 	const t = useT();
 	const { language } = useLanguage();
@@ -52,8 +54,43 @@ function Schedule({ status, refresh }: { status: ScheduledStatus; refresh: () =>
 	const remove = useAction(admin.removeScheduled);
 	const busy = editor.isPending || run.isPending || remove.isPending;
 	const monthLabel = (period: string) => formatMonth(period, language);
-	const heading = useResultHeading(status.backups.length);
-	const last = status.lastAttempt;
+	const heading = useResultHeading(busy, !busy);
+	const [action, setAction] = useState<{
+		kind: ScheduleAction;
+		previous: string | undefined;
+	}>();
+	function begin(kind: ScheduleAction) {
+		setAction({ kind, previous: status.lastAttempt?.at });
+	}
+	const error =
+		action?.kind === "save" ? editor.error : action?.kind === "run" ? run.error : remove.error;
+	const last = action?.previous === status.lastAttempt?.at ? undefined : status.lastAttempt;
+
+	async function backUpNow() {
+		const current = status.backups.find((item) => item.period === status.currentPeriod);
+		if (
+			current &&
+			!(await confirm({
+				title: t("admin.scheduledReplaceTitle"),
+				description: t("admin.scheduledReplaceQuestion", {
+					month: monthLabel(current.period),
+					size: bytes(current.bytes),
+					photos: t(current.hasPhotos ? "admin.scheduledHasPhotos" : "admin.scheduledNoPhotos"),
+					next: t(
+						fields.includePhotos ? "admin.scheduledWithPhotos" : "admin.scheduledWithoutPhotos",
+					),
+				}),
+				confirmLabel: t("admin.scheduledReplace"),
+				tone: "danger",
+			}))
+		)
+			return;
+		begin("run");
+		run.mutate(
+			current ? { ...fields, period: current.period, sha256: current.sha256 } : undefined,
+			{ onError: refresh },
+		);
+	}
 
 	return (
 		<section
@@ -61,7 +98,7 @@ function Schedule({ status, refresh }: { status: ScheduledStatus; refresh: () =>
 			className="grid grid-cols-1 gap-3 border-t border-hairline pt-4"
 		>
 			<h3 className="text-lg font-semibold text-ink-primary">{t("admin.scheduled")}</h3>
-			{editor.notice}
+			{action?.kind === "save" && editor.notice}
 			<Switch
 				label={t("admin.scheduledEnable")}
 				checked={enabled}
@@ -92,14 +129,15 @@ function Schedule({ status, refresh }: { status: ScheduledStatus; refresh: () =>
 				<SettingButtons
 					editor={editor}
 					disabled={busy || (enabled && !accepted)}
-					onSave={() =>
+					onSave={() => {
+						begin("save");
 						editor.submit({
 							enabled,
 							includePhotos,
 							retentionAccepted: accepted,
 							base: editor.refused ? fields : base,
-						})
-					}
+						});
+					}}
 					onDiscard={() => {
 						editor.reset();
 						setAccepted(undefined);
@@ -109,12 +147,12 @@ function Schedule({ status, refresh }: { status: ScheduledStatus; refresh: () =>
 					variant="secondary"
 					loading={run.isPending}
 					disabled={!online || busy || editor.dirty || !status.enabled || !accepted}
-					onClick={() => run.mutate(undefined, { onError: refresh })}
+					onClick={backUpNow}
 				>
 					{t("admin.scheduledNow")}
 				</Button>
 			</div>
-			<Failure error={editor.error ?? run.error ?? remove.error} reload={refresh} />
+			<Failure error={busy ? null : error} reload={refresh} />
 			<div role="status">
 				{last && (
 					<p>
@@ -135,8 +173,13 @@ function Schedule({ status, refresh }: { status: ScheduledStatus; refresh: () =>
 			<h4 tabIndex={-1} ref={heading} className="font-semibold text-ink-primary">
 				{t("admin.scheduledStored")}
 			</h4>
+			{status.damaged.map((period) => (
+				<p className="text-warning-700" key={period}>
+					{t("admin.scheduledDamaged", { month: monthLabel(period) })}
+				</p>
+			))}
 			{status.backups.length === 0 ? (
-				<p>{t("admin.scheduledEmpty")}</p>
+				!status.damaged.length && <p>{t("admin.scheduledEmpty")}</p>
 			) : (
 				<ul className="divide-y divide-hairline rounded-xl bg-surface-subtle px-3">
 					{status.backups.map((backup) => {
@@ -160,7 +203,7 @@ function Schedule({ status, refresh }: { status: ScheduledStatus; refresh: () =>
 								</div>
 								<div className="flex flex-wrap items-center gap-2">
 									<a
-										className="inline-flex min-h-11 items-center font-medium text-brand-700 underline"
+										className="inline-flex min-h-11 min-w-11 items-center justify-center font-medium text-brand-700 underline"
 										download
 										href={scheduledUrl(backup.name)}
 									>
@@ -169,7 +212,7 @@ function Schedule({ status, refresh }: { status: ScheduledStatus; refresh: () =>
 									</a>
 									<Button
 										variant="ghost"
-										className="text-danger-700"
+										className="min-w-11 text-danger-700"
 										disabled={!online || busy}
 										onClick={async () => {
 											if (
@@ -179,8 +222,10 @@ function Schedule({ status, refresh }: { status: ScheduledStatus; refresh: () =>
 													confirmLabel: t("admin.scheduledDelete"),
 													tone: "danger",
 												})
-											)
+											) {
+												begin("remove");
 												remove.mutate(backup.name);
+											}
 										}}
 									>
 										{t("admin.scheduledDelete")}

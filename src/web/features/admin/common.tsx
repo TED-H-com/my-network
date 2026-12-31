@@ -28,10 +28,10 @@ export function useStorage() {
 }
 
 /** Replace focus lost with the action button, but leave a user's new focus alone. */
-export function useResultHeading(result: unknown) {
+export function useResultHeading(result: unknown, ready = true) {
 	const heading = useRef<HTMLHeadingElement>(null);
 	useFocusOnChange(result, () =>
-		document.activeElement === document.body ? heading.current : null,
+		ready && document.activeElement === document.body ? heading.current : null,
 	);
 	return heading;
 }

@@ -175,6 +175,8 @@ export function errorText(
 			return t("admin.walletShape");
 		case "scheduled_backup_consent":
 			return t("admin.scheduledAccept");
+		case "scheduled_backup_changed":
+			return t("admin.scheduledChanged");
 		case "scheduled_backup_busy":
 			return t("admin.scheduledBusy");
 		case "scheduled_backup_off":

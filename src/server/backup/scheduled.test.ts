@@ -12,14 +12,15 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { signedInApp } from "../../../test/helpers/http.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
+import { AppError } from "../../shared/errors.ts";
 import { scheduledFailure, scheduledStatus } from "../../shared/scheduled-backups.ts";
 import { createApiToken } from "../auth/tokens.ts";
 import * as installation from "../domain/backup.ts";
 import { configureSchedule, scheduledBackups } from "../domain/scheduled-backups.ts";
-import { readAttempt, takeLock } from "../domain/scheduled-files.ts";
+import { pair, readAttempt, takeLock } from "../domain/scheduled-files.ts";
 import { readSetting } from "../domain/settings.ts";
 import { startServer } from "../main.ts";
 import { verifyBackup } from "./index.ts";
@@ -60,6 +61,14 @@ const file = (key: string) => join(dir, key);
 const bytes = (key: string) => readFile(file(key));
 const sha = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 
+const replacement = (data: Buffer, includePhotos = false, period = "2026-01") => ({
+	period,
+	sha256: sha(data),
+	enabled: true,
+	includePhotos,
+});
+const confirmed = (replace: object) => ({ ...post, body: JSON.stringify({ replace }) });
+
 beforeEach(async () => {
 	date = new Date("2026-02-01T04:59:59Z");
 	runtime = await createTestRuntime({ MYNETWORK_TIME_ZONE: "America/New_York" }, { now });
@@ -76,6 +85,8 @@ it("does no work on a disabled tick or run request and requires explicit consent
 	expect(await (await request(settings)).json()).toEqual({
 		enabled: false,
 		includePhotos: true,
+		currentPeriod: "2026-01",
+		damaged: [],
 		backups: [],
 	});
 	for (const retentionAccepted of [false, undefined, "true", null]) {
@@ -137,11 +148,29 @@ it("uses both server timing overrides and stops the timer when closing", async (
 	expect(existsSync(file(".lock"))).toBe(false);
 });
 
+it("stops checking a saved month on shutdown without an uncaught error", async () => {
+	await enable();
+	await scheduler().run();
+	const uncaught: unknown[] = [];
+	const record = (error: unknown) => uncaught.push(error);
+	process.on("uncaughtException", record);
+	try {
+		await expect(pair(runtime.ctx, dir, name, AbortSignal.abort())).rejects.toMatchObject({
+			name: "AbortError",
+		});
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	} finally {
+		process.off("uncaughtException", record);
+	}
+	expect(uncaught).toEqual([]);
+	expect(await pair(runtime.ctx, dir, name)).toMatchObject({ name, period: "2026-01" });
+});
+
 it("schedules a first check after ten minutes and then hourly by default", async () => {
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 	try {
 		const schedule = scheduler();
-		schedule.start();
+		await schedule.start();
 		expect((await schedule.status()).nextCheckAt).toBe("2026-02-01T05:09:59.000Z");
 		date = new Date("2026-02-01T05:09:59Z");
 		vi.advanceTimersByTime(600000);
@@ -230,7 +259,7 @@ it("rejects overlapping manual runs and deletion, then replaces only the checked
 		await held.promise;
 		return writer(...args);
 	});
-	const pending = request(run, post);
+	const pending = request(run, confirmed(replacement(first)));
 	await ready.promise;
 	try {
 		expect(await bytes(name)).toEqual(first);
@@ -315,7 +344,7 @@ it.each([
 			},
 		);
 		date = new Date(date.getTime() + 100);
-		const pending = schedule.run(true);
+		const pending = schedule.run(true, replacement(original));
 		if (failure === "shutdown") {
 			await reached.promise;
 			const stopped = schedule.stop();
@@ -670,7 +699,7 @@ it("rolls back the sidecar if the final rename fails and sanitizes the failed ru
 		return archive;
 	});
 	date = new Date(date.getTime() + 1);
-	const response = await request(run, post);
+	const response = await request(run, confirmed(replacement(zip)));
 	expect(response.status).toBe(500);
 	expect(await response.json()).toEqual({
 		error: {
@@ -687,11 +716,12 @@ it("rolls back the sidecar if the final rename fails and sanitizes the failed ru
 
 it("retries an interrupted month and removes every surplus pair in one check", async () => {
 	await enable();
-	await mkdir(dir, { recursive: true });
+	await scheduler().run();
+	const previous = await bytes(name);
 	for (const period of ["01", "02", "03", "04"]) {
 		const older = `my-network-2025-${period}.zip`;
-		await writeFile(file(older), "old");
-		await writeFile(file(`${older}.sha256`), `${"a".repeat(64)}\n`);
+		await writeFile(file(older), previous);
+		await writeFile(file(`${older}.sha256`), `${sha(previous)}\n`);
 	}
 	await writeFile(file(`.${name}.partial`), "interrupted");
 	await writeFile(file(name), "missing digest");
@@ -745,4 +775,331 @@ it("requires a complete pair for the current month and preserves ordinary downlo
 	} finally {
 		await lock?.release();
 	}
+});
+
+it("requires confirmation of the exact month, digest and current settings only for replacement", async () => {
+	const { request } = await signedInApp(runtime);
+	await enable();
+	expect((await request(run, post)).status).toBe(200);
+	const original = await bytes(name);
+	const before = await scheduler().status();
+	const writer = vi.spyOn(installation, "writeInstallationBackup");
+	async function refused(init: RequestInit) {
+		const response = await request(run, init);
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			error: { code: "conflict", details: { reason: "scheduled_backup_changed" } },
+		});
+	}
+	await refused(post);
+	await refused(confirmed(replacement(original, false, "2025-01")));
+	await refused(confirmed({ ...replacement(original), enabled: false }));
+	expect((await request(run, confirmed({ sha256: sha(original) }))).status).toBe(400);
+	expect(await scheduler().status()).toEqual(before);
+	expect(before).toMatchObject({ currentPeriod: "2026-01", backups: [{ hasPhotos: false }] });
+	const other = await signedInApp(runtime);
+	await other.request(settings, put({ ...options, base: null, includePhotos: true }));
+	await refused(confirmed(replacement(original)));
+	expect(await bytes(name)).toEqual(original);
+	expect(writer).not.toHaveBeenCalled();
+	date = new Date(date.getTime() + 10);
+	const reply = confirmed(replacement(original, true));
+	expect((await other.request(run, reply)).status).toBe(200);
+	const updated = await bytes(name);
+	expect(sha(updated)).not.toBe(sha(original));
+	await refused(reply);
+	expect(await bytes(name)).toEqual(updated);
+	await other.request(settings, put({ ...defaults, base: null }));
+	await refused(confirmed(replacement(updated, true)));
+	await refused(confirmed({ ...replacement(updated, true), enabled: false }));
+	await enable();
+	await other.request(base + name, remove);
+	await refused(confirmed(replacement(updated)));
+	expect(writer).toHaveBeenCalledTimes(1);
+});
+
+it.each(["same length", "truncated", "mixed digest"])(
+	"keeps and reports a damaged month (%s) across restart and repairs it automatically",
+	async (mode) => {
+		await enable();
+		await scheduler().run();
+		const original = await bytes(name);
+		const damaged = Buffer.from(original.subarray(0, mode === "truncated" ? -10 : undefined));
+		if (mode === "same length") damaged.writeUInt8(1, 0);
+		const digest = mode === "mixed digest" ? sha(Buffer.from("new")) : sha(original);
+		await writeFile(file(name), damaged);
+		await writeFile(file(`${name}.sha256`), `${digest}\n`);
+		for (const month of ["10", "11", "12"]) {
+			const older = `my-network-2025-${month}.zip`;
+			await writeFile(file(older), original);
+			await writeFile(file(`${older}.sha256`), `${sha(original)}\n`);
+		}
+		runtime = await runtime.reopen();
+		await scheduler().start();
+		const status = await scheduler().status();
+		expect(status.backups.map((b) => b.period)).toEqual(["2025-12", "2025-11", "2025-10"]);
+		expect(status).toMatchObject({ damaged: ["2026-01"] });
+		const { request } = await signedInApp(runtime);
+		for (const init of [{}, remove]) expect((await request(base + name, init)).status).toBe(404);
+		expect(await bytes(name)).toEqual(damaged);
+		date = new Date(date.getTime() + 10);
+		await scheduler().run();
+		expect((await scheduler().status()).backups.map((b) => b.period)).toEqual([
+			"2026-01",
+			"2025-12",
+			"2025-11",
+		]);
+		expect(await verifyBackup(file(name))).toMatchObject({ createdAt: date.toISOString() });
+		const kept = (await readdir(dir)).find((key) => key.endsWith(".damaged"));
+		assert.isDefined(kept);
+		expect(await bytes(kept)).toEqual(damaged);
+		expect((await bytes(`${kept}.sha256`)).toString()).toBe(`${digest}\n`);
+		expect(await scheduler().status()).toMatchObject({ damaged: ["2026-01"] });
+	},
+);
+
+it("excludes a newer damaged month from retention when writing a fourth month", async () => {
+	await enable();
+	for (const month of [1, 2, 3]) {
+		date = new Date(Date.UTC(2026, month - 1, 5));
+		await scheduler().run();
+	}
+	await writeFile(file("my-network-2026-03.zip"), "truncated");
+	date = new Date(Date.UTC(2026, 3, 5));
+	await scheduler().run();
+	expect(existsSync(file(name))).toBe(true);
+	expect(await scheduler().status()).toMatchObject({
+		damaged: ["2026-03"],
+		lastAttempt: { removed: [] },
+	});
+});
+
+it.each(["start", "run"])(
+	"rolls back a mixed publication with a matching old sidecar under lock at %s",
+	async (when) => {
+		await enable();
+		await scheduler().run();
+		const digest = `${name}.sha256`;
+		const original = await bytes(digest);
+		const old = `${digest}.00000000-0000-4000-8000-000000000000.old`;
+		const partial = `.${name}.partial`;
+		await writeFile(file(old), original);
+		await writeFile(file(partial), "new");
+		await writeFile(file(digest), `${sha(await bytes(partial))}\n`);
+		runtime = await runtime.reopen();
+		const writer = vi.spyOn(installation, "writeInstallationBackup");
+		const lock = await takeLock(runtime.ctx, dir);
+		try {
+			if (when === "start") await scheduler().start();
+			else await scheduler().run();
+			expect(await bytes(digest)).not.toEqual(original);
+		} finally {
+			await lock?.release();
+		}
+		if (when === "start") {
+			runtime = await runtime.reopen();
+			await scheduler().start();
+		} else await scheduler().run();
+		expect(await bytes(digest)).toEqual(original);
+		expect(existsSync(file(old))).toBe(false);
+		expect(existsSync(file(partial))).toBe(false);
+		expect(writer).not.toHaveBeenCalled();
+	},
+);
+
+it.each(["includePhotos", "enabled"] as const)(
+	"refuses a replacement when %s changes during the write",
+	async (field) => {
+		await enable();
+		await scheduler().run();
+		const original = await bytes(name);
+		const writer = installation.writeInstallationBackup;
+		vi.spyOn(installation, "writeInstallationBackup").mockImplementationOnce(async (...args) => {
+			const result = await writer(...args);
+			await configureSchedule(runtime.ctx, { ...options, base: null, [field]: !options[field] });
+			return result;
+		});
+		date = new Date(date.getTime() + 10);
+		await expect(scheduler().run(true, replacement(original))).rejects.toMatchObject({
+			code: "conflict",
+			details: { reason: "scheduled_backup_changed" },
+		});
+		expect(await bytes(name)).toEqual(original);
+		expect((await scheduler().status()).lastAttempt?.outcome).toBe("ok");
+	},
+);
+
+it("finishes a matching first publication but leaves a mismatched partial unpublished", async () => {
+	await enable();
+	await scheduler().run();
+	const zip = await bytes(name);
+	const partial = file(`.${name}.partial`);
+	await rename(file(name), partial);
+	const other = "my-network-2025-12.zip";
+	await writeFile(file(`.${other}.partial`), "partial");
+	await writeFile(file(`${other}.sha256`), `${sha(zip)}\n`);
+	const writer = vi.spyOn(installation, "writeInstallationBackup");
+	await scheduler().start();
+	expect(existsSync(partial)).toBe(false);
+	expect(await bytes(name)).toEqual(zip);
+	expect(existsSync(file(other))).toBe(false);
+	expect(await scheduler().status()).toMatchObject({ damaged: ["2025-12"] });
+	await scheduler().run();
+	expect(writer).not.toHaveBeenCalled();
+});
+
+it("keeps a completed publication and leaves unrelated files and unmatched rollback evidence alone", async () => {
+	await enable();
+	await scheduler().run();
+	const original = await bytes(name);
+	const suffix = ".00000000-0000-4000-8000-000000000000.old";
+	const other = "my-network-2025-12.zip";
+	for (const key of [name, other, "notes.zip"]) {
+		await writeFile(
+			file(`${key}.sha256${suffix}`),
+			`${sha(key === "notes.zip" ? original : Buffer.from("old"))}\n`,
+		);
+		await writeFile(file(`.${key}.partial`), "new");
+		if (key !== name) {
+			await writeFile(file(key), original);
+			await writeFile(file(`${key}.sha256`), `${sha(Buffer.from("new"))}\n`);
+		}
+	}
+	await scheduler().start();
+	for (const key of [name, other, "notes.zip"]) {
+		expect(await bytes(key)).toEqual(original);
+		expect(existsSync(file(`${key}.sha256${suffix}`))).toBe(key !== name);
+		expect(existsSync(file(`.${key}.partial`))).toBe(key !== name);
+	}
+	expect(await scheduler().status()).toMatchObject({ damaged: ["2025-12"], backups: [{ name }] });
+});
+
+it("refuses to replace a linked ZIP and keeps its target", async () => {
+	await enable();
+	await mkdir(dir, { recursive: true });
+	await writeFile(file("outside"), "unrelated");
+	await symlink(file("outside"), file(name));
+	await scheduler().run();
+	expect((await scheduler().status()).lastAttempt?.outcome).toBe("failed");
+	expect((await bytes(name)).toString()).toBe("unrelated");
+});
+
+it("validates the digest exactly, including the last byte of a multi-chunk ZIP", async () => {
+	await enable();
+	await scheduler().run();
+	const original = await bytes(name);
+	const sidecar = file(`${name}.sha256`);
+	for (const damage of [sha(original), `${sha(original)}X`, `${sha(original)}\nX`]) {
+		await writeFile(sidecar, damage);
+		await expect(scheduler().status()).resolves.toMatchObject({
+			backups: [],
+			damaged: ["2026-01"],
+		});
+	}
+	const large = Buffer.concat([original, Buffer.alloc(256 * 1024)]);
+	await writeFile(sidecar, `${sha(large)}\n`);
+	large.writeUInt8(1, large.length - 1);
+	await writeFile(file(name), large);
+	await expect(scheduler().status()).resolves.toMatchObject({ backups: [], damaged: ["2026-01"] });
+});
+
+it("keeps an unreadable archive with a matching checksum out of the good set", async () => {
+	await enable();
+	await mkdir(dir, { recursive: true });
+	const invalid = Buffer.from("incomplete ZIP");
+	await writeFile(file(name), invalid);
+	await writeFile(file(`${name}.sha256`), `${sha(invalid)}\n`);
+	await expect(scheduler().status()).resolves.toMatchObject({ backups: [], damaged: ["2026-01"] });
+	const { request } = await signedInApp(runtime);
+	expect((await request(base + name)).status).toBe(404);
+	await scheduler().run();
+	expect(await scheduler().status()).toMatchObject({ backups: [{ name }], damaged: ["2026-01"] });
+});
+
+it("never treats a lower restore limit or disk error as permission to replace", async () => {
+	await enable();
+	await scheduler().run();
+	const original = await bytes(name);
+	const writer = vi.spyOn(installation, "writeInstallationBackup");
+	const ctx = runtime.ctx;
+	const smaller = scheduledBackups({ ...ctx, config: { ...ctx.config, maxRestoreBytes: 1 } });
+	await smaller.run();
+	expect((await scheduler().status()).backups).toHaveLength(1);
+	const reader = await import("./index.ts");
+	vi.spyOn(reader, "readBackupManifest").mockRejectedValueOnce(
+		new AppError("bad_request", "Unreadable archive", { cause: diskError() }),
+	);
+	await expect(scheduler().run(true)).rejects.toMatchObject({ code: "internal" });
+	expect(writer).not.toHaveBeenCalled();
+	expect(await bytes(name)).toEqual(original);
+});
+
+it.each(["lock", "zip"])(
+	"aborts deletion if the %s is replaced during inspection",
+	async (resource) => {
+		await enable();
+		await scheduler().run();
+		const original = await bytes(name);
+		const reader = await import("./index.ts");
+		const inspect = reader.readBackupManifest;
+		vi.spyOn(reader, "readBackupManifest").mockImplementationOnce(async (...args) => {
+			const manifest = await inspect(...args);
+			const target = resource === "lock" ? ".lock" : name;
+			await rename(file(target), file("prior"));
+			await writeFile(file(target), resource === "lock" ? "successor" : original);
+			return manifest;
+		});
+		await expect(scheduler().remove(name)).rejects.toMatchObject({
+			code: resource === "lock" ? "internal" : "conflict",
+		});
+		expect(await bytes(name)).toEqual(original);
+	},
+);
+
+it("does not prune or report success if a newly published ZIP fails verification", async () => {
+	await enable();
+	await scheduler().run();
+	const original = await bytes(name);
+	for (const month of ["08", "09", "10", "11"]) {
+		const past = `my-network-2025-${month}.zip`;
+		await writeFile(file(past), original);
+		await writeFile(file(`${past}.sha256`), `${sha(original)}\n`);
+	}
+	await writeFile(file(name), "damaged");
+	const realRename = vi.mocked(rename).getMockImplementation();
+	assert.isDefined(realRename);
+	vi.mocked(rename)
+		.mockImplementationOnce(realRename)
+		.mockImplementationOnce(async (from, to) => {
+			await realRename(from, to);
+			await writeFile(file(name), "damaged again");
+		});
+	await scheduler().run();
+	const status = await scheduler().status();
+	expect(status.backups).toHaveLength(4);
+	expect(status).toMatchObject({
+		lastAttempt: { outcome: "failed", removed: [] },
+		damaged: ["2026-01"],
+	});
+});
+
+it("keeps the rollback digest when both the ZIP rename and immediate rollback fail", async () => {
+	await enable();
+	await scheduler().run();
+	const original = await bytes(name);
+	const realRename = vi.mocked(rename).getMockImplementation();
+	assert.isDefined(realRename);
+	vi.mocked(rename)
+		.mockImplementationOnce(realRename)
+		.mockRejectedValueOnce(diskError())
+		.mockRejectedValueOnce(diskError());
+	date = new Date(date.getTime() + 10);
+	await expect(scheduler().run(true, replacement(original))).rejects.toMatchObject({
+		code: "internal",
+	});
+	expect(await bytes(name)).toEqual(original);
+	runtime = await runtime.reopen();
+	await scheduler().start();
+	expect((await bytes(`${name}.sha256`)).toString()).toBe(`${sha(original)}\n`);
+	expect(await scheduler().status()).toMatchObject({ backups: [{ name }], damaged: [] });
 });
