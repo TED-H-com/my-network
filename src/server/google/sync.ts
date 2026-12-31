@@ -431,15 +431,7 @@ async function prepareUpdates(
 			else if (remote && name !== remote.resourceName) batch.renames.set(name, remote.resourceName);
 		}
 		if (state.merges)
-			reviewMergedLinks(
-				ctx.masterKey,
-				batch,
-				merged,
-				state.merges,
-				remotes,
-				ownership.extras,
-				groups,
-			);
+			reviewMergedLinks(batch, merged, state.merges, remotes, ownership.extras, groups);
 
 		const ready: Ready[] = [];
 		const done = new Map<string, Outcome>();
@@ -869,7 +861,7 @@ async function prepareSendBatch(state: SendState, part: string[]) {
 			result.skipped++;
 			return false;
 		})
-		.map((person) => googlePerson(person, language, ctx.masterKey));
+		.map((person) => googlePerson(person, language));
 	// A rename needs a group write even when every contact is unchanged.
 	state.sending = new Set(people.map((person) => person.id));
 	const groups = people.length
@@ -1286,7 +1278,7 @@ async function takeGoogleChanges(review: ContactReview, remote: Remote, initial:
 		}
 		const [after] = await loadPersonDetails(tx, [person.id]);
 		if (!after) throw stale;
-		const agreed = knownTags(googlePerson(after, mapped.language, ctx.masterKey), groups);
+		const agreed = knownTags(googlePerson(after, mapped.language), groups);
 		currentGoogleLease()?.check();
 		await updateLink(
 			tx,
@@ -1424,11 +1416,7 @@ async function answerContact(
 	const remote = copies.get(link.resource_name);
 	const [person] = await loadPersonDetails(ctx.db, [personId]);
 	if (person?.status !== "active") throw stale;
-	const mapped = googlePerson(
-		person,
-		(await readSetting(ctx.db, "preferences")).language,
-		ctx.masterKey,
-	);
+	const mapped = googlePerson(person, (await readSetting(ctx.db, "preferences")).language);
 	const target = { ctx, at, link, answer, payload, stale, current };
 	if (!remote) return reviewMissingContact(target);
 	const region = await defaultRegion(ctx.db);

@@ -23,12 +23,13 @@ import type {
 	Tx,
 } from "../db/schema.ts";
 import { chunk, groupBy, inChunks, writeTransaction } from "../db/util.ts";
-import { type Field, fieldNames } from "../google/fields.ts";
+import { fieldNames } from "../google/fields.ts";
 import { reserveGoogleUntilCommit } from "../google/lease.ts";
 import { restoreSharedLink } from "../google/links.ts";
 import {
 	combinedReviewHash,
 	conflictHash,
+	copyBaseline,
 	googlePerson,
 	identifyLink,
 	linkIdentity,
@@ -1059,7 +1060,11 @@ export async function mergePeople(
 		if (dismissed.length) record.dismissedGoogleReviews = dismissed;
 		if (inheritedGoogleLink) {
 			record.inheritedGoogleLink = true;
-			record.googleLinkBeforeMerge = { ...inheritedGoogleLink, person_id: mergedId };
+			record.googleLinkBeforeMerge = {
+				...inheritedGoogleLink,
+				baseline_json: copyBaseline(inheritedGoogleLink.baseline_json),
+				person_id: mergedId,
+			};
 		}
 		if (prior || dismissed.length) {
 			const run = await readSetting(tx, "googleRun");
@@ -1200,14 +1205,6 @@ export async function checkGoogleDelete(db: Queryable, mergedId: string, now: Da
 	}
 }
 
-export interface ReturnedGoogleLink {
-	evidenced?: boolean;
-	id: string;
-	writes: Partial<Record<Field, string>>;
-	localFirst: Field[];
-	contactIds: string[];
-}
-
 // Correct contact slots that belong to the keeper when the link returns.
 async function returnedWrites(tx: Tx, record: UndoRecord, json: string) {
 	const saved = readBaseline(json);
@@ -1259,7 +1256,7 @@ async function returnGoogleLink(tx: Tx, record: UndoRecord, at: string) {
 			.updateTable("google_link")
 			.set({
 				person_id: mergedId,
-				baseline_json: await returnedWrites(tx, record, current.baseline_json),
+				baseline_json: await returnedWrites(tx, record, copyBaseline(current.baseline_json)),
 			})
 			.where("person_id", "=", keptId)
 			.execute();
@@ -1272,7 +1269,11 @@ async function returnGoogleLink(tx: Tx, record: UndoRecord, at: string) {
 			.where("resource_name", "=", original.resource_name)
 			.executeTakeFirst();
 		if (owner) await restoreSharedLink(tx, at, original, owner.person_id);
-		else await tx.insertInto("google_link").values(original).execute();
+		else
+			await tx
+				.insertInto("google_link")
+				.values({ ...original, baseline_json: copyBaseline(original.baseline_json) })
+				.execute();
 		return false;
 	}
 	await closeReviewItems(

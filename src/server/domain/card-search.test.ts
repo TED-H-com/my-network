@@ -257,6 +257,7 @@ it("rebuilds every card batch on a version 1 upgrade and uses only stored keys u
 		"0012_name_parts",
 		"0013_card_research",
 		"0014_reading_compare",
+		"0015_google_erasure_legacy",
 	]);
 	expect((await loadCardRow(ctx.db, id)).search_text).toBe("");
 	expect(await ids("quill")).toEqual([]);

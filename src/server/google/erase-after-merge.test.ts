@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -8,7 +7,6 @@ import { renderTestCard } from "../../../test/helpers/images.ts";
 import { contact, identity, person } from "../../../test/helpers/people.ts";
 import { createTestRuntime } from "../../../test/helpers/runtime.ts";
 import { editFromDetail, type PersonEdit } from "../../shared/edit.ts";
-import { newId } from "../../shared/ids.ts";
 import { restoreInstallationBackup, writeInstallationBackup } from "../domain/backup.ts";
 import { createCard } from "../domain/cards.ts";
 import { confirmCard, detachCard, resolveTitleHistory } from "../domain/confirm.ts";
@@ -17,8 +15,6 @@ import { mergePeople, undoMergePeople } from "../domain/merge.ts";
 import { getPerson, savePerson } from "../domain/people.ts";
 import { reviewPayload } from "../domain/review.ts";
 import { answerReviewItem } from "../domain/review-actions.ts";
-import { erasureIndex, linkErasure, selectWrites } from "./erasure.ts";
-import { disconnectGoogle } from "./oauth.ts";
 
 const { fixture, add, send, receive, link, questions, conflict } = googleLeaseFixture();
 const dept = "Coastal Research";
@@ -237,13 +233,6 @@ const bio = (...values: string[]) => ({
 	biographies: values.map((value) => ({ value, contentType: "TEXT_PLAIN" })),
 });
 
-async function changeKey() {
-	const { ctx, connect } = fixture();
-	await disconnectGoogle(ctx);
-	ctx.masterKey = randomBytes(32);
-	await connect();
-}
-
 async function correctBeforeDeletion(p: Awaited<ReturnType<typeof setup>>) {
 	await p.undo();
 	await archivePerson(fixture().ctx, p.source, "owner");
@@ -351,14 +340,12 @@ async function inheritLink(
 	other: Partial<PersonEdit>,
 	mine: Partial<PersonEdit> = { note: "Office hours" },
 ) {
-	const { ctx, control } = fixture();
+	const { control } = fixture();
 	const a = await add(person({ latin: "Mei Chen" }, mine));
 	await send();
 	const name = (await link(a)).resource_name;
 	const k = await add(person({ latin: "David Wang" }, other));
 	await merge(a, k);
-	const saved = async () => JSON.parse((await link(a)).baseline_json);
-	const index = async () => linkErasure(ctx.masterKey, await saved());
 	async function write() {
 		expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
 		return (await link(k)).baseline_json;
@@ -375,7 +362,7 @@ async function inheritLink(
 		expect.assert(row);
 		return row.payload_json;
 	}
-	return { a, k, name, write, correct, incoming, saved, index };
+	return { a, k, name, write, correct, incoming };
 }
 
 it("a survivor's own earlier merge is still undoable", async () => {
@@ -436,70 +423,10 @@ it("a recreated Google link keeps an independent preview", async () => {
 	expect((await link(p.a)).baseline_json).toEqual(replacement.baseline_json);
 });
 
-// Restore a pre-evidence baseline while retaining the original agreements.
-async function legacyAgreement(
-	id: string,
-	pending?: { fields: string[]; language: string; written: string },
-) {
-	const saved = JSON.parse((await link(id)).baseline_json);
-	delete saved.erased;
-	if (pending) saved.mergedSend = pending;
-	await fixture()
-		.ctx.db.updateTable("google_link")
-		.set({ baseline_json: JSON.stringify(saved) })
-		.where("person_id", "=", id)
-		.execute();
-}
-
-it("a legacy transfer exempts a personal note also owned as an independent field", async () => {
-	const p = await setup({ nickname }, { note: nickname });
-	await legacyAgreement(p.keeper);
-	await p.undo();
-	await p.erase();
-	expect(linkErasure(fixture().ctx.masterKey, await p.saved())?.hidden(nickname) ?? false).toBe(
-		false,
-	);
-});
-
-it("charges merged writes and earlier deletions to the same value and phrase budgets", () => {
-	const firstKey = randomBytes(32);
-	const earlier = erasureIndex(firstKey, undefined);
-	for (let i = 0; i < 4095; i++) earlier.add(String(i));
-	earlier.addNote(Array.from({ length: 8193 }, (_, i) => `word${i}`).join(" "), "");
-	const key = randomBytes(32);
-	const owner = newId(),
-		merge = newId();
-	const write = erasureIndex(key, earlier.saved, undefined, undefined, {
-		owner,
-		merge,
-		written: newId(),
-	});
-	write.add(nickname);
-	write.addNote(copiedNote.split(" ").slice(0, 3).join(" "), "");
-	const full = write.saved.secondary?.writes?.[0];
-	expect(Object.keys(full?.values ?? {})).toHaveLength(2);
-	expect(full?.notes).toHaveLength(1);
-	const more = erasureIndex(key, write.saved, undefined, undefined, {
-		owner,
-		merge,
-		written: newId(),
-	});
-	more.add("Another nickname");
-	more.addNote("Another phrase here", "");
-	const saved = JSON.parse(JSON.stringify(more.saved));
-	expect(saved.secondary.writes).toMatchObject([{ values: null, notes: null }]);
-	expect(saved.values).toEqual(earlier.saved.values);
-	const selected = selectWrites(key, saved, new Set([owner]), new Set(["Mine"]), new Set());
-	expect(selected?.filter.hidden("Unrelated")).toBe(true);
-	expect(selected?.filter.hidden("Mine")).toBe(false);
-	expect(selected?.saved.secondary).toMatchObject({ notes: null, values: null });
-});
-
-it("shows unrelated incoming notes under a different key while all writes are dormant", async () => {
+it("shows unrelated incoming notes after correcting a returned link", async () => {
 	const p = await inheritLink({ nickname });
 	await p.write();
 	await p.correct();
-	await changeKey();
 	const value = "Outside appointment";
 	expect(await p.incoming(bio(value))).toContain(value);
 });

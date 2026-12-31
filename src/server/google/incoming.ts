@@ -7,7 +7,7 @@ import {
 	type PersonEdit,
 	personEditSchema,
 } from "../../shared/edit.ts";
-import { type GoogleOrigin, type GoogleValues, googleOriginSchema } from "../../shared/google.ts";
+import type { GoogleValues } from "../../shared/google.ts";
 import { splitExtension } from "../../shared/phone.ts";
 import type { ReviewPayloads } from "../../shared/review.ts";
 import {
@@ -44,7 +44,7 @@ type ContactField = "phoneNumbers" | "emailAddresses" | "urls" | "addresses";
 type Incoming = NonNullable<ReviewPayloads["google_conflict"]["received"]>;
 type Match = Pair & { index?: number; primary?: boolean; ambiguous?: boolean; fallback?: string };
 type Removal = NonNullable<Agreement["removals"]>[string];
-type ReturnedContact = { key: Field; origin: Removal; pair: Match; changed: boolean };
+type ReturnedContact = { key: Field; changed: boolean };
 
 function returnedOrigin(prior: Agreement, { found, index }: Match): Removal | undefined {
 	if (!found || (!prior.returned && !prior.removals)) return;
@@ -378,20 +378,14 @@ function incomingDifferences(
 	key: Exclude<Field, "memberships">,
 	pairs: Match[],
 	received: Incoming,
-	relabelled?: Set<Fields>,
 ) {
-	// A hidden identity match proves which row changed, but its former
-	// label is gone. Show only the current Google values for that pair.
 	const changed = new Set<Match>();
-	const shown: Pair[] = [];
 	for (const pair of pairs) {
-		const visible = pair.found && relabelled?.has(pair.found) ? { ...pair, found: {} } : pair;
-		if (differences(key, [visible]).mine.orderOnly) continue;
+		if (differences(key, [pair]).mine.orderOnly) continue;
 		changed.add(pair);
-		shown.push(visible);
 	}
 	if (!changed.size) return;
-	const display = differences(key, shown);
+	const display = differences(key, [...changed]);
 	received.before[reviewKeys[key]] = display.google;
 	received.after[reviewKeys[key]] = display.mine;
 	return changed;
@@ -422,7 +416,7 @@ function compareLocalField(
 			: mine;
 	const localEdit =
 		key === "memberships" ? !equal(prior.tagIds, mapped.tagIds) : !equal(original, prior.mine);
-	return { key, prior, verified, current, mine, localEdit };
+	return { key, prior, current, mine, localEdit };
 }
 
 type IncomingField = NonNullable<ReturnType<typeof compareLocalField>>;
@@ -437,30 +431,23 @@ function shouldReviewField({ key, prior }: IncomingField, remote: Remote, only?:
 	);
 }
 
-function recordReturnedOrHidden(
-	{ key, prior, verified, current }: IncomingField,
+function recordReturned(
+	{ key, prior, current }: IncomingField,
 	pair: Match,
 	edited: boolean,
 	{ returned, received }: IncomingReview,
 	change: BaselineChange,
 ) {
-	const { next, found } = pair;
+	const { next } = pair;
 	const origin = returnedOrigin(prior, pair);
-	const hidden = found && verified?.concealed.get(found);
-	if (!origin && !hidden) return false;
+	if (!origin) return false;
 	// Undo already moved the local detail back. Keep mine removes
 	// Google's occurrence, even if Google changed its label.
-	if (origin) returned.push({ key, origin, pair, changed: edited });
+	returned.push({ key, changed: edited });
 	if (edited) received.manual.push(reviewKeys[key]);
 	if (next) {
-		const index = current.indexOf(next);
-		if (hidden) {
-			change.redacted ??= {};
-			change.redacted[index] = hidden;
-		} else if (origin) {
-			change.removals ??= {};
-			change.removals[index] = origin;
-		}
+		change.removals ??= {};
+		change.removals[current.indexOf(next)] = origin;
 	}
 	return true;
 }
@@ -491,7 +478,7 @@ function carryPrimary(
 }
 
 function reviewField(field: IncomingField, review: IncomingReview, groups: ManagedGroups) {
-	const { key, prior, current, verified, localEdit, mine } = field;
+	const { key, prior, current, localEdit, mine } = field;
 	const { mapped, region, edit, received } = review;
 	const change: BaselineChange = { key };
 	const removals: Fields[] = [];
@@ -503,15 +490,13 @@ function reviewField(field: IncomingField, review: IncomingReview, groups: Manag
 	// Leave matching edits to compare, but still show unrelated
 	// Google changes in the same field.
 	const google =
-		!verified?.missing && (localEdit || prior.language !== mapped.language)
+		localEdit || prior.language !== mapped.language
 			? matchingGoogle(key, prior, mine, current, mapped.contactIds[key])
 			: prior.google;
-	if (!verified?.relabelled.size && equal(google, current)) return;
+	if (equal(google, current)) return;
 	const pairs = pairsFor(key, { ...prior, google }, current, mapped, region);
-	const changed = incomingDifferences(key, pairs, received, verified?.relabelled);
+	const changed = incomingDifferences(key, pairs, received);
 	if (!changed) return;
-	// Only the primary biography is managed. Include all rows in the
-	// preview so a phrase crossing that boundary can be masked in place.
 	if (key === "biographies" && multipleNotes(google, current)) {
 		received.before.notes = { entries: google.map(full) };
 		received.after.notes = { entries: current.map(full) };
@@ -520,7 +505,7 @@ function reviewField(field: IncomingField, review: IncomingReview, groups: Manag
 	const resend: Fields[] = [];
 	for (const pair of pairs) {
 		const edited = changed.has(pair);
-		if (recordReturnedOrHidden(field, pair, edited, review, change)) {
+		if (recordReturned(field, pair, edited, review, change)) {
 			if (pair.next) removals.push(parts(key, pair.next));
 			continue;
 		}
@@ -536,7 +521,7 @@ function reviewField(field: IncomingField, review: IncomingReview, groups: Manag
 }
 
 function prepareKeepMine(
-	{ key, prior, current, verified, localEdit, mine }: IncomingField,
+	{ key, prior, current, localEdit, mine }: IncomingField,
 	{ change, resend, removals, keepPrimary }: NonNullable<ReturnType<typeof reviewField>>,
 	{ mapped, received }: IncomingReview,
 ) {
@@ -556,8 +541,7 @@ function prepareKeepMine(
 		resend: [...resend, ...removals],
 		...(key === "memberships" && { tagIds: mapped.tagIds }),
 	};
-	if (verified?.hiddenNote) change.redacted = { 0: verified.hiddenNote };
-	else if (localEdit || received.manual.includes(reviewKeys[key])) change.resend = resend;
+	if (localEdit || received.manual.includes(reviewKeys[key])) change.resend = resend;
 	return reverse;
 }
 
@@ -588,7 +572,7 @@ export function incomingChanges(
 		const current = snapshot(remote, key, groups);
 		const field = compareLocalField(key, saved, mine[key], current, mapped, region);
 		if (!field) continue;
-		local ||= field.localEdit || !!field.verified?.missing;
+		local ||= field.localEdit;
 		if (!shouldReviewField(field, remote, only)) continue;
 		const result = reviewField(field, review, groups);
 		if (!result) continue;
@@ -603,49 +587,6 @@ export function incomingChanges(
 		received,
 		local,
 		reverse: { ...saved, ...reverse },
-	};
-}
-
-// Keep the revisions used for this exact preview, even if a later answer
-// replaces the agreement or the same question ID is refreshed.
-function reviewOrigins(
-	mapped: Mapped,
-	saved: Fields,
-	plan: ReturnType<typeof compare>,
-	comparison: Incoming,
-	returned: ReturnedContact[],
-	update = false,
-) {
-	const keys = plan.conflicts;
-	const agreements: Record<string, GoogleOrigin> = {};
-	for (const key of keys) {
-		// The local role and title IDs describe the new job. They cannot
-		// identify a kept past job shown in the Google comparison.
-		const job = key === "organizations" ? readAgreement(key, saved[key]) : undefined;
-		if (job?.keptPastJob) {
-			agreements.organization = { written: job.carriedWritten ?? job.written };
-			continue;
-		}
-		const written = key === "biographies" && readAgreement(key, saved[key])?.googleNoteWritten;
-		if (written) {
-			agreements.notes = { written };
-			continue;
-		}
-		const origin = googleOriginSchema.safeParse(saved[key]).data;
-		if (origin) agreements[reviewKeys[key]] = origin;
-	}
-	// A comparison can span several merge windows. Bind each returned
-	// detail it shows to its own revision, including a proposed removal.
-	for (const { key, origin, pair, changed } of returned) {
-		if (changed || (!update && plan.pairs.get(key)?.some(({ found }) => found === pair.next)))
-			agreements[origin.contactId] = { written: origin.written };
-	}
-	return {
-		agreements,
-		localJob: keys.includes("organizations") ? mapped.role() : undefined,
-		destinationRoleId: comparison.destinations.some((item) => item.role)
-			? mapped.role().roleId
-			: undefined,
 	};
 }
 
@@ -694,7 +635,6 @@ export function incomingPlan(
 	const hash = combinedReviewHash(preview.hash, previewHash);
 	const payload = {
 		...preview,
-		...reviewOrigins(mapped, agreements, plan, received, returned, update),
 		previewHash,
 		hash,
 		mine: mineShown,
@@ -733,7 +673,6 @@ export function sendReviewData(
 	const hash = combinedReviewHash(question.hash, previewHash);
 	return {
 		...question,
-		...reviewOrigins(mapped, readBaseline(plan.previous), plan, take, incoming.returned),
 		previewHash,
 		hash,
 		take,

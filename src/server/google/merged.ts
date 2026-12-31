@@ -19,7 +19,6 @@ import {
 import { closeReviewRow, currentReview, reviewPayload, updateReviewRow } from "../domain/review.ts";
 import { readSetting } from "../domain/settings.ts";
 import { questionGroup } from "./contributors.ts";
-import { fieldNames } from "./fields.ts";
 import type { ManagedGroups } from "./labels.ts";
 import { currentGoogleLease } from "./lease.ts";
 import {
@@ -28,7 +27,7 @@ import {
 	readLinkedContacts,
 	reconcileGoogleLinks,
 } from "./links.ts";
-import { mergedReviewData, readAgreement, readBaseline } from "./mapping.ts";
+import { mergedReviewData } from "./mapping.ts";
 import { peopleApi, type Remote } from "./people.ts";
 import type { UpdateWrites } from "./update-writes.ts";
 
@@ -90,18 +89,6 @@ async function stillMerged(db: Queryable, { keptId, mergedId, linkedResourceName
 		(await currentPersonId(db, mergedId)) === keptId
 		? pair.resource_name
 		: null;
-}
-
-// This extra link stopped syncing when its person merged. Only its local
-// snapshots establish ownership. The combined contact and Google's copy
-// can both include values that never belonged to this person.
-export function extraHistory(json?: string) {
-	const saved = readBaseline(json);
-	if (!saved.erased) return {};
-	const local = Object.fromEntries(
-		fieldNames.map((key) => [key, readAgreement(key, saved[key])?.mine ?? []]),
-	);
-	return { erased: saved.erased, local };
 }
 
 // UNION visits each reachable person once, even for shared paths or cycles.
@@ -178,7 +165,6 @@ export async function readMergedState(db: Queryable, links: MergedLink[]) {
 }
 
 export function reviewMergedLinks(
-	_masterKey: Buffer,
 	batch: UpdateWrites,
 	links: MergedLink[],
 	state: Awaited<ReturnType<typeof readMergedState>>,
@@ -207,7 +193,7 @@ export function reviewMergedLinks(
 			personId: keptId,
 			subjectKey,
 			payload: {
-				...mergedReviewData(keptId, moved, remote, groups, undefined),
+				...mergedReviewData(keptId, moved, remote, groups),
 				deferred: open
 					? reviewPayload({ kind: "google_merged", payload_json: open }, "google_merged").deferred
 					: false,
@@ -564,7 +550,6 @@ async function saveMergedAnswer(review: MergeReview, state: MergedContactState) 
 					{ ...link, linkedResourceName: remote.resourceName },
 					remote,
 					await api.labels(),
-					undefined,
 				)
 			: payload;
 	const same = await writeTransaction(ctx.db, async (tx) => {

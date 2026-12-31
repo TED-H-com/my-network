@@ -32,7 +32,6 @@ import { exportLabelsFor } from "./exports.ts";
 import { applyImport, previewImport, saveImportContact } from "./import.ts";
 import { deletePerson } from "./lifecycle.ts";
 import { mergePeople, undoMergePeople } from "./merge.ts";
-import { projectedValues, sentContributions, transferred } from "./merge-values.ts";
 import { getPerson, savePerson } from "./people.ts";
 import { readSetting } from "./settings.ts";
 
@@ -403,30 +402,6 @@ it("uses the remaining Latin name after QR reduction and keeps a short bilingual
 		expect(result.qrText).toContain(`\r\nN:${n}\r\n`);
 	}
 });
-it("tracks transferred name parts for erasure even when the keeper supplied the full name", async () => {
-	const { ctx } = runtime;
-	const kept = await create(person(bilingual(full.local)));
-	const source = await create(person(bilingual(full.local), local));
-	const record = await mergePeople(ctx, kept.id, source.id, "owner");
-	const data = transferred(record);
-	const values = projectedValues(record.originals, data, record.mergeId);
-	expect(values.columns("names", { familyName: "歐陽", givenName: "娜娜" })).toEqual([
-		"familyName",
-		"givenName",
-	]);
-	expect(values.copied.filter.hidden("娜娜")).toBe(true);
-	expect(values.copied.filter.hidden("歐陽")).toBe(true);
-	const merged = await readDetail(ctx.db, kept.id);
-	const mapped = googlePerson(merged, "en");
-	const groups = sentContributions(
-		merged,
-		[{ start: record.mergeId, record, data }],
-		["names"],
-		mapped.fields,
-		mapped,
-	);
-	expect(groups.get(source.id)?.values).toEqual(new Set(["歐陽", "娜娜"]));
-});
 it("fills against the resulting name, undoes both pairs exactly and erases source values from keeper history", async () => {
 	const { ctx } = runtime;
 	const kept = await create(person(bilingual(full.local)));
@@ -505,6 +480,7 @@ it("migrates from 0010, upgrades existing people and restores a pre-column ZIP w
 			"0012_name_parts",
 			"0013_card_research",
 			"0014_reading_compare",
+			"0015_google_erasure_legacy",
 		]);
 		expect(await readDetail(stage.db, id)).toMatchObject({ name: full, ...none });
 		await restoreInstallationBackup(ctx, path);

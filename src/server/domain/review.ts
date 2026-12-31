@@ -94,10 +94,10 @@ export async function currentReview(
 // Optimistic question checks and undo fingerprints bind the agreement,
 // not additions to its private history. Preserve legacy text otherwise.
 export function withoutContributors(json: string) {
-	if (!json.includes('"contributors"')) return json;
+	if (!/"(contributors|agreements|localJob|destinationRoleId|erased)"/.test(json)) return json;
 	const saved = reviewObject(json);
-	if (!("contributors" in saved)) return json;
 	delete saved.contributors;
+	delete saved.erased;
 	return JSON.stringify(saved);
 }
 
@@ -180,7 +180,13 @@ export function reviewObject(json: string): Record<string, unknown> {
 	try {
 		const parsed: unknown = JSON.parse(json);
 		if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
-			return parsed as Record<string, unknown>;
+			const payload = parsed as Record<string, unknown>;
+			// Old Google questions included internal field provenance. It no longer
+			// participates in display, revision checks or comparisons.
+			delete payload.agreements;
+			delete payload.localJob;
+			delete payload.destinationRoleId;
+			return payload;
 		}
 	} catch {
 		return {};

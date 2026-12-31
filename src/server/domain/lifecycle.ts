@@ -1,7 +1,6 @@
 import type { ExpressionBuilder } from "kysely";
-import type { CountryCode } from "libphonenumber-js/max";
 import { type Bilingual, EMPTY_BILINGUAL, isEmptyBilingual } from "../../shared/bilingual.ts";
-import type { ContactEdit, PersonEdit } from "../../shared/edit.ts";
+import type { PersonEdit } from "../../shared/edit.ts";
 import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import type { PersonDetail } from "../../shared/model.ts";
@@ -17,31 +16,23 @@ import { blobIsReferenced } from "../blobs/references.ts";
 import type { AppContext } from "../context.ts";
 import type { Database, Queryable, ReviewItemTable } from "../db/schema.ts";
 import { chunk, containsPattern, groupBy, inChunks, likeEscaped } from "../db/util.ts";
-import { erasureIndex, mergedWrites, selectWrites } from "../google/erasure.ts";
-import { fieldNames, reviewKeys } from "../google/fields.ts";
 import { reserveGoogleUntilCommit } from "../google/lease.ts";
 import { detachSharedLink } from "../google/links.ts";
-import { googlePerson, linkIdentity, readAgreement, readBaseline } from "../google/mapping.ts";
 import { affected, resetLinks } from "../google/reset.ts";
 import { currentRoleMerges, mergeHistory, recordChange } from "./changelog.ts";
 import { nextUpdatedAt } from "./edit-version.ts";
 import { erasePersonReferences } from "./erase-references.ts";
 import { clearAvatarsForRemovedFaces, refreshFaceQuestions } from "./faces.ts";
 import { type IdentityMergeRecord, sameTitle } from "./identity-merge.ts";
-import { checkGoogleDelete, type ReturnedGoogleLink } from "./merge.ts";
+import { checkGoogleDelete } from "./merge.ts";
 import type { PersonMergeRecord } from "./merge-record.ts";
 import {
 	contributedNote,
 	contributionIndex,
-	copiedInReview,
-	googleOwnership,
-	indexedContribution,
-	type ProjectedValues,
 	type Transfer,
 	transferred,
 	transferredRows,
 } from "./merge-values.ts";
-import { normalizeContact } from "./normalize.ts";
 import { loadPersonDetails, refreshPersonSearch } from "./people-read.ts";
 import {
 	closeReviewItems,
@@ -446,7 +437,7 @@ function cleanOnward(
 type MergeWindow = {
 	start: string;
 	end: string | undefined;
-	data?: Transfer;
+	data: Transfer;
 };
 
 /** Detachment drops the owner of a comparison, but the editor retains the
@@ -652,257 +643,8 @@ async function loadRelatedMerges(db: Queryable, ids: string[]) {
 	return { related, json, ends };
 }
 
-// If a correction advanced an agreement, the first subsequent edit's
-// before-image still has the keeper's values at that field's write.
-async function keeperProjections(
-	db: Queryable,
-	keeper: PersonDetail,
-	writes: Set<string>,
-	region: CountryCode,
-) {
-	const projections = new Map<string, ReturnType<typeof googlePerson>>();
-	const first = [...writes].sort()[0];
-	if (!first) return projections;
-	const edits = await db
-		.selectFrom("change_log")
-		.select(["id", "before_json"])
-		.where("entity_type", "=", "person")
-		.where("entity_id", "=", keeper.id)
-		.where("id", ">", first)
-		.where("before_json", "is not", null)
-		.orderBy("id")
-		.execute();
-	function saved<T extends { id: string | null }>(row: T): row is T & { id: string } {
-		return !!row.id;
-	}
-	function contacts(rows: ContactEdit[], identityId: string | null) {
-		return rows.filter(saved).map((row) => ({
-			...row,
-			identityId,
-			normalized: normalizeContact(row.kind, row.value, region).normalized,
-			sourceCardId: null,
-		}));
-	}
-	for (const row of edits) {
-		if (!row.before_json) continue;
-		const pending = [...writes].filter((id) => id < row.id && !projections.has(id));
-		if (!pending.length) continue;
-		const edit = JSON.parse(row.before_json) as PersonEdit;
-		if (!edit.identities || !edit.name) continue;
-		const identities = edit.identities.filter(saved).map((role) => ({
-			...role,
-			department: { ...EMPTY_BILINGUAL, ...role.department },
-			organization: role.organizationId
-				? { id: role.organizationId, name: role.organization, kind: role.organizationKind }
-				: null,
-			contacts: contacts(role.contacts, role.id),
-			titles: role.titles.filter(saved).map((t) => ({ ...t, sourceCardId: null })),
-		}));
-		const projection = googlePerson(
-			{
-				...keeper,
-				...edit,
-				name: { ...keeper.name, ...edit.name },
-				note: edit.note ?? keeper.note,
-				tags: keeper.tags,
-				contacts: contacts(edit.contacts, null),
-				identities,
-			},
-			"en",
-		);
-		for (const id of pending) projections.set(id, projection);
-		if (projections.size === writes.size) break;
-	}
-	return projections;
-}
-
-// Only links without write evidence need to reconstruct superseded
-// fields. The original agreement also exempts values shared at hand-back.
-async function legacyReturnedValues(
-	db: Queryable,
-	region: CountryCode,
-	returned: ReturnedGoogleLink,
-	keeper: PersonDetail,
-	current: ReturnType<typeof readBaseline>,
-	own: Set<string>,
-	keeperNotes: Set<string>,
-) {
-	const notes = new Set<string>();
-	const phones = new Set<string>();
-	const values = new Set<string>();
-	const ids = new Set(returned.contactIds);
-	const missing = new Set<string>();
-	for (const key of fieldNames) {
-		const written = returned.writes[key];
-		if (written && readAgreement(key, current[key])?.written !== written) missing.add(written);
-	}
-	const projections = await keeperProjections(db, keeper, missing, region);
-	const fallback = googlePerson(keeper, "en");
-	const ownNotes = [...keeperNotes].join("\n\n");
-	for (const key of fieldNames) {
-		const written = returned.writes[key];
-		if (!written || key === "memberships") continue;
-		const prior = readAgreement(key, current[key]);
-		const merged = prior?.written === written;
-		const erased = projections.get(written) ?? fallback;
-		const rows = merged
-			? prior.mine
-			: returned.localFirst.includes(key)
-				? erased.render("zh-TW")[key]
-				: erased.fields[key];
-		const contacts = merged ? prior.contactIds : erased.contactIds[key];
-		for (const [i, row] of rows.entries()) {
-			if (contacts && !ids.has(contacts[i] ?? "")) continue;
-			for (const [column, value] of Object.entries(row)) {
-				if (
-					!value ||
-					typeof value !== "string" ||
-					(key !== "biographies" && own.has(value)) ||
-					column === "contentType" ||
-					column === "type"
-				)
-					continue;
-				if (key === "biographies") {
-					for (const part of value.split("\n\n"))
-						if (part && contributionIndex(ownNotes, part) < 0) notes.add(part);
-				} else {
-					values.add(value);
-					if (key === "phoneNumbers") phones.add(value);
-				}
-			}
-		}
-	}
-	return indexedContribution({
-		values,
-		text: [...notes].join("\n\n"),
-		phones,
-		own,
-		keeperNotes,
-		ownNotes,
-		region,
-	});
-}
-
-// Only the agreement crossed back to the source, never the keeper's local edits.
-// The original projection protects shared values, even if the source changed
-// them again. A later correction can already have replaced a merged field.
-export async function returnedValues(
-	db: Queryable,
-	region: CountryCode,
-	returned: ReturnedGoogleLink,
-	original: string | undefined,
-	survivor: PersonDetail,
-	keeper: PersonDetail,
-	masterKey: Buffer,
-	erased: Set<string>,
-	evidence: string | undefined,
-	window: { start: string; end: string },
-	live: { baseline_json: string; resource_name: string } | undefined,
-): Promise<ProjectedValues> {
-	const before = readBaseline(original);
-	const replaced = live && linkIdentity(live.baseline_json) !== returned.id;
-	const current = readBaseline(replaced ? undefined : live?.baseline_json);
-	const { own, keeperNotes } = googleOwnership(survivor);
-	const ids = new Set(returned.contactIds);
-	const writes = new Set(Object.values(returned.writes));
-	const restored = googlePerson(survivor, "en");
-	const local = restored.render("zh-TW");
-	for (const key of fieldNames) {
-		if (key === "memberships") continue;
-		const prior = readAgreement(key, before[key]);
-		for (const row of [
-			...(prior?.mine ?? []),
-			...(prior?.google ?? []),
-			...restored.fields[key],
-			...local[key],
-		]) {
-			if (key === "biographies") {
-				if ("value" in row && typeof row.value === "string") keeperNotes.add(row.value);
-			} else {
-				for (const value of Object.values(row))
-					if (typeof value === "string" && value) own.add(value);
-			}
-		}
-	}
-	const saved = readBaseline(evidence);
-	// Reclaiming all the sent values can leave no markers. Falling
-	// back to the keeper here would re-introduce unsent edits.
-	const recorded = returned.evidenced && saved.linkId === returned.id && !!saved.erased;
-	const during = (revision: string) => window.start < revision && revision < window.end;
-	const selected = recorded
-		? selectWrites(masterKey, saved.erased, erased, own, keeperNotes, during)
-		: undefined;
-	const copied = recorded
-		? {
-				own,
-				keeperNotes,
-				region,
-				filter: selected?.filter ?? erasureIndex(masterKey, undefined, own, keeperNotes),
-				hasContent: !!selected,
-			}
-		: await legacyReturnedValues(db, region, returned, keeper, current, own, keeperNotes);
-	if (selected)
-		for (const w of mergedWrites(saved))
-			if (erased.has(w.owner) && (during(w.first) || during(w.last))) {
-				writes.add(w.first);
-				writes.add(w.last);
-			}
-	return returnedComparison(copied, writes, ids, replaced ? live : undefined);
-}
-
-function returnedComparison(
-	copied: ProjectedValues["copied"],
-	writes: Set<string>,
-	ids: Set<string>,
-	replacement?: { resource_name: string },
-): ProjectedValues {
-	const first = [...writes].sort()[0];
-	const { filter } = copied;
-	return {
-		inWindow: (written) => !!written && writes.has(written),
-		sinceMerge: (written) => !written || (!!first && first <= written),
-		copied,
-		owns: (id) => ids.has(id),
-		wholeEmployer: (row) => filter.hidden(row.name),
-		columns: (key, row) => filter.columns(reviewKeys[key], row),
-		matches: (key, row) => filter.contains(row, reviewKeys[key]),
-		overlapsNote: (value) => filter.contains(value, "notes"),
-		inReview(row, payload) {
-			if (replacement && payload.resourceName === replacement.resource_name) return false;
-			return copiedInReview(copied, row, payload, true);
-		},
-	};
-}
-
 function activeTransfers(history: MergeWindow[] | undefined, at: string) {
-	return (history ?? []).filter(
-		(w): w is MergeWindow & { data: Transfer } =>
-			!!w.data && w.start < at && (!w.end || at < w.end),
-	);
-}
-
-// A link can have returned through another undo, even after deletion of
-// the intervening keeper removed that merge log. Use IDs only to narrow
-// the query. The parsed contributor and link identity remain authoritative.
-export async function contributedLinks(db: Queryable, ids: string[]) {
-	const candidates = await inChunks(ids, (part) =>
-		db
-			.selectFrom("google_link")
-			.select(["person_id", "baseline_json"])
-			.where((eb) => eb.or(part.map((id) => likeEscaped("baseline_json", containsPattern(id)))))
-			.execute(),
-	);
-	const links = new Map<string, (typeof candidates)[number]>();
-	for (const link of candidates) {
-		const saved = readBaseline(link.baseline_json);
-		if (
-			typeof saved.linkId === "string" &&
-			!ids.includes(link.person_id) &&
-			mergedWrites(saved).some((w) => ids.includes(w.owner))
-		)
-			links.set(saved.linkId, link);
-	}
-	return links;
+	return (history ?? []).filter((w) => w.start < at && (!w.end || at < w.end));
 }
 
 /** Both halves of a merge share one group. Visit them in change-log order so a
@@ -921,9 +663,7 @@ async function eraseSharedSnapshots(
 	const keeperIds = new Set(related.map((row) => row.keeper).filter((id) => !erased.has(id)));
 	for (const row of related)
 		if (erased.has(row.keeper) && !erased.has(row.entity_id)) keeperIds.add(row.entity_id);
-	const keepers = new Map(
-		(await loadPersonDetails(db, [...keeperIds, ...ids])).map((p) => [p.id, p]),
-	);
+	const keepers = new Map((await loadPersonDetails(db, [...keeperIds])).map((p) => [p.id, p]));
 	const update = async (id: string, after: unknown) => {
 		const after_json = JSON.stringify(after);
 		if (after_json !== json.get(id))
@@ -1006,7 +746,6 @@ async function eraseKeeperSnapshots(
 	cardIds: Set<string>,
 ) {
 	for (const [id, history] of windows) {
-		if (!history.some((w) => w.data)) continue;
 		const edits = await db
 			.selectFrom("change_log")
 			.select(["id", "action", "before_json", "after_json"])
@@ -1063,12 +802,12 @@ function reviewCleaner(
 	// the source predates the merge, so match the exact transferred version.
 	const transfers = [...windows.values()].flat();
 	const copies = groupBy(
-		transfers.flatMap(({ data }) => [...(data?.copiedQuestions ?? [])]),
+		transfers.flatMap(({ data }) => [...data.copiedQuestions]),
 		([id]) => id,
 	);
 	const byRole = groupBy(
 		transfers.flatMap(({ start, end, data }) =>
-			[...(data?.roleFields ?? [])].map(([id, fields]) => ({ id, fields, start, end })),
+			[...data.roleFields].map(([id, fields]) => ({ id, fields, start, end })),
 		),
 		(entry) => entry.id,
 	);
@@ -1146,7 +885,7 @@ function reviewCleaner(
 		const history = row.person_id ? windows.get(row.person_id) : undefined;
 		if (
 			row.kind === "tag_suggestion" &&
-			history?.some(({ data }) => data?.copiedQuestions.get(row.id) === row.payload_json)
+			history?.some(({ data }) => data.copiedQuestions.get(row.id) === row.payload_json)
 		)
 			return null;
 		const payload = JSON.parse(row.payload_json);
@@ -1377,7 +1116,7 @@ async function eraseMergeReviews(
 
 /** Erases a person for good. People merged into them are erased too. */
 export async function deletePerson(
-	ctx: Ctx & Pick<AppContext, "masterKey">,
+	ctx: Ctx,
 	personId: string,
 	options: DeletePersonOptions,
 	actor: string,

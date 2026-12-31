@@ -1,4 +1,4 @@
-import { createWriteStream } from "node:fs";
+import { createWriteStream, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { googleLeaseFixture } from "../../../test/helpers/google-lease.ts";
@@ -16,7 +16,7 @@ import { getPerson, savePerson } from "../domain/people.ts";
 import { getReviewRow, reviewPayload } from "../domain/review.ts";
 import { readSetting, writeSetting } from "../domain/settings.ts";
 import { googleStatus, googleWorker, queueGoogleImport, queueSend } from "./jobs.ts";
-import { linkIdentity } from "./mapping.ts";
+import { linkIdentity, mergedHash } from "./mapping.ts";
 import { answerGoogle, sendAgainGoogle, startOverGoogle } from "./sync.ts";
 import * as writes from "./update-writes.ts";
 
@@ -1148,4 +1148,125 @@ it.each(["resume", "create"] as const)("matches main's ordinary Send again %s", 
 		outcome === "resume" ? [{ ...before, deleted_in_google: 0 }] : [],
 	);
 	expect((await questions()).filter((row) => row.status === "open")).toEqual([]);
+});
+
+it("matches the stopped-link round trip at 876ddc4, including each open preview", async () => {
+	const { ctx, control } = fixture();
+	const a = await add(person({ latin: "River" }));
+	const b = await add(person({ latin: "Pine" }, { nickname: "Oriole" }));
+	const ids = new Map<string, string>();
+	const states: string[] = [];
+	const trace: { calls: string[]; state: number }[] = [];
+	async function step(work: () => Promise<unknown>) {
+		const calls = await requests(work);
+		const links = await ctx.db.selectFrom("google_link").selectAll().orderBy("person_id").execute();
+		const reviews = (await questions())
+			.filter((q) => q.status === "open")
+			.map(({ kind, person_id, payload_json }) => {
+				const payload = JSON.parse(payload_json);
+				if (kind === "google_merged") {
+					expect(payload.hash).toBe(mergedHash(a, payload));
+					payload.hash = "verified";
+				}
+				return { kind, person_id, payload };
+			});
+		const state = JSON.stringify({
+			links: links.map((row) => ({ ...row, baseline_json: JSON.parse(row.baseline_json) })),
+			reviews,
+		})
+			.replace(/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/g, (id) => {
+				if (!ids.has(id)) ids.set(id, `id${ids.size}`);
+				return ids.get(id) as string;
+			})
+			.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "time");
+		if (!states.includes(state)) states.push(state);
+		trace.push({ calls, state: states.indexOf(state) });
+	}
+	await step(send);
+	const resourceName = (await link(a)).resource_name;
+	await step(() => merge(a, b));
+	await step(send);
+	await step(() => undo(b));
+	const original = structuredClone(control.google.contacts.get(resourceName));
+	await step(() => deleteOverHttp(b));
+	await step(send);
+	await step(receive);
+	expect((await readSetting(ctx.db, "googleRun")).syncToken).toBeTruthy();
+	await step(receive);
+	await step(async () => finish(await queueGoogleImport(ctx, null)));
+	const input = { personId: a, resourceName };
+	await step(() => sendAgainGoogle(ctx, { ...input, preview: true }));
+	await step(() => sendAgainGoogle(ctx, { ...input, expected: "new" }));
+	await step(send);
+	expect(control.google.contacts.get(resourceName)).toEqual(original);
+	const expected = JSON.parse(readFileSync("test/fixtures/google/reset-876ddc4.json", "utf8"));
+	expect({ trace, states: states.map((s) => JSON.parse(s)) }).toEqual(expected);
+});
+
+it("leaves the protected Google copy from a main backup untouched through Send again", async () => {
+	const { ctx, control, connect } = fixture();
+	await restoreInstallationBackup(ctx, "test/fixtures/backups/google-0011.zip");
+	await connect();
+	const before = await ctx.db.selectFrom("google_link").selectAll().executeTakeFirstOrThrow();
+	const { person_id: personId, resource_name: resourceName } = before;
+	await stopped(personId);
+	const prior = await questions();
+	const fields = {
+		names: [{ familyName: "Lark" }],
+		nicknames: [{ value: "IndigoLoon" }],
+		biographies: [{ value: "Feather ferry meadow", contentType: "TEXT_PLAIN" }],
+	};
+	const first = structuredClone(control.google.edit(resourceName, fields));
+	expect(await requests(send)).toEqual([]);
+	expect(await receive()).toMatchObject({ changed: 0, unlinked: 0 });
+	expect((await readSetting(ctx.db, "googleRun")).syncToken).toBeTruthy();
+	expect(control.google.contacts.get(resourceName)).toEqual(first.person);
+	// Force a real incremental result for the reserved name.
+	const edited = structuredClone(
+		control.google.edit(resourceName, { ...fields, nicknames: [{ value: "AzureLoon" }] }),
+	);
+	expect(await receive()).toMatchObject({ changed: 0 });
+	await finish(await queueGoogleImport(ctx, null));
+	expect(await ctx.db.selectFrom("google_import").selectAll().execute()).toEqual([]);
+	expect(await questions()).toEqual(prior);
+	expect(await link(personId)).toEqual(before);
+	const input = { personId, resourceName };
+	expect(
+		await requests(async () => {
+			expect(await sendAgainGoogle(ctx, { ...input, preview: true })).toEqual({
+				personId,
+				outcome: "new",
+			});
+			await sendAgainGoogle(ctx, { ...input, expected: "new" });
+		}),
+	).toEqual([]);
+	expect(await requests(send)).toEqual([
+		"POST /token",
+		"GET /v1/contactGroups",
+		"POST /v1/people:batchCreateContacts",
+	]);
+	expect(control.google.contacts.get(resourceName)).toEqual(edited.person);
+	const fresh = await link(personId);
+	expect(fresh.resource_name).not.toBe(resourceName);
+	expect(
+		JSON.stringify([fresh, control.google.contacts.get(fresh.resource_name), await questions()]),
+	).not.toMatch(/IndigoLoon|AzureLoon|Feather ferry meadow/);
+});
+
+it("restores main's protected saved copy as stopped when undo reinserts it", async () => {
+	const { ctx, connect } = fixture();
+	await restoreInstallationBackup(ctx, "test/fixtures/backups/google-saved-0011.zip");
+	await connect();
+	const [copy] = await copies();
+	expect.assert(copy);
+	const keeper = await ctx.db.selectFrom("google_link").selectAll().executeTakeFirstOrThrow();
+	await stopped(keeper.person_id);
+	expect(copy).toEqual({ ...keeper, person_id: copy.person_id });
+	expect(await sendAgainGoogle(ctx, { personId: keeper.person_id })).toMatchObject({
+		outcome: "new",
+	});
+	expect(await ctx.db.selectFrom("google_link").selectAll().execute()).toEqual([]);
+	await undo(copy.person_id);
+	expect(await link(copy.person_id)).toEqual(copy);
+	await stopped(copy.person_id);
 });
