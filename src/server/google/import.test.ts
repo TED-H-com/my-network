@@ -45,7 +45,8 @@ import { batchSize } from "./people.ts";
 const fixture = googleFixture();
 const root = "/api/google/import";
 const links = () => fixture().ctx.db.selectFrom("google_link").selectAll().execute();
-const stored = () => fixture().ctx.db.selectFrom("google_import").selectAll().execute();
+const stored = () =>
+	fixture().ctx.db.selectFrom("google_import").selectAll().orderBy("position").execute();
 const membership = (contactGroupResourceName: string) => ({
 	contactGroupMembership: { contactGroupResourceName },
 });
@@ -1750,8 +1751,8 @@ async function twoBatches() {
 	});
 }
 
-it("resumes after a retryable second batch failure and counts each saved contact once", async () => {
-	const { ctx, control, advance } = fixture();
+async function queuedAfterFirstBatch() {
+	const { ctx, control } = fixture();
 	const { id } = await twoBatches();
 	control.enqueue(
 		{},
@@ -1764,13 +1765,101 @@ it("resumes after a retryable second batch failure and counts each saved contact
 	await googleWorker(ctx).idle();
 	expect(await getJob(ctx.db, id)).toMatchObject({ status: "queued", attempts: 1 });
 	const [first] = await links();
-	expect(first?.resource_name).toBe("people/leaf1");
+	expect.assert(first);
+	expect(first.resource_name).toBe("people/leaf1");
 	expect((await stored()).filter((row) => row.saved_json)).toHaveLength(1);
+	expect(await result(id)).toEqual({ status: "queued" });
+	return { id, first };
+}
+
+it("reports the committed batch when cancelled during retry backoff without calling Google again", async () => {
+	const { ctx, client, control, advance } = fixture();
+	const { id, first } = await queuedAfterFirstBatch();
+	const start = control.requests.length;
+	expect((await client.request("/api/google/cancel", { method: "POST" })).status).toBe(204);
+	expect(await result(id)).toEqual({ status: "queued" });
+	expect(await getJob(ctx.db, id)).toMatchObject({ payload: "cancel", result: null });
+	advance(5001);
+	await work(id);
+	expect(control.requests.slice(start)).toEqual([]);
+	expect(await links()).toEqual([first]);
+	expect(await ctx.db.selectFrom("person").select("id").execute()).toEqual([
+		{ id: first.person_id },
+	]);
+	expect(await result(id)).toEqual({
+		status: "done",
+		cancelled: true,
+		saved: 1,
+		report: {
+			created: [{ personId: first.person_id, position: 1 }],
+			merged: [],
+			skipped: Array.from({ length: batchSize + 1 }, (_, i) => i + 2),
+			failed: [],
+			notices: [],
+		},
+	});
+	expect(await stored()).toEqual([]);
+});
+
+it.each(["disconnect", "disabled", "mismatch", "different email"])(
+	"does not recover a cancelled retry for an unavailable preview after %s",
+	async (state) => {
+		const { ctx, client, control, advance } = fixture();
+		const { id } = await queuedAfterFirstBatch();
+		await cancelSend(ctx);
+		if (state === "disconnect") {
+			expect((await client.request("/api/google/disconnect", { method: "POST" })).status).toBe(200);
+			expect(await stored()).toEqual([]);
+		} else {
+			// Model credentials or link ownership changing with the preview still on disk.
+			const at = ctx.now().toISOString();
+			const auth = await readSetting(ctx.db, "googleAuth");
+			if (state === "disabled") auth.refreshEncrypted = null;
+			else if (state === "different email") auth.email = "other@example.test";
+			await writeSetting(ctx.db, at, "googleAuth", auth);
+			if (state !== "disabled") {
+				const run = await readSetting(ctx.db, "googleRun");
+				await writeSetting(ctx.db, at, "googleRun", { ...run, linkEmail: "other@example.test" });
+			}
+		}
+		const rows = await stored();
+		const start = control.requests.length;
+		advance(5001);
+		await work(id);
+		expect(await result(id)).toEqual({ status: "done", cancelled: true });
+		expect(control.requests.slice(start)).toEqual([]);
+		expect(await stored()).toEqual(rows);
+	},
+);
+
+it("cancelling a new preview does not consume a failed apply's saved rows", async () => {
+	const { ctx, control } = fixture();
+	const { previewId } = await onePreview();
+	const { id } = await queueGoogleImport(ctx, { previewId, decisions: [create(1)] });
+	await ctx.db.updateTable("job").set({ max_attempts: 1 }).where("id", "=", id).execute();
+	using save = vi.spyOn(imports, "reportSave").mockRejectedValueOnce(new Error("Interrupted"));
+	await googleWorker(ctx).idle();
+	expect(save).toHaveBeenCalledOnce();
+	expect((await result(id)).status).toBe("failed");
+	const rows = await stored();
+	expect(rows[0]?.saved_json).toBeTruthy();
+	const next = await queueGoogleImport(ctx, null);
+	const start = control.requests.length;
+	await cancelSend(ctx);
+	await work(next.id);
+	expect(await result(next.id)).toEqual({ status: "done", cancelled: true });
+	expect(control.requests.slice(start)).toEqual([]);
+	expect(await stored()).toEqual(rows);
+});
+
+it("resumes after a retryable second batch failure and counts each saved contact once", async () => {
+	const { ctx, advance } = fixture();
+	const { id, first } = await queuedAfterFirstBatch();
 	advance(5001);
 	await work(id);
 	const { report } = await result(id);
 	expect(report?.created).toEqual([
-		{ personId: first?.person_id, position: 1 },
+		{ personId: first.person_id, position: 1 },
 		{ personId: expect.any(String), position: batchSize + 1 },
 		{ personId: expect.any(String), position: batchSize + 2 },
 	]);

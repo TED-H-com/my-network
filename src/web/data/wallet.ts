@@ -50,17 +50,28 @@ export const wallet = {
 			`${path(file, "/apply")}&run=${run}&cursor=${encodeURIComponent(cursor)}`,
 			walletStatusSchema,
 		),
-	start: (
+	async start(
 		file: Reference,
 		rest: "suggested" | "skip",
 		decisions: WalletDecision[],
-		retryRun?: number,
-	) =>
-		request(
-			path(file, "/apply"),
-			walletStatusSchema,
-			jsonBody("POST", { rest, decisions, retryRun }),
-		),
+		review: { expectedRun: number } | { retryRun: number },
+	) {
+		try {
+			return await request(
+				path(file, "/apply"),
+				walletStatusSchema,
+				jsonBody("POST", { rest, decisions, ...review }),
+			);
+		} catch (error) {
+			// Definite refusals (including conflicts) have their own UI handling.
+			if (error instanceof ApiError && error.status >= 400 && error.status < 500) throw error;
+			// The server may have accepted the start even if the reply was lost.
+			const current = await wallet.status(file);
+			if (current.run === ("retryRun" in review ? review.retryRun : review.expectedRun))
+				throw error;
+			return current;
+		}
+	},
 	stop: (file: Reference) =>
 		request(path(file, "/apply"), walletStatusSchema, { method: "DELETE" }),
 	remove: (file: Reference) => requestNoContent(path(file), { method: "DELETE" }),

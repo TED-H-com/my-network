@@ -59,7 +59,7 @@ for (const language of LANGUAGES) {
 		await expect(button(page, preview)).toBeEnabled();
 	}
 
-	async function cancel(page: Page, installation: Installation, path: string) {
+	async function cancel(page: Page, installation: Installation, path: string, retryPage?: Page) {
 		const { control } = installation.mock;
 		try {
 			await expect.poll(() => control.requests.find((r) => r.hold === "read")?.path).toBe(path);
@@ -67,13 +67,23 @@ for (const language of LANGUAGES) {
 			if (path === "/v1/people:batchGet") await page.goto(settings);
 			const cancelButton = button(page, zh ? "完成這一批後取消" : "Cancel after this batch");
 			await expect(cancelButton).toBeEnabled();
+			if (retryPage) {
+				// Release the last 503 only once Settings is ready. Wait for the
+				// original tab to observe the queued retry before cancelling it.
+				control.release("read");
+				await retryPage.waitForResponse(
+					async (response) =>
+						response.url().includes("/api/google/import/jobs/") &&
+						(await response.json()).status === "queued",
+				);
+			}
 			const [cancelled] = await Promise.all([
 				page.waitForResponse((res) => res.url().endsWith("/api/google/cancel")),
 				cancelButton.press("Enter"),
 			]);
 			expect(cancelled.status()).toBe(204);
 		} finally {
-			control.release("read");
+			if (!retryPage) control.release("read");
 		}
 	}
 
@@ -213,7 +223,7 @@ for (const language of LANGUAGES) {
 		expect(await panel.ariaSnapshot()).toBe(initial);
 	});
 
-	for (const saved of [0, 2]) {
+	for (const saved of [0, 1, 2]) {
 		test(`${language} focuses the stopped import with ${saved} saved and keeps its report`, async ({
 			page,
 			installation,
@@ -232,13 +242,17 @@ for (const language of LANGUAGES) {
 			await page.getByRole("link", { name: ready }).press("Enter");
 			const other = await context.newPage();
 			await setUiLanguage(other, language);
-			control.enqueue({}, {}, ...(saved ? [{}] : []), { hold: "read" });
+			const retry = saved === 1;
+			const failure = { status: 503, retryAfterSeconds: 0 };
+			control.enqueue({}, {}, ...(saved ? [{}] : []));
+			if (retry) control.enqueue(failure, failure, { ...failure, hold: "read" });
+			else control.enqueue({ hold: "read" });
 			await button(page, zh ? "確認匯入" : "Apply import").press("Enter");
 			await page
 				.getByRole("dialog")
 				.getByRole("button", { name: zh ? "確認" : "Confirm", exact: true })
 				.press("Enter");
-			await cancel(other, installation, "/v1/people:batchGet");
+			await cancel(other, installation, "/v1/people:batchGet", retry ? page : undefined);
 			await page.bringToFront();
 			const text = saved
 				? zh

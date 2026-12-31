@@ -10,7 +10,7 @@ import { saveBlob } from "../blobs/blobs.ts";
 import type { AppContext } from "../context.ts";
 import { databaseBusyError, transientWriteError } from "../db/errors.ts";
 import { latestPicture } from "../db/picture-history.ts";
-import type { CardImageTable, CardTable, Queryable } from "../db/schema.ts";
+import type { CardImageTable, CardTable, JobTable, Queryable } from "../db/schema.ts";
 import { isPostgres, startupTransaction, writeTransaction } from "../db/util.ts";
 import { hasQrFacts } from "../extract/qr.ts";
 import { draftFromQr, type ReadCardResult } from "../extract/read.ts";
@@ -819,6 +819,17 @@ function waitingCards(db: Queryable, kind: CardStep) {
 		.where("extraction_status", "in", UNFINISHED_READINGS);
 }
 
+function unfinishedWork(last: Pick<JobTable, "status" | "last_error">) {
+	return formatFailure({
+		code: "internal",
+		reason: last.status === "done" ? null : "gave_up",
+		message:
+			last.status === "done"
+				? "The job finished but the card is still waiting"
+				: last.last_error || "The work was interrupted every time",
+	});
+}
+
 async function settle(
 	tx: Queryable,
 	at: string,
@@ -833,18 +844,49 @@ async function settle(
 		.where("id", "=", card.id)
 		.where("image_rev", "=", card.image_rev);
 	if (isPostgres(tx)) current = current.forUpdate();
-	if ((await current.executeTakeFirst()) === undefined) return null;
+	const waiting = await current.select("extraction_status").executeTakeFirst();
+	if (waiting === undefined) return null;
 
 	const key = cardJobKey(kind, card.id, card.image_rev);
 	if ((await findActiveJob(tx, key)) !== null) return null;
-	const last = await tx
-		.selectFrom("job")
-		.select(["status", "last_error"])
-		.where("dedupe_key", "=", key)
-		.orderBy("id", "desc")
-		.limit(1)
-		.executeTakeFirst();
+	const lastAttempt = (step: CardStep) =>
+		tx
+			.selectFrom("job")
+			.select(["status", "last_error"])
+			.where("kind", "=", CARD_JOBS[step])
+			.where("dedupe_key", "=", cardJobKey(step, card.id, card.image_rev))
+			.where("status", "in", ["done", "failed"])
+			// A restore can bring back the very revision a deletion made obsolete. Look
+			// past skipped preparations only. A read can go stale after sending pictures.
+			.$if(step === "prepare", (query) =>
+				query.where((eb) =>
+					eb.or([
+						eb("status", "!=", "done"),
+						eb("result_json", "is distinct from", JSON.stringify({ skipped: "out_of_date" })),
+					]),
+				),
+			)
+			.orderBy("id", "desc")
+			.limit(1)
+			.executeTakeFirst();
+	const last = await lastAttempt(kind);
 	if (last === undefined) {
+		// finishPreparation queues a pending read directly. Its history can survive
+		// without a local preparation, e.g. after restoring a later ZIP first.
+		if (kind === "prepare" && waiting.extraction_status === "pending") {
+			const read = await lastAttempt("read");
+			if (read) {
+				await tx
+					.updateTable("card")
+					.set({
+						extraction_status: "failed",
+						extraction_error: unfinishedWork(read),
+						updated_at: at,
+					})
+					.where("id", "=", card.id)
+					.execute();
+			}
+		}
 		const enqueue = kind === "prepare" ? enqueuePrepare : enqueueRead;
 		const job = await enqueue(tx, at, card.id, card.image_rev);
 		return job.created ? kind : null;
@@ -852,14 +894,7 @@ async function settle(
 
 	// A done job with the card still waiting is inconsistent. Make it retryable by
 	// the owner instead of silently repeating imaging or a potentially paid reading.
-	const why = formatFailure({
-		code: "internal",
-		reason: last.status === "done" ? null : "gave_up",
-		message:
-			last.status === "done"
-				? "The job finished but the card is still waiting"
-				: last.last_error || "The work was interrupted every time",
-	});
+	const why = unfinishedWork(last);
 	await tx
 		.updateTable("card")
 		.set(

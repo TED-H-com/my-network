@@ -51,7 +51,7 @@ export function registerLiffRoutes(
 			const key = route || liffKey(c.req.query("liff.state"));
 			if (await resolvePrincipal(c, ctx)) return c.redirect(`/${key}`, 303);
 			const { language } = await readSetting(ctx.db, "preferences");
-			const { html, policy } = liffPage(ctx, language, login.liffId, key);
+			const { html, policy } = liffPage(ctx, language, login.liffId, key, route);
 			c.header("Content-Security-Policy", policy);
 			return c.html(html);
 		});

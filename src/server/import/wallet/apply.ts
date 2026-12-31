@@ -24,11 +24,14 @@ import { newContact, roleHistory } from "../draft.ts";
 import { WALLET } from "./limits.ts";
 import { suggested, type WalletRow, type WalletSource } from "./preview.ts";
 
-const requestSchema = z.strictObject({
-	rest: z.enum(["skip", "suggested"]),
-	decisions: z.array(z.unknown()),
-	retryRun: z.int().positive().optional(),
-});
+const requestSchema = z
+	.strictObject({
+		rest: z.enum(["skip", "suggested"]),
+		decisions: z.array(z.unknown()),
+		expectedRun: z.int().nonnegative().optional(),
+		retryRun: z.int().positive().optional(),
+	})
+	.refine(({ expectedRun, retryRun }) => expectedRun === undefined || retryRun === undefined);
 export function checkWalletRequest(file: WalletSource, input: unknown) {
 	if (file.requiresNoteChoice)
 		throw new AppError("conflict", "Choose how to handle long notes before importing", {
@@ -36,7 +39,7 @@ export function checkWalletRequest(file: WalletSource, input: unknown) {
 		});
 	const request = requestSchema.safeParse(input);
 	if (!request.success) throw badRequest("Send rest and decisions", { reason: "wallet_request" });
-	const { rest, decisions } = request.data;
+	const { rest, decisions, expectedRun, retryRun } = request.data;
 	if (decisions.length > WALLET.cards)
 		throw badRequest("Too many decisions", {
 			reason: "wallet_decisions",
@@ -66,7 +69,7 @@ export function checkWalletRequest(file: WalletSource, input: unknown) {
 		}
 		checked.set(position, decision);
 	}
-	return { rest, decisions: checked, retryRun: request.data.retryRun };
+	return { rest, decisions: checked, expectedRun, retryRun };
 }
 
 type State = "idle" | "running" | "cancelling" | "done" | "cancelled";

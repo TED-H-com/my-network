@@ -40,6 +40,7 @@ import { checkMissing, checkReservations, listing } from "./receive.ts";
 export const importKind = "google_import";
 type Row = Database["google_import"];
 type Saved = {
+	applyId?: string;
 	personId: string | null;
 	created: boolean;
 	notice: "person_linked" | "person_stopped" | null;
@@ -326,7 +327,7 @@ async function saveRow(
 		}
 		// Checkpoint even a merge into an already linked person. A retry must
 		// not append the imported note a second time.
-		const saved: Saved = { personId, created, notice };
+		const saved: Saved = { applyId: run.id, personId, created, notice };
 		await tx
 			.updateTable("google_import")
 			.set({ saved_json: JSON.stringify(saved) })
@@ -453,6 +454,25 @@ async function apply(ctx: AppContext, run: JobRun, email: string, input: StoredG
 	return result;
 }
 
+async function finishCancelled(ctx: AppContext, run: JobRun) {
+	// "cancel" replaces the payload for both previews and applies. Only a row
+	// committed by this job can identify a preview it is safe to consume.
+	const { email, accountMismatch } = await googleAccount(ctx.db);
+	if (!email || accountMismatch) return { cancelled: true };
+	const saved = await ctx.db
+		.selectFrom("google_import")
+		.select(["job_id", "saved_json"])
+		.where("email", "=", email)
+		.where("saved_json", "is not", null)
+		.$narrowType<{ saved_json: string }>()
+		.execute();
+	const row = saved.find((r) => (JSON.parse(r.saved_json) as Saved).applyId === run.id);
+	if (!row) return { cancelled: true };
+	// No decisions means no label, reservation or contact reads. Use the same
+	// report, erasure markers and atomic checkpoint as a stop during a batch.
+	return apply(ctx, run, email, { previewId: row.job_id, decisions: [] });
+}
+
 export async function runGoogleImport(ctx: AppContext, run: JobRun) {
 	try {
 		return await exclusiveGoogle(ctx, async () => {
@@ -462,7 +482,7 @@ export async function runGoogleImport(ctx: AppContext, run: JobRun) {
 				.where("id", "=", run.id)
 				.executeTakeFirstOrThrow();
 			if (job.result_json) return JSON.parse(job.result_json);
-			if (await cancelled(ctx.db, run)) return { cancelled: true };
+			if (await cancelled(ctx.db, run)) return finishCancelled(ctx, run);
 			const email = requireGoogleAccount(await googleAccount(ctx.db));
 			// The claim can predate a deletion. Read its sanitized decisions under the lease.
 			const payload: unknown = JSON.parse(job.payload_json);

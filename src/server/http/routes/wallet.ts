@@ -209,7 +209,10 @@ function staging(ctx: AppContext) {
 						details: { reason: "wallet_busy", limit: 1 },
 					});
 				const request = checkWalletRequest(file.report, input);
-				if (request.retryRun !== undefined) {
+				if (request.retryRun === undefined) {
+					// Older clients can start a new preview once, never replace a report.
+					requireRun(file.status, request.expectedRun ?? 0);
+				} else {
 					const eligible = unsavedRows(file.status, request.retryRun);
 					if (
 						request.rest !== "skip" ||

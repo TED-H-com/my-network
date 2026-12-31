@@ -28,7 +28,7 @@ import { applyWallet, checkWalletRequest, walletStatus } from "../import/wallet/
 import { previewWallet } from "../import/wallet/preview.ts";
 import * as queue from "../jobs/queue.ts";
 import { readGooglePreview } from "./import.ts";
-import { googleWorker, queueGoogleImport } from "./jobs.ts";
+import { cancelSend, googleWorker, queueGoogleImport } from "./jobs.ts";
 
 const fixture = googleFixture({ restoreMocks: true });
 const actor = "owner";
@@ -204,6 +204,7 @@ it.each(["new", "merge"])(
 		const { personId } = await saved();
 		await erase(personId);
 		expect(await saved()).toEqual({
+			applyId: id,
 			personId: null,
 			reason: "deleted",
 			notice: null,
@@ -223,6 +224,60 @@ it.each(["new", "merge"])(
 		expect(await ctx.db.selectFrom("google_link").selectAll().execute()).toEqual([]);
 	},
 );
+
+it("counts cancelled merges after erasure and keeps the link notice without restoring deleted IDs", async () => {
+	const { ctx, control, advance } = fixture();
+	const { original } = await setup();
+	control.google.edit("people/second", { emailAddresses: [{ value: address }] });
+	control.google.edit("people/fern", { names: [{ familyName: "Fictional Fern" }] });
+	const { previewId } = await preview();
+	const { id } = await queueGoogleImport(ctx, {
+		previewId,
+		decisions: [
+			merge(original.id),
+			{ ...merge(original.id), position: 2 },
+			{ ...create, position: 3 },
+		],
+	});
+	const record = imports.reportSave;
+	using save = vi
+		.spyOn(imports, "reportSave")
+		.mockImplementationOnce(record)
+		.mockRejectedValueOnce(new Error("Interrupted after second merge"));
+	await work();
+	expect(save).toHaveBeenCalledTimes(2);
+	expect((await queue.getJob(ctx.db, id)).status).toBe("queued");
+	const start = control.requests.length;
+	await cancelSend(ctx);
+	await erase(original.id);
+	// Losing the acknowledgement after the preview is consumed must replay
+	// the same redacted report, even though the payload still says "cancel".
+	using ack = vi
+		.spyOn(queue, "completeJob")
+		.mockRejectedValueOnce(new Error("Lost acknowledgement"));
+	advance(5001);
+	await work();
+	expect(await report(id)).toEqual({ status: "queued" });
+	advance(20001);
+	await work();
+	expect(ack).toHaveBeenCalledTimes(2);
+	expect(ack.mock.calls[1]?.[4]).toEqual(ack.mock.calls[0]?.[4]);
+	expect(control.requests.slice(start)).toEqual([]);
+	expect(await report(id)).toEqual({
+		status: "done",
+		cancelled: true,
+		saved: 2,
+		report: {
+			created: [],
+			merged: [gone, { ...gone, position: 2 }],
+			notices: [{ position: 2, reason: "person_linked" }],
+			skipped: [3],
+			failed: [],
+		},
+	});
+	expect(JSON.stringify(await queue.getJob(ctx.db, id))).not.toContain(original.id);
+	expect(await ctx.db.selectFrom("person").select("id").execute()).toEqual([]);
+});
 
 async function mergeFiles(personId: string) {
 	const { ctx, runtime } = fixture();

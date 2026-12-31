@@ -599,9 +599,12 @@ it("publishes wallet completion only after releasing the reservation", async ({
 	const preview = await request("/api/import/wallet/preview", { method: "POST", body });
 	const { token, digest } = walletPreviewSchema.parse(await preview.json());
 	const url = `/api/import/wallet/${token}/apply?digest=${digest}`;
-	const start = () =>
-		request(url, { method: "POST", body: JSON.stringify({ rest: "skip", decisions: [] }) });
-	expect((await start()).status).toBe(202);
+	const start = (expectedRun: number) =>
+		request(url, {
+			method: "POST",
+			body: JSON.stringify({ expectedRun, rest: "skip", decisions: [] }),
+		});
+	expect((await start(0)).status).toBe(202);
 	await hold.reached;
 	try {
 		expect(await (await request(url)).json()).toMatchObject({ state: "running" });
@@ -611,7 +614,7 @@ it("publishes wallet completion only after releasing the reservation", async ({
 	await vi.waitFor(async () =>
 		expect(await (await request(url)).json()).toMatchObject({ state: "done" }),
 	);
-	expect((await start()).status).toBe(202);
+	expect((await start(1)).status).toBe(202);
 });
 
 it("keeps picture sweeps in request order even if the first reservation is slow", async ({

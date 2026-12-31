@@ -488,7 +488,7 @@ it("merges only on request, appends a note once under its date, and isolates org
 	};
 	let note = "";
 	for (let i = 1; i <= 2; i++) {
-		expect((await run(file, merge)).counts.contactsMerged).toBe(1);
+		expect((await run(file, { ...merge, expectedRun: i })).counts.contactsMerged).toBe(1);
 		const current = await getPerson(ctx.db, target.id);
 		// The second merge finds its line already in the note and adds nothing.
 		if (i === 1) {
@@ -499,13 +499,19 @@ it("merges only on request, appends a note once under its date, and isolates org
 		expect(current.identities.map((r) => r.organization?.id)).toEqual([org]);
 	}
 	const rejected = await run(file, {
+		expectedRun: 3,
 		rest: "skip",
 		decisions: [{ position: 2, action: "new", organizationIds: [newId()] }],
 	});
 	expect(rejected.failed).toMatchObject([{ position: 2, reason: "organization_missing" }]);
 	expect(
-		(await run(file, { rest: "skip", decisions: [{ position: 2, action: "new" }] })).counts
-			.contactsCreated,
+		(
+			await run(file, {
+				expectedRun: rejected.run,
+				rest: "skip",
+				decisions: [{ position: 2, action: "new" }],
+			})
+		).counts.contactsCreated,
 	).toBe(1);
 	expect(await ctx.db.selectFrom("organization").select("id").execute()).toHaveLength(2);
 });
@@ -925,14 +931,14 @@ it("leaves the imported draft on a failed confirmation, redacts unexpected error
 
 it("checks both staged digests and detects a changed archive before saving anything", async () => {
 	const file = await stage([{ ...first, displayImageFile }]);
-	for (const changed of [front, crop]) {
+	for (const [expectedRun, changed] of [front, crop].entries()) {
 		const hash = hashes.sha256Hex;
 		const spy = vi
 			.spyOn(hashes, "sha256Hex")
 			.mockImplementation((bytes) =>
 				Buffer.from(bytes).equals(changed) ? "changed" : hash(bytes),
 			);
-		expect((await run(file)).failed).toEqual([
+		expect((await run(file, { ...suggested, expectedRun })).failed).toEqual([
 			{
 				position: 1,
 				step: "unsaved",
@@ -951,7 +957,9 @@ it("checks both staged digests and detects a changed archive before saving anyth
 	expect(bytes.indexOf(crop)).toBeGreaterThan(0);
 	bytes[bytes.indexOf(crop)] = 0;
 	await writeFile(path, bytes);
-	expect((await run(file)).failed).toMatchObject([{ reason: "wallet_picture_changed" }]);
+	expect((await run(file, { ...suggested, expectedRun: 2 })).failed).toMatchObject([
+		{ reason: "wallet_picture_changed" },
+	]);
 	expect(await stored()).toEqual([]);
 	expect(await people()).toEqual([]);
 });
@@ -1059,7 +1067,7 @@ it.each(["cancel", "shutdown"])(
 		const rows = (await (await client.request(url(next, "/rows"))).json()) as FilePreview;
 		expect(rows.rows.map((r) => r.status)).toEqual(["new", "alreadyHere", "new"]);
 		expect(rows.rows.map((r) => r.suggested)).toEqual([null, null, "draft"]);
-		const resumed = await run(next);
+		const resumed = await run(next, { ...suggested, expectedRun: closing ? 0 : 1 });
 		expect(resumed.counts).toMatchObject({ cardsWaiting: 1, skipped: { already_here: 1 } });
 		expect(await people()).toHaveLength(1);
 		now += 3599999;
@@ -1167,10 +1175,82 @@ it("treats pictureless rows as contacts even when a client chose the same captur
 	expect(again.rows[0]).toMatchObject({ status: "new", suggested: "undecided" });
 });
 
+it("protects the first pictureless report when a legacy start is replayed after disconnect", async () => {
+	const file = await stage([{ fn }]);
+	const input = { rest: "skip", decisions: [{ position: 1, action: "new" }] };
+	const disconnect = new AbortController();
+	expect(
+		(await client.request(url(file), { ...post(input), signal: disconnect.signal })).status,
+	).toBe(202);
+	disconnect.abort();
+	const first = await finish(file);
+	expect(first).toMatchObject({ run: 1, counts: { contactsCreated: 1 } });
+	const replay = await client.request(url(file), post(input));
+	expect.soft(await finish(file)).toEqual(first);
+	expect.soft(await people()).toHaveLength(1);
+	await refusal(replay, 409, "wallet_run");
+});
+
+it("binds explicit pictureless choices to the reviewed run including zero", async () => {
+	const file = await stage([{ fn }]);
+	const input = { rest: "skip", decisions: [{ position: 1, action: "new" }] };
+	const first = await run(file, { ...input, expectedRun: 0 });
+	expect(first).toMatchObject({ run: 1, counts: { contactsCreated: 1 } });
+	for (const expectedRun of [0, 2]) {
+		await refusal(
+			await client.request(url(file), post({ ...input, expectedRun })),
+			409,
+			"wallet_run",
+		);
+	}
+	await refusal(await client.request(url(file), post()), 409, "wallet_run");
+	expect(await status(file)).toEqual(first);
+	expect(await people()).toHaveLength(1);
+	const next = { ...input, expectedRun: first.run };
+	const second = await run(file, next);
+	expect(second).toMatchObject({ run: 2, counts: { contactsCreated: 1 } });
+	await refusal(await client.request(url(file), post(next)), 409, "wallet_run");
+	expect(await status(file)).toEqual(second);
+	expect(await people()).toHaveLength(2);
+	expect(
+		await runtime.ctx.db
+			.selectFrom("auth_secret")
+			.select("key")
+			.where("key", "like", "maintenance:%")
+			.execute(),
+	).toEqual([]);
+});
+
+it("rejects malformed or mixed wallet run numbers before changing the preview", async () => {
+	const file = await stage([{ fn }]);
+	for (const expectedRun of [-1, 0.5, "0", null, false, Number.MAX_SAFE_INTEGER + 1])
+		await refusal(
+			await client.request(url(file), post({ ...suggested, expectedRun })),
+			400,
+			"wallet_request",
+		);
+	for (const expectedRun of [0, 1])
+		await refusal(
+			await client.request(
+				url(file),
+				post({ rest: "skip", decisions: [], expectedRun, retryRun: 1 }),
+			),
+			400,
+			"wallet_request",
+		);
+	await refusal(
+		await client.request(url(file), post({ ...suggested, expectedRun: Number.MAX_SAFE_INTEGER })),
+		409,
+		"wallet_run",
+	);
+	expect(await status(file)).toMatchObject({ state: "idle", run: 0 });
+	expect(await people()).toHaveLength(0);
+});
+
 it("recognizes existing keys before skipping by decision", async () => {
 	const file = await stage([first]);
 	expect((await run(file)).counts.cardsWithContact).toBe(1);
-	const report = await run(file, { rest: "skip", decisions: [] });
+	const report = await run(file, { expectedRun: 1, rest: "skip", decisions: [] });
 	expect(report.counts.skipped).toMatchObject({ decision: 0, already_here: 1 });
 	expect(await stored()).toHaveLength(1);
 });
@@ -1252,7 +1332,7 @@ it("keeps wallet counts without a person link and rejects a deleted merge target
 	expect(JSON.stringify(rows)).not.toContain(id);
 	expect(await status(file)).toEqual(report);
 	expect(JSON.stringify(report)).not.toContain(id);
-	expect(await run(file, input)).toMatchObject({
+	expect(await run(file, { ...input, expectedRun: report.run })).toMatchObject({
 		counts: { contactsMerged: 0, contactsCreated: 0, failed: 1 },
 		failed: [{ position: 1, reason: "not_found" }],
 	});
@@ -1488,6 +1568,12 @@ it("limits a cancelled import retry to unsaved rows and replaces their steps on 
 		return walletPageSchema.parse(await response.json()).rows.map((row) => row.position);
 	};
 	expect(await rows(1)).toEqual([2]);
+	await refusal(
+		await client.request(url(file), post({ ...suggested, expectedRun: 0 })),
+		409,
+		"wallet_run",
+	);
+	expect(await rows(1)).toEqual([2]);
 	const retry = (retryRun: number, position: number) => ({
 		rest: "skip",
 		retryRun,
@@ -1504,6 +1590,12 @@ it("limits a cancelled import retry to unsaved rows and replaces their steps on 
 		failed: [{ position: 2, step: "draft", cardId: expect.any(String) }],
 	});
 	expect(await rows(2)).toEqual([]);
+	// A stale ordinary review cannot discard the retry report, even when it selects no rows.
+	await refusal(
+		await client.request(url(file), post({ rest: "skip", decisions: [], expectedRun: 1 })),
+		409,
+		"wallet_run",
+	);
 	await refusal(await client.request(url(file), post(retry(1, 2))), 409, "wallet_run");
 	await refusal(await client.request(url(file), post(retry(2, 2))), 400, "wallet_retry");
 	expect(await status(file)).toEqual(secondRun);

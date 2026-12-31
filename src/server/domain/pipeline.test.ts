@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -49,6 +50,7 @@ import * as warp from "../imaging/warp.ts";
 import { claimJob } from "../jobs/queue.ts";
 import { createJobWorker, type JobWorker, type WorkerOptions } from "../jobs/worker.ts";
 import { getAiUsage } from "./ai-usage.ts";
+import { restoreInstallationBackup, writeInstallationBackup } from "./backup.ts";
 import * as cardQueue from "./card-queue.ts";
 import { CARD_JOBS, cardJobKey, enqueuePrepare } from "./card-queue.ts";
 import * as cards from "./cards.ts";
@@ -56,6 +58,7 @@ import {
 	adjustCardImage,
 	countUnreadCards,
 	createCard,
+	createCardWithDraft,
 	getCard,
 	getCardDetail,
 	readWaitingCards,
@@ -71,7 +74,7 @@ import { startDuplicateScan } from "./duplicate-scan.ts";
 import { CALIBRATION_JOB, queueCalibration } from "./face-calibration-job.ts";
 import { confirmedFaceCounts } from "./face-status.ts";
 import { assignFace, suggestForFace } from "./faces.ts";
-import { archiveCard, deletePerson, restoreCard } from "./lifecycle.ts";
+import { archiveCard, deleteCard, deletePerson, restoreCard } from "./lifecycle.ts";
 import { getPerson, savePerson } from "./people.ts";
 import { type CardWork, cardJobHandlers, createCardWork, reconcileCards } from "./pipeline.ts";
 import { listReviewItems, reviewQuerySchema } from "./review.ts";
@@ -2413,6 +2416,193 @@ describe("the work on a captured card", () => {
 			const detail = await getCardDetail(ctx.db, card.id);
 			expect(kind === "prepare" ? detail.processStatus : detail.extractionStatus).toBe("failed");
 			expect(await jobs()).toHaveLength(2);
+		},
+	);
+
+	it("prepares a restored revision once after deletion skipped its queued pictures", async () => {
+		const running = await open({}, false);
+		const card = await createCard(ctx, { front: await photoWithCode(LIN_VCARD) });
+		const typed = draft({ local: "保留的姓名" }, []);
+		await saveCardDraft(ctx, card.id, typed);
+		const path = join(ctx.config.dataDir, "queued.zip");
+		await writeInstallationBackup(ctx, createWriteStream(path));
+		await deleteCard(ctx, card.id, "owner");
+		await running.idle();
+		const key = cardJobKey("prepare", card.id, 0);
+		const history = () =>
+			ctx.db.selectFrom("job").selectAll().where("dedupe_key", "=", key).orderBy("id").execute();
+		const skipped = await history();
+		expect(skipped).toMatchObject([{ status: "done", result_json: '{"skipped":"out_of_date"}' }]);
+
+		await restoreInstallationBackup(ctx, path);
+		expect(await getCardDetail(ctx.db, card.id)).toMatchObject({
+			imageRev: 0,
+			processStatus: "queued",
+			images: [{ originalSha: card.images[0]?.originalSha, croppedSha: null }],
+		});
+		expect(await reconcileCards(ctx)).toEqual({ prepare: 1, read: 0, failed: 0, faces: false });
+		expect(await reconcileCards(ctx)).toMatchObject({ prepare: 0, failed: 0 });
+		await running.idle();
+		expect(await history()).toEqual([...skipped, expect.objectContaining({ status: "done" })]);
+		const detail = await getCardDetail(ctx.db, card.id);
+		expect(detail).toMatchObject({
+			imageRev: 0,
+			processStatus: "ready",
+			processError: "",
+			extractionStatus: "skipped",
+			draft: typed,
+			codes: [{ side: "front", text: LIN_VCARD }],
+		});
+		const crop = detail.images[0]?.croppedSha;
+		expect.assert(crop);
+		expect(sha256Hex(await ctx.blobs.get(crop))).toBe(crop);
+		expect(await countUnreadCards(ctx.db)).toEqual({ skipped: 1, failed: 0 });
+	});
+
+	it("keeps a previous revision's reading separate from a restored retake", async () => {
+		const running = await open(aiEnv(), false);
+		mock().control.enqueue({ value: reading() }, { value: reading() });
+		const { id } = await createCard(ctx, { front: await renderTestCard() });
+		await running.idle();
+		await setCardSide(ctx, id, "front", await renderTestCard({ lines: ["Retake"] }), "owner");
+		const path = join(ctx.config.dataDir, "retake.zip");
+		await writeInstallationBackup(ctx, createWriteStream(path));
+		await deleteCard(ctx, id, "owner");
+		await running.idle();
+		expect(mock().control.requests).toHaveLength(1);
+
+		await restoreInstallationBackup(ctx, path);
+		expect(await reconcileCards(ctx, "startup")).toMatchObject({ prepare: 1, failed: 0 });
+		await running.idle();
+		expect(await getCardDetail(ctx.db, id)).toMatchObject({
+			imageRev: 1,
+			processStatus: "ready",
+			extractionStatus: "done",
+		});
+		expect(mock().control.requests).toHaveLength(2);
+	});
+
+	it("does not resend a restored revision when deletion interrupted a provider call", async () => {
+		const running = await open(aiEnv(), false);
+		const { id } = await createCard(ctx, { front: await renderTestCard() });
+		await createJobWorker(ctx, cardJobHandlers(ctx).pictures).idle();
+		const path = join(ctx.config.dataDir, "reading.zip");
+		await writeInstallationBackup(ctx, createWriteStream(path));
+		const { control } = mock();
+		control.enqueue({ value: reading(), hold: "sent" });
+		const done = running.idle();
+		try {
+			await held(control, "sent");
+			await deleteCard(ctx, id, "owner");
+		} finally {
+			control.release("sent");
+			await done;
+		}
+		const history = await jobs();
+		expect(history[1]).toMatchObject({
+			kind: CARD_JOBS.read,
+			status: "done",
+			result: { skipped: "out_of_date" },
+		});
+		await restoreInstallationBackup(ctx, path);
+		const result = await reconcileCards(ctx);
+		await running.idle();
+		expect(control.requests).toHaveLength(1);
+		expect(result).toMatchObject({ read: 0, failed: 1 });
+		expect(await jobs()).toEqual(history);
+		expect(await getCard(ctx.db, id)).toMatchObject({ extractionStatus: "failed" });
+	});
+
+	it.each(["pending", "not_requested"])(
+		"does not repeat a completed read while preparing an earlier %s snapshot",
+		async (status) => {
+			const running = await open(aiEnv(), false);
+			const fields = draft({ local: "匯入的姓名" }, []);
+			const { id } = await createCardWithDraft(ctx, {
+				front: await renderTestCard(),
+				draft: fields,
+			});
+			const approve = (target: AppContext) =>
+				reprocessCard(target, id, {
+					replaceDraft: false,
+					destination: { provider: "openai-compatible", baseUrl: mock().url },
+				});
+			if (status === "pending") await approve(ctx);
+			const queued = join(ctx.config.dataDir, "queued.zip");
+			const ready = join(ctx.config.dataDir, "ready.zip");
+			await writeInstallationBackup(ctx, createWriteStream(queued));
+			await deleteCard(ctx, id, "owner");
+			await running.idle();
+
+			// Another installation prepared the pictures. Only the reading ran here.
+			const copy = await createTestRuntime(aiEnv());
+			try {
+				await restoreInstallationBackup(copy.ctx, queued);
+				if (status === "not_requested") await approve(copy.ctx);
+				await reconcileCards(copy.ctx);
+				await createJobWorker(copy.ctx, cardJobHandlers(copy.ctx).pictures).idle();
+				await writeInstallationBackup(copy.ctx, createWriteStream(ready));
+			} finally {
+				await copy.dispose();
+			}
+			await restoreInstallationBackup(ctx, ready);
+			mock().control.enqueue({ value: reading() }, { value: reading() });
+			expect(await reconcileCards(ctx)).toMatchObject({ read: 1 });
+			await running.idle();
+			expect((await getCard(ctx.db, id)).extractionStatus).toBe("done");
+			await deleteCard(ctx, id, "owner");
+
+			await restoreInstallationBackup(ctx, queued);
+			await reconcileCards(ctx);
+			await running.idle();
+			expect(mock().control.requests).toHaveLength(1);
+			const restored = await getCardDetail(ctx.db, id);
+			expect(restored).toMatchObject({
+				processStatus: "ready",
+				extractionStatus: status === "pending" ? "failed" : "not_requested",
+				draft: fields,
+			});
+			if (status === "pending") {
+				expect(parseFailure(restored.extractionError)).toMatchObject({
+					code: "internal",
+					reason: null,
+				});
+				// An explicit request after recovery may read again, keeping the imported fields.
+				await approve(ctx);
+				await running.idle();
+				expect(mock().control.requests).toHaveLength(2);
+				expect(await getCardDetail(ctx.db, id)).toMatchObject({
+					extractionStatus: "done",
+					extractionError: "",
+					draft: fields,
+				});
+			} else expect(restored.extractionError).toBe("");
+		},
+	);
+
+	it.each([
+		["done", null],
+		["failed", '{"skipped":"out_of_date"}'],
+		["done", '{"sides":1,"portraits":0,"next":"read"}'],
+	] as const)(
+		"a later skip cannot hide a %s preparation with result %s",
+		async (status, result_json) => {
+			const running = await open(aiEnv(), false);
+			const { id } = await createCard(ctx, { front: await renderTestCard() });
+			const path = join(ctx.config.dataDir, "queued.zip");
+			await writeInstallationBackup(ctx, createWriteStream(path));
+			const at = ctx.now().toISOString();
+			await ctx.db.updateTable("job").set({ status, result_json, finished_at: at }).execute();
+			await enqueuePrepare(ctx.db, at, id, 0);
+			await deleteCard(ctx, id, "owner");
+			await running.idle();
+			const before = await jobs();
+			expect(before[1]?.result).toEqual({ skipped: "out_of_date" });
+			await restoreInstallationBackup(ctx, path);
+			expect(await reconcileCards(ctx)).toMatchObject({ prepare: 0, failed: 1 });
+			await running.idle();
+			expect(await jobs()).toEqual(before);
+			expect(mock().control.requests).toHaveLength(0);
 		},
 	);
 
