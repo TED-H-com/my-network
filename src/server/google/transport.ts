@@ -41,6 +41,13 @@ export function malformed(): never {
 	});
 }
 
+// Google omits empty lists. Never turn a malformed list into a deletion.
+export function responseRows(value: unknown): readonly Record<string, unknown>[] {
+	if (value === undefined) return [];
+	if (!Array.isArray(value) || value.some((row) => !asRecord(row))) malformed();
+	return value;
+}
+
 /** deleteContact answers with an empty message: no body, or an empty JSON object in any layout. */
 function emptyMessage(text: string) {
 	if (!text.trim()) return true;
