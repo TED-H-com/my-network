@@ -134,6 +134,9 @@ const savedIdentity = identityEditSchema.extend({
 /** A person create or update, with the version the document was edited from. */
 export const personSaveSchema = z.object({
 	edit: personEditSchema.extend({
+		// Keep absence distinct from explicit blanks until the versioned edit has its base.
+		familyName: bilingualText.optional(),
+		givenName: bilingualText.optional(),
 		tags: z.array(tagEditSchema.extend({ name: tagInputName })),
 		contacts: z.array(savedContact).max(PERSON_LIMITS.contacts),
 		identities: z.array(savedIdentity).max(PERSON_LIMITS.identities),
@@ -147,6 +150,14 @@ export const personSaveSchema = z.object({
 	baseUpdatedAt: z.string().nullable(),
 });
 export type PersonSave = z.infer<typeof personSaveSchema>;
+
+export function completeNameParts(edit: PersonSave["edit"]): PersonEdit {
+	return {
+		...edit,
+		familyName: edit.familyName ?? bilingual(),
+		givenName: edit.givenName ?? bilingual(),
+	};
+}
 
 /**
  * The edit document for a person as the detail view shows them. It equals what the server's own

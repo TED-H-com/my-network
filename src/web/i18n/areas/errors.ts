@@ -1,13 +1,31 @@
 import type { WidenStrings } from "../types.ts";
 
 export const errorsZh = {
+	pictureChanged: "名片圖片已變更，無法復原這次外框調整。請關閉視窗並重新載入名片，核對最新圖片。",
+	wordingOff: "追蹤信的用字建議已關閉。你可以自行編輯，或到設定開啟 AI 用字建議。",
+	wordingProvider: "如需追蹤信的用字建議，請先設定 AI 服務，或自行編輯信件。",
+	wordingChanged: "追蹤信的用字設定已變更。請重新載入設定，核對後再儲存。",
+	scheduleChanged: "定期備份設定已變更。請重新載入設定，核對後再儲存。",
+	backupEntries: "備份的 ZIP 項目超過上限 {limit} 個。請取消勾選「包含圖片」後再試。",
+	backupRow: "備份中有一筆資料超過 {limit} 的上限。請檢查過大的紀錄後再試。",
+	backupPicture: "備份中有圖片超過 {limit} 的上限。請取消勾選「包含圖片」後再試。",
+	backupManifest: "備份清單超過 {limit} 的上限。請取消勾選「包含圖片」後再試。",
+	researchLimits: {
+		entries: "AI 的回覆超過 512 個項目，整份回覆都沒有使用。請重新查詢。",
+		text: "AI 的回覆太長（超過約 65,536 字），整份回覆都沒有使用。請重新查詢。",
+		facts: "AI 回覆的資料超過 12 筆，整份回覆都沒有使用。請重新查詢。",
+		fact: "其中一筆資料太長（超過約 1,000 字），整份回覆都沒有使用。請重新查詢。",
+		sources: "其中一筆資料的來源超過 5 個，整份回覆都沒有使用。請重新查詢。",
+		url: "其中一個來源網址太長（超過約 2,048 字），整份回覆都沒有使用。請重新查詢。",
+		title: "其中一個來源標題太長（超過約 2,048 字），整份回覆都沒有使用。請重新查詢。",
+	},
 	research: {
 		research_changed: "背景查詢資料或設定已變更，請重新載入後再試。",
 		research_running: "這張名片的背景查詢已排入佇列或正在進行。",
 		research_off: "背景資料查詢尚未開啟。",
 		research_unsupported: "這個 AI 服務目前沒有提供背景資料查詢。",
 		research_needs_confirmed_card: "請先確認名片並連結到聯絡人。",
-		research_accepted: "你已採用這些資料。",
+		research_accepted: "你之前已將這些資料加入備註。",
 		research_not_done: "只能採用已完成查詢且附有來源的資料。",
 		research_note_full: "加入這些資料後，備註會超過字數上限。請減少選取的項目。",
 		incomplete: "AI 未完成背景資料查詢，請再試一次。",
@@ -115,13 +133,41 @@ export const errorsZh = {
 } as const;
 
 export const errorsEn = {
+	pictureChanged:
+		"The card picture changed, so this outline adjustment cannot be undone. Close the dialog and reload the card to check the latest picture.",
+	wordingOff:
+		"AI wording suggestions are off. Edit the letter yourself or turn on suggestions in Settings.",
+	wordingProvider:
+		"Set up an AI provider for follow-up wording suggestions or edit the letter yourself.",
+	wordingChanged:
+		"Follow-up wording settings changed. Reload Settings and check the values before saving.",
+	scheduleChanged:
+		"Scheduled backup settings changed. Reload Settings and check the values before saving.",
+	backupEntries:
+		"The backup exceeds the limit of {limit} ZIP entries. Clear “Include pictures” and try again.",
+	backupRow:
+		"A backup record exceeds the {limit} limit. Check for oversized records and try again.",
+	backupPicture:
+		"A backup picture exceeds the {limit} limit. Clear “Include pictures” and try again.",
+	backupManifest:
+		"The backup manifest exceeds the {limit} limit. Clear “Include pictures” and try again.",
+	researchLimits: {
+		entries: "The answer had more than 512 items, so none of it was used. Try again.",
+		text: "The answer was too long (more than about 65,536 characters), so none of it was used. Try again.",
+		facts: "The answer had more than 12 findings, so none of it was used. Try again.",
+		fact: "A finding was too long (more than about 1,000 characters), so none of the answer was used. Try again.",
+		sources: "A finding had more than 5 sources, so none of the answer was used. Try again.",
+		url: "A source URL was too long (more than about 2,048 characters), so none of the answer was used. Try again.",
+		title:
+			"A source title was too long (more than about 2,048 characters), so none of the answer was used. Try again.",
+	},
 	research: {
 		research_changed: "The research details or settings changed. Reload and try again.",
 		research_running: "Research for this card is queued or running.",
 		research_off: "Background research is off.",
 		research_unsupported: "Background research is unavailable for this AI provider.",
 		research_needs_confirmed_card: "Confirm the card and link it to a contact first.",
-		research_accepted: "You already accepted these findings.",
+		research_accepted: "You added these findings before.",
 		research_not_done: "Only completed research with sources can be accepted.",
 		research_note_full: "These findings would exceed the note limit. Select fewer findings.",
 		incomplete: "The AI did not finish the research. Try again.",

@@ -10,10 +10,11 @@ import {
 } from "../../../shared/api.ts";
 import { AppError, badRequest } from "../../../shared/errors.ts";
 import { localDate } from "../../../shared/ids.ts";
-import { scheduledInput } from "../../../shared/scheduled-backups.ts";
+import { scheduledInput, scheduledRun } from "../../../shared/scheduled-backups.ts";
 import { openVerifiedBackup, requireEmpty } from "../../backup/index.ts";
 import type { AppContext } from "../../context.ts";
 import {
+	preflightInstallationBackup,
 	restoreInstallationBackup,
 	schemaVersion,
 	writeInstallationBackup,
@@ -191,20 +192,26 @@ export function registerBackupRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 	const schedule = scheduledBackups(ctx);
 	const settings = "/api/settings/scheduled-backups";
 	app.get(settings, rejectCrossSite, ownerOnly, async (c) => {
+		// Checking whole archives before responding can exceed the socket idle timeout.
+		allowSilentWork(c);
 		c.header("Cache-Control", "no-store");
 		return c.json(await schedule.status());
 	});
 	app.put(settings, ownerOnly, async (c) => {
 		await configureSchedule(ctx, scheduledInput.parse(jsonTextSchema.parse(await c.req.text())));
+		allowSilentWork(c);
 		return c.json(await schedule.status());
 	});
 	app.post(`${settings}/run`, ownerOnly, async (c) => {
+		const body = await c.req.text();
+		const { replace } = scheduledRun.parse(body ? jsonTextSchema.parse(body) : {});
 		allowSilentWork(c);
-		await schedule.run(true);
+		await schedule.run(true, replace);
 		return c.json(await schedule.status());
 	});
 	app.get("/api/backup/scheduled/:name", rejectCrossSite, ownerOnly, async (c) => {
 		const name = c.req.param("name");
+		allowSilentWork(c);
 		const file = await download(ctx, name);
 		const headers = {
 			"Content-Type": "application/zip",
@@ -215,7 +222,7 @@ export function registerBackupRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 			await file.close();
 			return new Response(null, { headers });
 		}
-		const stream = file.createReadStream();
+		const stream = file.createReadStream({ start: 0 });
 		return new Response(
 			Readable.toWeb(stream, {
 				strategy: new ByteLengthQueuingStrategy({ highWaterMark: stream.readableHighWaterMark }),
@@ -224,11 +231,22 @@ export function registerBackupRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 		);
 	});
 	app.delete("/api/backup/scheduled/:name", ownerOnly, async (c) => {
+		allowSilentWork(c);
 		await schedule.remove(c.req.param("name"));
 		return c.body(null, 204);
 	});
 	const uploads = inspections.get(ctx) ?? inspectedUploads(ctx);
 	inspections.set(ctx, uploads);
+	app.get("/api/backup/preflight", rejectCrossSite, ownerOnly, async (c) => {
+		c.header("Cache-Control", "no-store");
+		const { photos } = backupQuerySchema.parse(c.req.query());
+		allowSilentWork(c);
+		await preflightInstallationBackup(ctx, {
+			includePhotos: photos === "1",
+			signal: c.req.raw.signal,
+		});
+		return c.body(null, 204);
+	});
 	app.get("/api/backup", rejectCrossSite, ownerOnly, async (c) => {
 		const { photos } = backupQuerySchema.parse(c.req.query());
 		const headers = {

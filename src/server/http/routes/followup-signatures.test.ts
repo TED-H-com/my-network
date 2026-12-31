@@ -39,7 +39,7 @@ it("accepts 1,000 UTF-16 units and rejects 1,001 or empty without saving", async
 	}
 	expect(await get()).toEqual({ signatures: [text] });
 });
-it("refuses unknown fields and never answers more than five stored signatures", async () => {
+it("refuses unknown fields", async () => {
 	const extra = await client.request(path, {
 		method: "POST",
 		body: JSON.stringify({ text: "A", note: "x" }),
@@ -47,17 +47,38 @@ it("refuses unknown fields and never answers more than five stored signatures", 
 	expect(extra.status).toBe(400);
 	expect(await extra.json()).toMatchObject({ error: { code: "bad_request" } });
 	expect(await get()).toEqual({ signatures: [] });
-	// A list over the bound can only come from outside the writer (an edited database or backup);
-	// like every other setting that no longer validates, it reads as the default.
-	const { db, now } = runtime.ctx;
-	await db
-		.insertInto("setting")
-		.values({
-			key: "followupSignatures",
-			value_json: JSON.stringify({ signatures: ["1", "2", "3", "4", "5", "6"] }),
-			updated_at: now().toISOString(),
-		})
-		.execute();
+});
+it.each([
+	["invalid JSON", ' {"signatures": ["saved" '],
+	["non-object", "null"],
+	["missing list", "{}"],
+	["wrong shape", '{"signatures": "saved"}'],
+	["future field", '{"signatures":["saved"],"version":2}'],
+	["empty entry", '{"signatures":[" "]}'],
+	["untrimmed entry", '{"signatures":[" saved "]}'],
+	["duplicate entries", '{"signatures":["saved","saved"]}'],
+	["oversize entry", JSON.stringify({ signatures: [`${"🪪".repeat(500)}x`] })],
+	["six entries", '{"signatures":["1","2","3","4","5","6"]}'],
+])("preserves unreadable history (%s) until explicit clear", async (_, raw) => {
+	const { db } = runtime.ctx;
+	const row = {
+		key: "followupSignatures",
+		value_json: raw,
+		updated_at: "2026-01-01T00:00:00.000Z",
+	};
+	await db.insertInto("setting").values(row).execute();
+	expect.soft(await get()).toEqual({ unreadable: true });
+	const reply = await post("7");
+	expect.soft(reply.status).toBe(409);
+	expect.soft(await reply.json()).toMatchObject({
+		error: { code: "conflict", details: { reason: "signatures_unreadable" } },
+	});
+	expect(
+		await db.selectFrom("setting").selectAll().where("key", "=", row.key).executeTakeFirst(),
+	).toEqual(row);
+	expect(await (await client.request(path, { method: "DELETE" })).json()).toEqual({
+		signatures: [],
+	});
 	expect(await get()).toEqual({ signatures: [] });
 	expect(await (await post("7")).json()).toEqual({ signatures: ["7"] });
 });

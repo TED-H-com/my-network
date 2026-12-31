@@ -50,7 +50,7 @@
 - 413 可能附上 `details.maxBytes`。公開的 POST 上限為 16 KiB，已啟用的 LINE Webhook 則為 128 KiB。一般請求（含 MCP）的本文上限由 `MYNETWORK_MAX_UPLOAD_MB` 設定（預設 25 MiB）。MCP 另有傳輸層限制。備份上傳和名片快手預覽各有獨立的上限。
 - 415 表示不支援該媒體類型。名片影像、照片及匯入檔案請用 `multipart/form-data` 上傳。
 - 429 `rate_limited` 和 503 `busy` 的 `details.retryAfterSeconds` 為數字時會附上 `Retry-After`。收到 `quota_exceeded` 時請勿依賴此標頭。
-- 中止 AI 搜尋、單一聯絡人的標籤建議、追蹤信用字建議、AI 模型清單查詢、連線測試或 MCP 請求時，可能回傳沒有本文的 499。連線已中斷時，用戶端可能收不到回應。
+- 中止 AI 搜尋、單一聯絡人的標籤建議、追蹤信的用字建議、AI 模型清單查詢、連線測試或 MCP 請求時，可能回傳沒有本文的 499。連線已中斷時，用戶端可能收不到回應。
 
 Google 聯絡人操作可能回傳 503 `busy`，此時若 `details.reason` 為 `google_busy`，請等目前的作業完成後再試。若傳送因忙碌而用完重試次數，Google 狀態會包含 `last.reason` 和 `last.message`。
 Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩邊都可能列出未變更的值，方便辨認項目。刪除聯絡人後，部分內容可能以 `…` 隱藏。回答時請直接使用問題中的 `etag` 和 `hash`。
@@ -109,7 +109,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 識別碼和雜湊值隨紀錄保留至刪除為止，備份還原後仍有效。省略識別碼時，每次請求都會新增一位聯絡人。
 詳見[請求格式](../src/shared/edit.ts)。
 
-聯絡人詳情與編輯資料包含雙語欄位 `familyName`（姓）與 `givenName`（名），輸入時可省略，預設為空字串，僅在單一文字版本的姓與名去除首尾空白後皆非空白，且經 NFKC 正規化與合併連續空白後符合 `name` 時才用於匯出（原文為「姓名」或「姓 名」，拉丁字母為「名 姓」、「姓 名」或「姓, 名」）。
+聯絡人詳情與編輯資料包含雙語欄位 `familyName`（姓）與 `givenName`（名）。新增時（POST）省略的欄位預設為空白。編輯時（PUT）省略任一欄位，會保留該欄位的中英文內容。若要清空，請將該欄位設為 `{"local":"","latin":""}`。僅在單一文字版本的姓與名去除首尾空白後皆非空白，且經 NFKC 正規化與合併連續空白後符合 `name` 時才用於匯出（原文為「姓名」或「姓 名」，拉丁字母為「名 姓」、「姓 名」或「姓, 名」）。
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
@@ -129,7 +129,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 | POST | `/api/people/duplicates/scan` | write | 在背景掃描可能重複的聯絡人。 |
 | GET | `/api/people/duplicates/scan` | read | 查詢最近一次掃描，或用查詢參數 `id` 指定掃描作業。 |
 | POST | `/api/people/duplicates/scan/:id/cancel` | write | 取消重複聯絡人掃描。 |
-| POST | `/api/followup/wording` | owner | 請已設定的 AI 供應商建議追蹤信用字。 |
+| POST | `/api/followup/wording` | owner | 請已設定的 AI 供應商建議追蹤信的用字。 |
 | POST | `/api/people/:id/tag-suggestions` | write | 請 AI 為一位聯絡人建議標籤，供擁有者確認。 |
 
 **請求**
@@ -202,6 +202,8 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - JSON 格式錯誤、欄位不明或重複、草稿或座標無效、缺少必要的搭配欄位，都會回傳 400 `bad_request` 並指出欄位名稱。提供背面輪廓時須附上 `back`。
 - 附上草稿時，新名片尚未連結聯絡人，狀態為 `status: "draft"`、`hasImportDraft: true`、`draftSource: "import"`、`extractionStatus: "not_requested"`。系統會在本機處理照片並保留提供的欄位資料，處理完成後為 `ready`。可對照條碼內容與草稿。修改草稿後來源改為 `owner`，重設時若省略 `to`，就會還原為匯入時提供的欄位資料。
 - 擁有者登入並對這張名片呼叫 `reprocess` 前，系統不會將這張名片送給 AI 辨識，修改照片和 `read-waiting` 都不會觸發 AI 辨識。首次要求辨識時使用權杖會收到 403。首次辨識即使設定 `replaceDraft: true` 也會保留草稿。之後修改照片可能會再次觸發辨識。
+- 每個純文字 QR 碼（`kind: "text"`）上限為 500 個 UTF-16 碼元，整理空白前計算。超過上限時，本機填寫草稿及每次送交 AI 辨識時都會略過整段文字，包括稍後才完成的辨識和重新比對。名片照片仍照常傳送，不會增加呼叫次數。此限制不適用於 vCard 或網址。
+- 名片詳情的 `codes[].text` 保留完整原文。辨識時若有略過的 QR 碼，`extraction.omittedQrCodes` 會逐筆列出 `{codeId, reason: "text_too_long", limit: 500}`，其中 `codeId` 對應 `codes[].id`。比對完成後，有略過 QR 碼的名片也會在 `items[].omittedQrCodes` 列出相同資訊。
 - 可用 `DELETE /api/cards/:id/draft?to=reading` 將草稿換成最近一次完成的 AI 辨識結果（`draftSource: "ai"`），也可用 PUT 個別修改欄位。即使另一次辨識正在等待或執行中，仍可套用已完成的結果。若沒有已儲存的辨識結果，即使有 QR 碼資料也會回傳 409 `conflict`，`error.details.reason` 為 `no_reading`，不會更動任何資料。`to` 為空值、重複出現或值不符時回傳 400 `bad_request`。
 - 省略 `to` 時，DELETE 會還原為匯入時提供的欄位資料。若未提供，依序採用辨識結果、QR 碼資料或空白草稿。兩種操作都限擁有者登入後對草稿狀態的名片使用，會取消先前允許待完成的辨識取代草稿的授權，並回傳名片詳情。兩者都不會傳送資料給 AI 服務，也不會產生費用。
 - 用相同識別碼重送時，伺服器不比對影像，直接回傳原名片摘要（200）。名片已刪除時回傳 409，原因為 `capture_deleted`。
@@ -244,8 +246,10 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 背景資料查詢須另行取得同意。擁有者用 GET `/api/settings/research` 取得 `{enabled}`（預設 false），用 PUT 傳入 `{enabled, base: {enabled}}`，在 `base` 放入原值。兩者都回傳已儲存的設定。PUT 成功後會發出 `system` 事件。沿用一般的 `base` 規則，衝突原因為 `research_changed`。關閉後停止新請求，保留已儲存的版本。
 - POST `research` 不需主體，回傳 `{jobId}`。名片未確認、未連結聯絡人或已有工作排隊或執行時，回傳 409 `conflict`，原因為 `research_needs_confirmed_card` 或 `research_running`。未設定 AI、未開啟查詢（`research_off`）、選用 Gemini 或相容 OpenAI 的伺服器（`research_unsupported`）會收到 409 `not_configured`。用途 `research` 適用每月呼叫次數與 token 用量上限（429 `quota_exceeded`）。這五條路徑都拒絕跨網站請求（403）。
 - 送出前會再次檢查同意設定、目的地與聯絡人資料。固定指示要求 Claude 或 OpenAI 查詢有來源的公開職涯資料並提醒可能同名的情況。只傳送 `query` 內的雙語姓名 `name`、組織 `organization` 和現任職稱陣列 `titles`，各值都有 `local` 和 `latin`。組織與職稱取自依儲存順序排列的第一個連結身分，未連結身分時留空。
-- GET 回傳 `{items}`，這張名片有工作排隊或執行時另含 `running: true`。各版本的布林值 `sameContact` 只有在名片已確認，且追溯合併紀錄後查詢對象與目前連結的聯絡人相同時才是 true。各版本包含 `id`、`cardId`、每張名片遞增的 `version`、`provider`、`model`、`createdAt`、`query`（送出前遭阻擋為 null）、`status`、可為 null 的 `reason`、`findings`、`accepted`（null 或已採用的索引陣列）。儲存後發出 `card` 事件。狀態為 `done`、沒有符合來源要求的資料時為 `empty`、失敗時為 `failed` 並附錯誤代碼或原因。暫停或遭截斷為 `incomplete`，查詢資料或目的地變更為 `research_changed`。每次查詢都保留舊版。原生備份包含各版本和同意設定。刪除名片或永久刪除聯絡人時一併移除查詢結果。
-- 最多 12 筆資料，每筆含 `text`（最多 1,000 字）和 1–5 個 `sources`，各有 `url`（HTTPS，不含帳號密碼，最多 2,048 字）及 `title`。Claude 引用的網址須出現在搜尋結果中。OpenAI 若列出搜尋來源，引用的網址須在其中。伺服器會移除引用標記，捨棄過長或無來源的資料。
+- GET 回傳 `{items}`，這張名片有工作排隊或執行時另含 `running: true`。各版本的布林值 `sameContact` 只有在名片已確認，且追溯合併紀錄後查詢對象與目前連結的聯絡人相同時才是 true。各版本包含 `id`、`cardId`、每張名片遞增的 `version`、`provider`、`model`、`createdAt`、`query`（送出前遭阻擋為 null）、`status`、可為 null 的 `reason`、`findings`、`accepted`（null 或已採用的索引陣列）。儲存後發出 `card` 事件。狀態為 `done`、回覆中沒有附引用的資料時為 `empty`、失敗時為 `failed` 並附錯誤代碼或原因。暫停或遭截斷為 `incomplete`，查詢資料或目的地變更為 `research_changed`。每次查詢都保留舊版。原生備份包含各版本和同意設定。刪除名片或永久刪除聯絡人時一併移除查詢結果。
+- 兩家服務引用的網址都須出現在同一次回覆中已完成的網頁搜尋結果裡。伺服器逐字比對原始網址，不去除空白或改寫網址，只接受不含帳號密碼的 HTTPS 連結。Claude 提供網頁搜尋結果，OpenAI 則在已完成的搜尋呼叫中提供 `action.sources`。失敗的搜尋不能當作來源。伺服器會排除無法核對的連結和沒有合格來源的段落。若有引用的資料全都找不到合格來源，該版本的狀態為 `failed`，原因為 `incomplete`。
+- 每個版本最多 12 筆資料（`facts`）。每筆的 `text` 移除引用標記和前後空白後，最多 1,000 個 UTF-16 碼元（`fact`），另附 1–5 個網址不同的來源（`sources`）。各來源的 `url` 和 `title` 各以 2,048 個碼元為限。解析時各清單合計最多 512 個項目（`entries`），回覆文字合計最多 65,536 個碼元（`text`）。超過任一上限就拒絕整份回覆。GET 回傳 `status: "failed"`、`reason: "incomplete"` 和空的 `findings`，並用 `limit` 指出超過哪一項上限（`facts`、`fact`、`sources`、`url`、`title`、`entries` 或 `text`）。用量只計一次。
+- `accepted` 記錄曾加入備註的資料。之後編輯或刪除備註裡的文字都會保留這份紀錄。重複採用不會復原已刪除的文字。你可以複製該筆資料和來源網址，再自行使用。
 - POST `accept` 傳入 `{findings: [0, 2]}`（1–12 個從 0 起算的索引）。只將新選取的資料連同來源網址加到備註末端，依儲存的語言加上日期和標題，合為一段。成功回傳 `{personId, accepted}`（200）。索引無效或備註會超過 20,000 字（`research_note_full`）回傳 400。找不到這張名片的指定版本回傳 404。未完成或沒有資料（`research_not_done`）、`sameContact: false`（含已解除連結或未確認的名片，`research_changed`）或選取的資料都已採用（`research_accepted`）回傳 409 `conflict`。發生錯誤時不更動備註。
 
 ## 人臉與照片
@@ -526,9 +530,12 @@ GET 會在開始下載 ZIP 前，依圖片記錄的大小和清單的最大可�
 圖片不壓縮，文字只在壓縮後的累計壓縮比不超過 99 倍時才壓縮。
 解壓縮後的總大小超過上限時，會回傳 400 `bad_request`，原因為 `backup_expanded_size`（附 `maxBytes`）。
 項目數量、單行紀錄、單張圖片或清單超過上限時，會回傳 413 `payload_too_large`。
+原因為 `backup_entry_count`（附 `limit`）、`backup_row_size`、`backup_picture_size` 或 `backup_manifest_size`（後三者附 `maxBytes`）。
+預先檢查與下載都會執行上述檢查。預先檢查不會保留快照，下載時會依當時的資料重新檢查。
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
+| GET | `/api/backup/preflight` | owner | 依下載時的上限預先檢查，通過時回傳 204，沒有本文，也不產生 ZIP。預設包含圖片，指定 `photos=0` 可略過圖片。 |
 | GET | `/api/backup` | owner | 下載 ZIP 備份，預設包含圖片。指定 `photos=0` 可略過圖片。 |
 | POST | `/api/backup/inspect` | owner | 在空白的安裝環境驗證 ZIP，回傳備份清單、`uploadId` 與到期時間。 |
 | POST | `/api/backup/restore` | owner | 以 ZIP 檔或已驗證的 `uploadId` 將備份還原到空白的安裝環境。 |
@@ -547,14 +554,16 @@ GET 會在開始下載 ZIP 前，依圖片記錄的大小和清單的最大可�
 |---|---|---|---|
 | GET | `/api/settings/scheduled-backups` | owner | 200，取得設定、備份清單與狀態。 |
 | PUT | `/api/settings/scheduled-backups` | owner | 儲存設定，200 回傳狀態。關閉時保留檔案。 |
-| POST | `/api/settings/scheduled-backups/run` | owner | 立即備份，檢查通過後取代本月備份，200 回傳狀態。 |
+| POST | `/api/settings/scheduled-backups/run` | owner | 立即備份，200 回傳狀態。取代已通過檢查的備份前需確認。 |
 | GET | `/api/backup/scheduled/:name` | owner | 200，下載 ZIP 附件，禁止快取。 |
 | DELETE | `/api/backup/scheduled/:name` | owner | 刪除 ZIP 及其校驗碼，回傳 204。 |
 
 - 需要擁有者登入，未登入回傳 401 `unauthorized`。使用權杖或跨網站讀取會收到 403 `forbidden`。
 - PUT 傳入 `{enabled, includePhotos, retentionAccepted, base}`。預設關閉、包含照片。開啟須明確同意每月一份，第四份通過檢查後只留最近三個月份。未傳 `retentionAccepted: true` 就開啟會收到 400 `bad_request`（`scheduled_backup_consent`）。
 - 確認同意保留規則後，伺服器會比對 `base`（表單載入時的 `{enabled, includePhotos}`）與已儲存的值。若不符，這次不會儲存，回傳 409 `conflict`，`details.reason` 為 `scheduled_backups_changed`，`details.stored` 為目前儲存的值。傳入 `base: null` 可略過比對。
-- 狀態包含 `enabled`、`includePhotos`、`backups`（每筆有 `period, name, bytes, sha256, createdAt`），以及選填的 `nextCheckAt` 和 `lastAttempt`（`at, outcome, code?, message?, reason?, removed`）。結果為 `ok` 或 `failed`，`removed` 列出已刪除的月份。還原設定不會改變檔案清單。
+- 若 `currentPeriod`（依安裝時區計算的 YYYY-MM）沒有通過檢查的備份，POST 可不帶內容或傳入 `{}`。否則先顯示月份、檔案大小及是否包含照片，確認後再傳入 `{"replace":{"period":"2026-01","sha256":"…","enabled":true,"includePhotos":false}}`。請使用畫面上該份備份完整的 64 位小寫十六進位校驗碼，以及同一次查詢取得的兩項已儲存設定。格式錯誤回傳 400 `bad_request`。未確認或確認已過期（月份、校驗碼、設定已變更或備份已刪除）回傳 409 `conflict`，`details.reason` 為 `scheduled_backup_changed`。請重新查詢狀態，必要時再請使用者確認。
+- 伺服器會比對 ZIP 檔內容與 SHA-256 校驗碼。只有通過檢查的備份才計入最近三份，並略過該月的自動備份。`damaged` 陣列列出檔案損毀或不成對的月份。本月重新備份時會另行保留損毀的檔案，同一月份可能同時出現在兩份清單。損毀的檔案無法透過這些路徑下載或刪除（404）。`hasPhotos` 表示檔案實際是否有照片，與目前設定無關。
+- 狀態包含 `enabled`、`includePhotos`、`currentPeriod`、`damaged`、`backups`（每筆有 `period, name, bytes, sha256, createdAt, hasPhotos`），以及選填的 `nextCheckAt` 和 `lastAttempt`（`at, outcome, code?, message?, reason?, removed`）。結果為 `ok` 或 `failed`，`removed` 列出已刪除的月份。還原設定不會改變檔案清單。
 - 失敗時，`code` 為 `internal`，`message` 為固定的英文訊息，`reason` 為 `no_space`（磁碟空間不足或配額用盡）、`stopped`（伺服器關閉）或 `failed`（其他錯誤，含沒有記錄原因的舊資料）。
 - 自動備份失敗後，除非原因為 `stopped`，否則會等 24 小時再自動重試。`nextCheckAt` 仍表示下一次每小時檢查的時間。「立即備份」不受等待時間限制。
 - 啟動十分鐘後首次檢查，之後每小時依安裝時區檢查當月，不補做。關閉時執行會收到 409 `not_configured`（`scheduled_backup_off`）。忙碌時執行或刪除會收到 409 `conflict`（`scheduled_backup_busy`）。備份失敗回傳 500 `internal`（`scheduled_backup_failed`）。
@@ -638,9 +647,9 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 | POST | `/api/settings/release-check` | owner | 查詢 GitHub 上是否有新版本，不需本文。 |
 | GET | `/api/settings/storage` | read | 查詢資料庫與檔案位置、使用量、可用空間及上傳限制。 |
 | PUT | `/api/settings/followup-wording` | owner | 儲存獨立的 AI 用字建議開關，回傳 `{enabled}`。 |
-| GET | `/api/settings/followup-signatures` | read | 回傳 `{ signatures: string[] }`，最多五筆不同的署名，最近使用的排在最前面。原生備份包含這份清單。 |
-| POST | `/api/settings/followup-signatures` | owner | 傳入 `{ "text": "…" }`。去除頭尾空白後，重複的署名會移到最前面，超過五筆時會移除最舊的一筆，並回傳更新後的清單。去除頭尾空白後若為空字串或超過 1,000 個 UTF-16 碼元，回傳 400 `bad_request`。 |
-| DELETE | `/api/settings/followup-signatures` | owner | 清除所有署名紀錄，回傳 `{ "signatures": [] }`。 |
+| GET | `/api/settings/followup-signatures` | read | 回傳 `{ signatures: string[] }`，最多五筆不同的署名，最近使用的排在最前面。原生備份包含這份清單。沒有紀錄時回傳 `{ "signatures": [] }`。無法讀取紀錄時回傳 200 `{ "unreadable": true }`，不傳回原始內容。 |
+| POST | `/api/settings/followup-signatures` | owner | 傳入 `{ "text": "…" }`。去除頭尾空白後，重複的署名會移到最前面，超過五筆時會移除最舊的一筆，並回傳更新後的清單。去除頭尾空白後若為空字串或超過 1,000 個 UTF-16 碼元，回傳 400 `bad_request`。若無法讀取署名紀錄，回傳 409 `conflict`，`details.reason` 為 `signatures_unreadable`，原有紀錄保持不變。 |
+| DELETE | `/api/settings/followup-signatures` | owner | 清除所有署名紀錄，回傳 `{ "signatures": [] }`。即使無法讀取紀錄，也可清除。 |
 | PUT | `/api/settings/preferences` | owner | 設定匯出與日曆語言、預設電話地區和電話號碼顯示格式。 |
 | GET | `/api/settings/ai/usage` | read | 查詢每月各用途與模型的 AI 用量、額度及近期總數。 |
 | GET | `/api/settings/research` | owner | 取得獨立的公開背景資料查詢同意設定。 |

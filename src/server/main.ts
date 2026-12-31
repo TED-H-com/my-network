@@ -155,7 +155,7 @@ export async function startServer(
 	startGoogleWorker(runtime.ctx);
 	const stopSweeps = scheduleBlobSweeps(runtime.ctx, timings);
 	const backups = scheduledBackups(runtime.ctx);
-	backups.start(timings.backupInitialDelayMs, timings.backupIntervalMs);
+	await backups.start(timings.backupInitialDelayMs, timings.backupIntervalMs);
 
 	let closing: Promise<void> | undefined;
 	const close = (): Promise<void> => {

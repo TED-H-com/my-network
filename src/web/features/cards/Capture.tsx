@@ -36,6 +36,7 @@ import { useT } from "../../i18n/index.tsx";
 import { useFocusOnChange } from "../../ui/focus.ts";
 import { Button, Card, cx, Dialog, ErrorState, useConfirm } from "../../ui/index.ts";
 import { Alert } from "../../ui/recoveryFocus.tsx";
+import { LimitButton, TextLimitScope } from "../../ui/textLimits.tsx";
 import { BatchReview } from "./BatchReview.tsx";
 import { Burst } from "./Burst.tsx";
 import { type Batch, carriedDetails, queueFronts, reviewFronts, withDetails } from "./batch.ts";
@@ -444,14 +445,14 @@ function CaptureActions({ capture }: { capture: CaptureState }) {
 					</Button>
 				)}
 				{step === "relationship" ? (
-					<Button
+					<LimitButton
 						loading={saving}
 						disabled={!relationshipSchema.safeParse(relationship).success}
 						className="flex-1"
 						onClick={() => void save()}
 					>
 						{t("capture.save")}
-					</Button>
+					</LimitButton>
 				) : (
 					<>
 						{index > 0 && (
@@ -599,6 +600,14 @@ function CaptureStep({ capture }: { capture: CaptureState }) {
 }
 
 export default function Capture() {
+	return (
+		<TextLimitScope>
+			<CaptureForm />
+		</TextLimitScope>
+	);
+}
+
+function CaptureForm() {
 	const t = useT();
 	const capture = useCapture();
 	const { receipt, restart, relationship, batch, navigation, saving } = capture;

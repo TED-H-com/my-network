@@ -5,11 +5,13 @@ import {
 	JSONRPCResultResponseSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { lookupCards } from "../../../test/helpers/card-lookup.ts";
 import { signedInApp, TEST_ORIGIN, type TestClient } from "../../../test/helpers/http.ts";
 import { wangDaming } from "../../../test/helpers/people.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
 import { useMockUpstream, waitFor } from "../../../tools/mock-upstream/testkit.ts";
+import { cardListSchema } from "../../shared/api.ts";
 import { localDate, newId } from "../../shared/ids.ts";
 import { reviewSubject } from "../../shared/review.ts";
 import { createApiToken } from "../auth/tokens.ts";
@@ -54,19 +56,55 @@ describe("stateless MCP through the authenticated app", () => {
 		await runtime.dispose();
 	});
 
-	async function readTool(token: string, name: string) {
+	async function readTool(token: string, name: string, args: Record<string, unknown> = {}) {
 		const response = await http.anonymous(path, {
-			...request(name, {}),
+			...request(name, args),
 			headers: { ...headers, Authorization: `Bearer ${token}` },
 		});
 		expect(response.status).toBe(200);
 		const reply = JSONRPCResultResponseSchema.parse(await response.json());
 		const result = CallToolResultSchema.parse(reply.result);
-		expect(result.isError).toBeFalsy();
+		expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
 		const [item] = result.content;
 		expect.assert(item?.type === "text");
 		return JSON.parse(item.text) as unknown;
 	}
+
+	it.each(["read", "write"] as const)(
+		"search_cards matches the wall for a %s token",
+		async (scope) => {
+			const { ctx } = runtime;
+			const { query, older, newer, confirmed, archived, personId } = await lookupCards(ctx);
+			const { token } = await createApiToken(ctx.db, ctx.now().toISOString(), {
+				name: "desk",
+				scope,
+			});
+			expect(await readTool(token, "search_contacts", { query })).toMatchObject({ items: [] });
+			const page = async (args: Record<string, unknown>, params: string) => {
+				const response = await http.request(`/api/cards?q=${encodeURIComponent(query)}${params}`);
+				const expected = cardListSchema.parse(await response.json());
+				expect(await readTool(token, "search_cards", { query, ...args })).toEqual(expected);
+				return expected;
+			};
+			const options = { status: "draft", limit: 1 };
+			const params = "&status=draft&limit=1";
+			const first = await page(options, params);
+			expect(first).toMatchObject({ items: [{ id: newer, personId: null }], nextCursor: newer });
+			const second = await page(
+				{ ...options, cursor: first.nextCursor },
+				`${params}&cursor=${first.nextCursor}`,
+			);
+			expect(second).toMatchObject({ items: [{ id: older, personId: null }], nextCursor: null });
+			expect((await page({}, "")).items.map((c) => c.id)).toEqual([newer, older]);
+			expect((await page({ status: "archived" }, "&status=archived")).items).toMatchObject([
+				{ id: archived },
+			]);
+			const linked = await readTool(token, "search_cards", { contact: personId });
+			expect(linked).toEqual(await (await http.request(`/api/cards?personId=${personId}`)).json());
+			expect(linked).toMatchObject({ items: [{ id: confirmed }] });
+			expect(mock().control.requests).toHaveLength(0);
+		},
+	);
 
 	it("a read token sees the corrected MCP dashboard without changing questions or history", async () => {
 		const { db, now } = runtime.ctx;

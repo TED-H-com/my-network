@@ -982,7 +982,7 @@ it("sends a kept local name, extra phone and merged note without rewriting the i
 	await compareUnchanged();
 	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
 	expect(google.contacts.get("people/merge")).toMatchObject({
-		names: [{ givenName: "Local", familyName: "Reed" }],
+		names: [{ givenName: "Local Reed", familyName: "" }],
 		phoneNumbers: [mobile, { value: "+886223456789" }],
 		emailAddresses: [email],
 		biographies: [{ value: expect.stringContaining("Local note") }],

@@ -112,7 +112,9 @@ export function LetterWording({
 					)}
 				</div>
 			)}
-			{isPending && <p role="status">{t("people.letter.running")}</p>}
+			<p role="status" className={isPending ? undefined : "sr-only"}>
+				{isPending ? t("people.letter.running") : result && t("people.letter.suggestion")}
+			</p>
 			{error && (
 				<p role="alert" className="text-danger-700">
 					{errorText(t, error, { conflict: "cards.destinationChanged" })}
@@ -120,9 +122,7 @@ export function LetterWording({
 			)}
 			{result && (
 				<div className="space-y-3 rounded-xl border border-hairline bg-surface-subtle p-4">
-					<h3 className="font-semibold" aria-live="polite">
-						{t("people.letter.suggestion")}
-					</h3>
+					<h3 className="font-semibold">{t("people.letter.suggestion")}</h3>
 					<Preview language={suggestion.variables.draft.language} {...result} />
 					<div className="flex flex-wrap gap-2">
 						<Button

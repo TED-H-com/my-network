@@ -1768,6 +1768,8 @@ it("remembers matching edits through token expiry and a later Google change", as
 	mobile.value = "0933-777-888";
 	title.title.latin = "Director";
 	edit.name.latin = "Taylor Wu";
+	edit.familyName.latin = "Wu";
+	edit.givenName.latin = "Taylor";
 	edit.nickname = "Tay";
 	edit.note = "Met at Expo 2026";
 	await savePerson(ctx, first.id, { edit, baseUpdatedAt: first.updatedAt }, "owner");

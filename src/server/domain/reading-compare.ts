@@ -7,7 +7,12 @@ import {
 } from "../../shared/api.ts";
 import { bilingual } from "../../shared/bilingual.ts";
 import { AppError, badRequest, notFound } from "../../shared/errors.ts";
-import { type CardDraft, cardDraftSchema, draftFromExtraction } from "../../shared/extraction.ts";
+import {
+	type CardDraft,
+	cardDraftSchema,
+	draftFromExtraction,
+	omittedQrCodesSchema,
+} from "../../shared/extraction.ts";
 import { describeFailure } from "../../shared/failure.ts";
 import { newId } from "../../shared/ids.ts";
 import type { AppContext } from "../context.ts";
@@ -122,6 +127,7 @@ export async function queueComparison(ctx: AppContext, cardIds: string[]) {
 }
 
 type Item = Database["reading_compare"];
+const comparisonReadingSchema = cardDraftSchema.extend({ omittedQrCodes: omittedQrCodesSchema });
 
 async function currentCard(db: Db, item: Item) {
 	const card = await db
@@ -177,7 +183,10 @@ export async function compareReading(ctx: AppContext, run: JobRun) {
 		);
 		if (result === "destination_changed") throw destinationChanged();
 		if (result === null) return;
-		reading = JSON.stringify(draftFromExtraction(result.extraction));
+		reading = JSON.stringify({
+			...draftFromExtraction(result.extraction),
+			omittedQrCodes: result.extraction.omittedQrCodes,
+		});
 	} catch (error) {
 		if (run.signal.aborted) throw error;
 		const { code, reason } = describeFailure(error);
@@ -262,13 +271,14 @@ export async function getComparison(ctx: AppContext, comparisonId: string) {
 			}
 			const { saved, version } = await savedValues(tx, card);
 			if (item.reading_json !== null) {
-				const read = cardDraftSchema.parse(JSON.parse(item.reading_json));
+				const read = comparisonReadingSchema.parse(JSON.parse(item.reading_json));
 				items.push({
 					cardId,
 					...version,
 					status: "done",
 					differences: readingDifferences(saved, read, region),
 					uncertain: read.uncertain,
+					omittedQrCodes: read.omittedQrCodes,
 				});
 			} else if (item.failure || job.status === "failed" || job.status === "done") {
 				items.push({ cardId, ...version, status: "failed", reason: item.failure ?? "internal" });

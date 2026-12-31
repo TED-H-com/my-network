@@ -65,7 +65,10 @@ describe("i18n dictionaries", () => {
 	});
 
 	it("addresses the owner as 你 in zh-TW, as the README does", () => {
-		expect([...zhMap].filter(([, text]) => text.includes("您"))).toEqual([]);
+		// A follow-up letter addresses the contact, not the owner, and keeps the 您 of a business letter.
+		const letter = (key: string) => key.startsWith("people.letter.template.");
+		expect([...zhMap].filter(([key, text]) => !letter(key) && text.includes("您"))).toEqual([]);
+		expect([...zhMap].filter(([key, text]) => letter(key) && /認識你|你好/.test(text))).toEqual([]);
 	});
 
 	it("puts a space between Chinese characters and Latin letters or digits in zh-TW", () => {

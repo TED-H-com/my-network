@@ -6,10 +6,10 @@ import { peopleQueryParams } from "../../../shared/api.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
 import {
 	admin,
-	backupUrl,
 	exportUrl,
 	type Inspection,
 	inspectBackup,
+	preflightBackup,
 	type Report,
 	restoreBackup,
 	type Upload,
@@ -27,6 +27,7 @@ import {
 	useConfirm,
 } from "../../ui/index.ts";
 import { sharedFailure, useUploadFocus } from "../../ui/recoveryFocus.tsx";
+import { LimitButton, TextLimitScope } from "../../ui/textLimits.tsx";
 import {
 	Facts,
 	Failure,
@@ -56,7 +57,7 @@ function Contacts() {
 	for (const key of ["q", "cursor", "limit", "status"]) params.delete(key);
 	const invalid = filtered && !filter.success;
 	return (
-		<>
+		<TextLimitScope>
 			<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 				<Select
 					label={t("admin.selection")}
@@ -106,7 +107,7 @@ function Contacts() {
 							<h3 className="font-semibold text-ink-primary">{t(`admin.formats.${format}`)}</h3>
 							<p>{t(`admin.hints.${format}`)}</p>
 						</div>
-						<Button
+						<LimitButton
 							className="shrink-0"
 							variant="secondary"
 							size="sm"
@@ -127,15 +128,16 @@ function Contacts() {
 							}}
 						>
 							{t("admin.get")}
-						</Button>
+						</LimitButton>
 					</div>
 				))}
 			</div>
-		</>
+		</TextLimitScope>
 	);
 }
 function Backup() {
 	const storage = useStorage();
+	const check = useAction(preflightBackup, "none");
 	const [photos, setPhotos] = useState(true);
 	const t = useT();
 	const online = useOnline();
@@ -143,7 +145,15 @@ function Backup() {
 		<>
 			<p>{t("admin.contents")}</p>
 			<p>{t("admin.encryption")}</p>
-			<Checkbox checked={photos} label={t("admin.pictures")} onCheckedChange={setPhotos} />
+			<Checkbox
+				checked={photos}
+				label={t("admin.pictures")}
+				disabled={check.isPending}
+				onCheckedChange={(value) => {
+					check.reset();
+					setPhotos(value);
+				}}
+			/>
 			{!photos && <p className="text-warning-700">{t("admin.noPictures")}</p>}
 			<Loaded query={storage}>
 				{(s) =>
@@ -159,10 +169,22 @@ function Backup() {
 			<Button
 				disabled={!online}
 				leadingIcon={FileDown}
-				onClick={() => location.assign(backupUrl(photos))}
+				loading={check.isPending}
+				onClick={() =>
+					check.mutate(photos, {
+						onSuccess: (url) => {
+							// Keep the ZIP in the browser's download manager even if the snapshot changes.
+							const link = document.createElement("a");
+							link.href = url;
+							link.download = "";
+							link.click();
+						},
+					})
+				}
 			>
 				{t("admin.zip")}
 			</Button>
+			<Failure error={check.error} />
 		</>
 	);
 }

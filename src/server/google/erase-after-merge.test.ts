@@ -1149,7 +1149,7 @@ it("clears the deleted keeper from a returned Google link and corrects the same 
 	expect(JSON.stringify(p.remote())).toContain(p.note);
 	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
 	expect(p.remote()).toMatchObject({
-		names: [{ givenName: "Mei", familyName: "Chen" }],
+		names: [{ givenName: "Mei Chen", familyName: "" }],
 		biographies: [{ value: p.mine }],
 		phoneNumbers: [p.own],
 	});

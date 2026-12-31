@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { CountryCode } from "libphonenumber-js/max";
-import { type Bilingual, joinBilingual } from "../../shared/bilingual.ts";
+import { type Bilingual, hasNonLatinScript, joinBilingual } from "../../shared/bilingual.ts";
 import type { GoogleOrigin, GoogleValues } from "../../shared/google.ts";
 import type { PersonDetail } from "../../shared/model.ts";
 import type { ReviewPayloads } from "../../shared/review.ts";
@@ -9,7 +9,7 @@ import type { ReviewItemTable } from "../db/schema.ts";
 import { dialString } from "../export/content-line.ts";
 import { googleAccountPrefix, googleFields } from "../export/csv.ts";
 import { EXPORT_LABELS } from "../export/labels.ts";
-import { needsRolesSummary, splitStructuredName } from "../export/vcard-writer.ts";
+import { needsRolesSummary } from "../export/vcard-writer.ts";
 import { type Erasure, erasureIndex } from "../google/erasure.ts";
 import { type Field, type Fields, fieldNames, reviewKeys } from "../google/fields.ts";
 import type { Mapped } from "../google/mapping.ts";
@@ -271,6 +271,22 @@ function projectedContacts(originals: PersonMergeRecord["originals"], data: Tran
 	return { fields, unknownContacts, contacts, handles, noteParts, accountPrefixes };
 }
 
+const CJK_TWO_TOKEN_NAME =
+	/^([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+)[ 　]+([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+)$/u;
+
+// Older Google sends split some names at spaces. Recognize those historical
+// columns for erasure only, even when no explicit parts were stored.
+function legacyGoogleParts(name: string): [string, string][] {
+	if (/[\r\n]/.test(name)) return [];
+	const text = name.trim();
+	if (hasNonLatinScript(text)) {
+		const match = CJK_TWO_TOKEN_NAME.exec(text);
+		return match?.[1] && match[2] ? [[match[1], match[2]]] : [];
+	}
+	const space = text.lastIndexOf(" ");
+	return space > 0 ? [[text.slice(space + 1), text.slice(0, space).trim()]] : [];
+}
+
 function googleMatchers(
 	originals: PersonMergeRecord["originals"],
 	data: Transfer,
@@ -280,12 +296,12 @@ function googleMatchers(
 		projectedContacts(originals, data);
 	const roles = projectedRoles(originals, data);
 	const names = [fields.name_local, fields.name_latin].flatMap((name) =>
-		name ? [splitStructuredName(name)] : [],
+		name ? legacyGoogleParts(name) : [],
 	);
 	for (const script of ["local", "latin"] as const) {
 		const family = fields[`family_${script}`];
 		const given = fields[`given_${script}`];
-		if (family && given) names.push([family, given, "", "", ""]);
+		if (family && given) names.push([family, given]);
 	}
 	function biography(value: string, noteLength?: number, summaryIds?: string[][]) {
 		if (summaryIds?.some((ids) => ids.some((id) => data.ids.has(id)))) return true;
@@ -310,14 +326,16 @@ function googleMatchers(
 	): string[] {
 		switch (key) {
 			case "names":
-				return Object.keys(row).filter((k) =>
-					k === "phoneticFamilyName"
-						? !!fields.name_reading && row[k] === fields.name_reading
-						: (k === "familyName" &&
-								(copiedScript(String(row[k]), fields.name_local, fields.name_latin, split) ||
-									names.some(([family]) => family === row[k]))) ||
-							(k === "givenName" && !!row[k] && names.some(([, given]) => given === row[k])),
-				);
+				return Object.keys(row).filter((k) => {
+					if (k === "phoneticFamilyName")
+						return !!fields.name_reading && row[k] === fields.name_reading;
+					if (k !== "familyName" && k !== "givenName") return false;
+					// The whole name moved from familyName to givenName. Both occur in saved rows.
+					return (
+						copiedScript(String(row[k]), fields.name_local, fields.name_latin, split) ||
+						names.some((parts) => parts[k === "familyName" ? 0 : 1] === row[k])
+					);
+				});
 			case "nicknames":
 				return fields.nickname && fields.nickname === row.value ? ["value"] : [];
 			case "biographies":

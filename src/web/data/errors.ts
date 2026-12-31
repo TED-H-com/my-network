@@ -87,10 +87,22 @@ export function errorText(
 		return t(`errors.research.${key}`);
 	}
 	switch (reason) {
+		case "signatures_unreadable":
+			return t("people.letter.unreadable");
 		case "qr_unavailable":
 			return t("people.noQr");
 		case "client_key_reused":
 			return t("people.creationConflict");
+		case "picture_changed":
+			return t("errors.pictureChanged");
+		case "no_provider":
+			return t("cards.manual");
+		case "wording_off":
+			return t("errors.wordingOff");
+		case "wording_changed":
+			return t("errors.wordingChanged");
+		case "scheduled_backups_changed":
+			return t("errors.scheduleChanged");
 		case "not_requested":
 			return t("cards.compare.consent");
 		case "destination_changed":
@@ -173,6 +185,8 @@ export function errorText(
 			return t("admin.walletShape");
 		case "scheduled_backup_consent":
 			return t("admin.scheduledAccept");
+		case "scheduled_backup_changed":
+			return t("admin.scheduledChanged");
 		case "scheduled_backup_busy":
 			return t("admin.scheduledBusy");
 		case "scheduled_backup_off":
@@ -187,6 +201,19 @@ export function errorText(
 			return t("admin.backupNewer");
 		case "backup_unknown_schema":
 			return t("admin.backupUnknown");
+		case "backup_entry_count":
+			if (typeof details.limit === "number")
+				return t("errors.backupEntries", { limit: details.limit });
+			break;
+		case "backup_row_size":
+			if (typeof limit === "number") return t("errors.backupRow", { limit: bytes(limit) });
+			break;
+		case "backup_picture_size":
+			if (typeof limit === "number") return t("errors.backupPicture", { limit: bytes(limit) });
+			break;
+		case "backup_manifest_size":
+			if (typeof limit === "number") return t("errors.backupManifest", { limit: bytes(limit) });
+			break;
 		case "backup_expanded_size":
 			if (typeof limit === "number") return t("admin.backupExpandedSize", { limit: bytes(limit) });
 			break;
@@ -227,6 +254,7 @@ export function errorText(
 			break;
 	}
 	if (code === "not_configured") {
+		if (details.feature === "followup_wording") return t("errors.wordingProvider");
 		if (details.feature === "ask") return t("people.unconfigured");
 		if (details.feature === "tag_suggestions") return t("errors.tagsManual");
 		const face = FACE_STATES.find((state) => state === details.faceModels);

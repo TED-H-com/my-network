@@ -1,9 +1,4 @@
-import {
-	type Bilingual,
-	displayText,
-	hasLatinLetters,
-	hasNonLatinScript,
-} from "../../shared/bilingual.ts";
+import { type Bilingual, displayText, hasLatinLetters } from "../../shared/bilingual.ts";
 import { bytesToBase64, textToBase64Url } from "../../shared/encoding.ts";
 import { notFound } from "../../shared/errors.ts";
 import {
@@ -83,9 +78,6 @@ const THAI_PATTERN = /\p{Script=Thai}/u;
 const ARABIC_PATTERN = /\p{Script=Arabic}/u;
 const CYRILLIC_PATTERN = /\p{Script=Cyrillic}/u;
 
-const CJK_TWO_TOKEN_NAME =
-	/^([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+)[ 　]+([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+)$/u;
-
 /**
  * Picks a BCP 47 language tag from the characters actually present in a local-script field,
  * without guessing Traditional vs Simplified Chinese when only Han characters appear.
@@ -109,45 +101,6 @@ type NameParts = [
 	suffix: string,
 ];
 
-/**
- * Splits a full name into vCard `N` components (`[family, given, additional, prefix, suffix]`).
- *
- * Rule:
- * - Single-line pure Latin names containing whitespace split at the last space (`Given ... Family`),
- *   so `"Mary Jane Watson"` -> `family = "Watson", given = "Mary Jane"`.
- * - CJK names split ONLY when the card itself separates exactly two CJK tokens with space or
- *   ideographic space (e.g. Japanese `"山田 太郎"` -> `family = "山田", given = "太郎"`).
- * - Unspaced CJK names (`"王大明"`, `"歐陽修"`) and mixed/multi-line names are never guessed:
- *   the whole string goes into the `family` slot so nothing is mangled or reordered.
- */
-export function splitStructuredName(fullName: string): NameParts {
-	if (fullName === "") return ["", "", "", "", ""];
-	if (/[\r\n]/.test(fullName)) return [fullName, "", "", "", ""];
-
-	const trimmed = fullName.trim();
-	if (trimmed === "") return [fullName, "", "", "", ""];
-
-	if (hasNonLatinScript(trimmed)) {
-		if (!hasLatinLetters(trimmed)) {
-			const cjkMatch = CJK_TWO_TOKEN_NAME.exec(trimmed);
-			if (cjkMatch?.[1] !== undefined && cjkMatch[2] !== undefined) {
-				return [cjkMatch[1], cjkMatch[2], "", "", ""];
-			}
-		}
-		return [fullName, "", "", "", ""];
-	}
-
-	const lastSpace = trimmed.lastIndexOf(" ");
-	if (lastSpace > 0 && lastSpace < trimmed.length - 1) {
-		const given = trimmed.slice(0, lastSpace).trim();
-		const family = trimmed.slice(lastSpace + 1).trim();
-		if (given !== "" && family !== "") {
-			return [family, given, "", "", ""];
-		}
-	}
-	return [fullName, "", "", "", ""];
-}
-
 type Script = keyof Bilingual;
 
 const scriptOrder = (prefer: Script): Script[] =>
@@ -163,7 +116,8 @@ export function sideBySide(value: Bilingual, prefer: Script): string {
 
 function scriptName({ name, familyName, givenName }: PersonDetail, script: Script): NameParts {
 	const parts = usableNameParts(name, familyName, givenName)[script];
-	return parts ? [parts.family, parts.given, "", "", ""] : splitStructuredName(name[script]);
+	// Without a matching pair, keep the printed name intact in the first N component.
+	return parts ? [parts.family, parts.given, "", "", ""] : [name[script], "", "", "", ""];
 }
 
 /**

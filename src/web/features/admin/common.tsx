@@ -9,8 +9,9 @@ import { useSubmission } from "../../data/submission.ts";
 import { unsentCount } from "../../data/uploads.ts";
 import { joinSentences, type TranslateFn, useT } from "../../i18n/index.tsx";
 import { useFocusOnChange } from "../../ui/focus.ts";
-import { Button, Card, ErrorState, Skeleton, useToast } from "../../ui/index.ts";
+import { Card, ErrorState, Skeleton, useToast } from "../../ui/index.ts";
 import type { ActionError } from "../../ui/recoveryFocus.tsx";
+import { LimitButton } from "../../ui/textLimits.tsx";
 
 function subscribe(listener: () => void) {
 	window.addEventListener("online", listener);
@@ -28,10 +29,10 @@ export function useStorage() {
 }
 
 /** Replace focus lost with the action button, but leave a user's new focus alone. */
-export function useResultHeading(result: unknown) {
+export function useResultHeading(result: unknown, ready = true) {
 	const heading = useRef<HTMLHeadingElement>(null);
 	useFocusOnChange(result, () =>
-		document.activeElement === document.body ? heading.current : null,
+		ready && document.activeElement === document.body ? heading.current : null,
 	);
 	return heading;
 }
@@ -179,7 +180,7 @@ export function Save({
 	const online = useOnline();
 	const t = useT();
 	return (
-		<Button
+		<LimitButton
 			className="sm:justify-self-start"
 			disabled={!online || disabled}
 			ref={ref}
@@ -187,7 +188,7 @@ export function Save({
 			onClick={onClick}
 		>
 			{label ?? t("admin.save")}
-		</Button>
+		</LimitButton>
 	);
 }
 
