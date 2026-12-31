@@ -575,7 +575,7 @@ GET 會在開始下載 ZIP 前，依圖片記錄的大小和清單的最大可�
 | POST | `/api/google/disconnect` | owner | 中斷 Google 帳戶連結並移除本機的更新權杖。 |
 | PUT | `/api/google/options` | owner | 依標籤選取聯絡人或納入所有使用中的聯絡人，並設定是否每天傳送。`base` 須包含[原本的選項](#設定)。 |
 | POST | `/api/google/import/preview` | owner | 將完整讀取未連結聯絡人的作業排入佇列，回傳作業 `id`（202）。 |
-| GET | `/api/google/import/preview` | owner | 讀取目前的 `previewId` 與 `contacts`，格式同檔案匯入，包含仍在使用中且可能重複的人選與組織比對結果。 |
+| GET | `/api/google/import/preview` | owner | 讀取目前的 `previewId` 與 `contacts`，格式同檔案匯入，包含仍在使用中且可能重複的人選與組織比對結果。若 Google 列出多個組織，匯入時會將公司聯絡方式放在個人聯絡方式中，該筆聯絡人會包含 `sharedWork: true`。 |
 | POST | `/api/google/import/apply` | owner | 傳入 `{previewId, decisions}`，選項同檔案匯入，未指定的項目略過。回傳作業 `id`（202）。 |
 | GET | `/api/google/import/jobs/:id` | owner | 讀取匯入作業的 `status`。若為 `done`，請先檢查 `cancelled`。預覽完成時會回傳 `count`，包括 0。匯入可能在產生 `report` 前就停止。若有報告，會列出截至停止時的結果，作業也會回傳 `saved`（新增與合併的總筆數）。報告中的 `notices` 列出資料已變更或已有連結的項次。`person_stopped` 表示合併後仍維持停止傳送。永久刪除會移除預覽候選人，已儲存的決定與報告項目改為 `personId: null, reason: "deleted"`。提交已刪除的合併對象會回傳 409 `google_import_stale`，排隊中尚未儲存的合併也會因相同原因失敗。 |
 | POST | `/api/google/receive` | owner | 接收已連結聯絡人的變更，交由擁有者確認。 |

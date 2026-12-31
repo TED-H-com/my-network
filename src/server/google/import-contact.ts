@@ -48,8 +48,12 @@ function birthday(row: Fields) {
 
 const contactFields = ["emailAddresses", "phoneNumbers", "addresses", "urls"] as const;
 type ContactField = (typeof contactFields)[number];
-type Source = { row: number; work: boolean; index: number };
-export type GoogleContact = ImportedContact & { sources: Record<ContactField, Source[]> };
+// work selects the draft list. sharedWork marks a Google work value kept on the person.
+type Source = { row: number; work: boolean; index: number; sharedWork?: true };
+export type GoogleContact = ImportedContact & {
+	sources: Record<ContactField, Source[]>;
+	sharedWork?: true;
+};
 
 export function googleContact(
 	remote: Remote,
@@ -78,7 +82,8 @@ export function googleContact(
 		draft.person.name = fullName(value(name, "unstructuredName") || value(name, "displayName"));
 	draft.person.reading = value(name, "phoneticFamilyName");
 	draft.person.nickname = value(rows("nicknames")[0] ?? {}, "value");
-	for (const org of rows("organizations")) {
+	const organizations = rows("organizations");
+	for (const org of organizations) {
 		addRole(contact, value(org, "name"), value(org, "department"), value(org, "title"));
 	}
 	contact.roles = draft.identities.map(() => roleHistory());
@@ -106,9 +111,18 @@ export function googleContact(
 						)
 					: detail(item.kind, item.value, item.label, item.extension);
 			if (!point.value.trim() && !point.valueLatin.trim()) continue;
-			const role = work && draft.identities[0];
+			const sharedWork = work && organizations.length > 1;
+			const role = work && !sharedWork && draft.identities[0];
 			const list = role ? role.contacts : draft.sharedContacts;
-			contact.sources[key].push({ row: index, work: !!role, index: list.length });
+			const source: Source = { row: index, work: !!role, index: list.length };
+			if (sharedWork) {
+				// A custom work type may have a Google-localized display label.
+				// Preserve the supplied type when we have no translation of our own.
+				point.label ||= value(row, "type");
+				source.sharedWork = true;
+				contact.sharedWork = true;
+			}
+			contact.sources[key].push(source);
 			list.push(point);
 		}
 	}
@@ -162,10 +176,11 @@ function contactAgreement(
 	const remote = pool(key, current, region);
 	// Reserve converted points before looking for normalized matches. A
 	// retained local number can share a value with an imported work number.
+	const sharedWorkIds: string[] = [];
 	const paired = mine.map((row, i) => {
 		const saved = details.get(ids[i] ?? "");
 		if (!saved) return undefined;
-		for (const { row: index, work, index: position } of contact.sources[key]) {
+		for (const { row: index, work, index: position, sharedWork } of contact.sources[key]) {
 			const original = current[index];
 			if (!original || !remote.available.has(original) || work !== !!saved.identityId) continue;
 			const point = (work ? draft.identities[0]?.contacts : draft.sharedContacts)?.[position];
@@ -181,6 +196,7 @@ function contactAgreement(
 				(point.extension && point.extension !== saved.extension)
 			)
 				continue;
+			if (sharedWork) sharedWorkIds.push(saved.id);
 			remote.available.delete(original);
 			return original;
 		}
@@ -194,7 +210,10 @@ function contactAgreement(
 		carried[i] = parts(key, found);
 		agreed.push(paired[i] || same(key, found, row) ? row : carried[i]);
 	}
-	return equal(agreed, mine) ? { key, carried } : { key, carried, resend: agreed };
+	const change: BaselineChange = { key, carried };
+	if (sharedWorkIds.length) change.sharedWorkIds = sharedWorkIds;
+	if (!equal(agreed, mine)) change.resend = agreed;
+	return change;
 }
 
 export function importBaseline(
