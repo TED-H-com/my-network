@@ -48,9 +48,9 @@
             "names": {
               "mine": [
                 {
-                  "givenName": "",
+                  "givenName": "River",
                   "middleName": "",
-                  "familyName": "River",
+                  "familyName": "",
                   "phoneticFamilyName": "",
                   "honorificPrefix": "",
                   "honorificSuffix": ""
@@ -61,9 +61,9 @@
               "language": "zh-TW",
               "google": [
                 {
-                  "givenName": "",
+                  "givenName": "River",
                   "middleName": "",
-                  "familyName": "River",
+                  "familyName": "",
                   "phoneticFamilyName": "",
                   "honorificPrefix": "",
                   "honorificSuffix": ""
@@ -160,9 +160,9 @@
             "names": {
               "mine": [
                 {
-                  "givenName": "",
+                  "givenName": "Pine",
                   "middleName": "",
-                  "familyName": "Pine",
+                  "familyName": "",
                   "phoneticFamilyName": "",
                   "honorificPrefix": "",
                   "honorificSuffix": ""
@@ -173,9 +173,9 @@
               "language": "zh-TW",
               "google": [
                 {
-                  "givenName": "",
+                  "givenName": "Pine",
                   "middleName": "",
-                  "familyName": "Pine",
+                  "familyName": "",
                   "phoneticFamilyName": "",
                   "honorificPrefix": "",
                   "honorificSuffix": ""
@@ -278,9 +278,9 @@
             "names": {
               "mine": [
                 {
-                  "givenName": "",
+                  "givenName": "River",
                   "middleName": "",
-                  "familyName": "River",
+                  "familyName": "",
                   "phoneticFamilyName": "",
                   "honorificPrefix": "",
                   "honorificSuffix": ""
@@ -291,9 +291,9 @@
               "language": "zh-TW",
               "google": [
                 {
-                  "givenName": "",
+                  "givenName": "River",
                   "middleName": "",
-                  "familyName": "River",
+                  "familyName": "",
                   "phoneticFamilyName": "",
                   "honorificPrefix": "",
                   "honorificSuffix": ""
@@ -391,9 +391,9 @@
             "names": {
               "mine": [
                 {
-                  "givenName": "",
+                  "givenName": "Pine",
                   "middleName": "",
-                  "familyName": "Pine",
+                  "familyName": "",
                   "phoneticFamilyName": "",
                   "honorificPrefix": "",
                   "honorificSuffix": ""
@@ -404,9 +404,9 @@
               "language": "zh-TW",
               "google": [
                 {
-                  "givenName": "",
+                  "givenName": "Pine",
                   "middleName": "",
-                  "familyName": "Pine",
+                  "familyName": "",
                   "phoneticFamilyName": "",
                   "honorificPrefix": "",
                   "honorificSuffix": ""
@@ -509,7 +509,7 @@
             "hash": "verified",
             "deferred": false,
             "google": {
-              "name": { "entries": [{ "familyName": "Pine" }] },
+              "name": { "entries": [{ "givenName": "Pine" }] },
               "nickname": { "entries": [{ "value": "Oriole" }] }
             },
             "contributors": ["id0", "id5"]
@@ -528,9 +528,9 @@
             "names": {
               "mine": [
                 {
-                  "givenName": "",
+                  "givenName": "River",
                   "middleName": "",
-                  "familyName": "River",
+                  "familyName": "",
                   "phoneticFamilyName": "",
                   "honorificPrefix": "",
                   "honorificSuffix": ""
@@ -541,9 +541,9 @@
               "language": "zh-TW",
               "google": [
                 {
-                  "givenName": "",
+                  "givenName": "River",
                   "middleName": "",
-                  "familyName": "River",
+                  "familyName": "",
                   "phoneticFamilyName": "",
                   "honorificPrefix": "",
                   "honorificSuffix": ""
@@ -641,9 +641,9 @@
             "names": {
               "mine": [
                 {
-                  "givenName": "",
+                  "givenName": "Pine",
                   "middleName": "",
-                  "familyName": "Pine",
+                  "familyName": "",
                   "phoneticFamilyName": "",
                   "honorificPrefix": "",
                   "honorificSuffix": ""
@@ -654,9 +654,9 @@
               "language": "zh-TW",
               "google": [
                 {
-                  "givenName": "",
+                  "givenName": "Pine",
                   "middleName": "",
-                  "familyName": "Pine",
+                  "familyName": "",
                   "phoneticFamilyName": "",
                   "honorificPrefix": "",
                   "honorificSuffix": ""
@@ -775,9 +775,9 @@
             "names": {
               "mine": [
                 {
-                  "givenName": "",
+                  "givenName": "River",
                   "middleName": "",
-                  "familyName": "River",
+                  "familyName": "",
                   "phoneticFamilyName": "",
                   "honorificPrefix": "",
                   "honorificSuffix": ""
@@ -788,9 +788,9 @@
               "language": "zh-TW",
               "google": [
                 {
-                  "givenName": "",
+                  "givenName": "River",
                   "middleName": "",
-                  "familyName": "River",
+                  "familyName": "",
                   "phoneticFamilyName": "",
                   "honorificPrefix": "",
                   "honorificSuffix": ""
