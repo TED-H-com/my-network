@@ -550,7 +550,7 @@ describe("saved card comparisons", () => {
 		async (outcome) => {
 			const id = await capture();
 			await saveCardDraft(ctx, id, saved);
-			await reprocessCard(ctx, id, { replaceDraft: true });
+			await reprocessCard(ctx, id, { replaceDraft: true, base: saved });
 			if (outcome === "revoked") await reprocessCard(ctx, id, { replaceDraft: false });
 			const rejected = outcome === "refused";
 			const value = rejected ? { ...answer, otherText: ["字".repeat(1001)] } : answer;
@@ -626,7 +626,7 @@ describe("saved card comparisons", () => {
 		await refused("late", false, true);
 		const previous = await content();
 		control.enqueue({ value: raw });
-		await reprocessCard(ctx, id, { replaceDraft: true });
+		await reprocessCard(ctx, id, { replaceDraft: true, base: saved });
 		await drain();
 		expect(await content()).toEqual(previous);
 		expect((await detail()).draft).toEqual(saved);

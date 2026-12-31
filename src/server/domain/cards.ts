@@ -71,6 +71,7 @@ import {
 	type StoredPhoto,
 	storePhotoBlobs,
 } from "./faces.ts";
+import { UNFINISHED_READINGS } from "./lifecycle.ts";
 import { loadPersonSummaries, refreshPersonSearch, selectFaces, toFace } from "./people-read.ts";
 import { askReviewItem, closeReviewItems } from "./review.ts";
 import { defaultRegion, getAiSettingsView, readSetting } from "./settings.ts";
@@ -789,6 +790,10 @@ async function resetDraftValue(
 		: { source: "none", json: JSON.stringify(emptyDraft()) };
 }
 
+// An ordinary reset can precede the read job itself (e.g. during a retake). Keep that
+// choice on the card until this reading settles. The empty string is never a version hash.
+export const RESET_DURING_READ = "";
+
 export async function resetCardDraft(
 	ctx: Ctx,
 	cardId: string,
@@ -804,7 +809,10 @@ export async function resetCardDraft(
 				draft_json: json,
 				search_text: cardSearchText({ ...card, draft_json: json }, await defaultRegion(tx)),
 				draft_source: source,
-				replace_draft_hash: null,
+				replace_draft_hash:
+					card.import_draft_json === null && UNFINISHED_READINGS.includes(card.extraction_status)
+						? RESET_DURING_READ
+						: null,
 				updated_at: at,
 			})
 			.where("id", "=", cardId)
@@ -1253,18 +1261,16 @@ export async function reprocessCard(
 				});
 			}
 			permission.import_destination_json = JSON.stringify(destination.data);
-			if (options.replaceDraft) {
-				const base = JSON.stringify(options.base && cardDraftSchema.parse(options.base));
-				if (base !== JSON.stringify(draftOf(card)))
-					throw new AppError("conflict", "The draft changed.", {
-						details: { reason: "draft_changed" },
-					});
-				if (card.extraction_status !== "not_requested" && card.draft_source === "owner")
-					permission.replace_draft_hash = sha256Hex(Buffer.from(base));
-			}
-		} else if (options.replaceDraft && card.draft_source === "owner") {
-			// Keep the owner source through preparation. Only a successful reading may replace it.
-			permission.replace_draft_hash = sha256Hex(Buffer.from(JSON.stringify(draftOf(card))));
+		}
+		if (options.replaceDraft) {
+			const base = JSON.stringify(options.base && cardDraftSchema.parse(options.base));
+			if (base !== JSON.stringify(draftOf(card)))
+				throw new AppError("conflict", "The draft changed.", {
+					details: { reason: "draft_changed" },
+				});
+			// The first approved reading of supplied fields always keeps the draft.
+			if (card.extraction_status !== "not_requested" && card.draft_source === "owner")
+				permission.replace_draft_hash = sha256Hex(Buffer.from(base));
 		}
 		const unprepared = await tx
 			.selectFrom("card_image")

@@ -43,6 +43,62 @@ for (const language of LANGUAGES) {
 	const button = (page: Page, label: string) =>
 		page.getByRole("button", { name: label, exact: true });
 
+	test(`sends the displayed ordinary draft when another device saves after the check in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		await setUiLanguage(page, language);
+		const { api, mock } = installation;
+		mock.control.enqueue({ value: emptyExtraction() });
+		const path = await capture(installation);
+		const url = `/api${path}`;
+		await page.goto(path);
+		await expect(page.getByText(en ? "Card read" : "辨識完成", { exact: true })).toBeVisible({
+			timeout: 20000,
+		});
+		const field = page.getByRole("group", { name, exact: true }).getByLabel(local, { exact: true });
+		await field.fill("紙測試");
+		await button(page, save).click();
+		const again = button(page, en ? "Read again" : "重新辨識");
+		await expect(again).toBeEnabled();
+		const { draft: base } = cardDetailSchema.parse(await (await api.get(url)).json());
+		expect(base.person.name.local).toBe("紙測試");
+		const newer = structuredClone(base);
+		newer.person.name.local = "紙測試乙";
+		await page.route(
+			`**${url}/reprocess`,
+			async (route) => {
+				// The browser has already checked the card. Commit the correction before the POST lands.
+				const saved = await api.put(`${url}/draft`, { data: { draft: newer, base } });
+				expect(saved.status()).toBe(200);
+				await route.continue();
+			},
+			{ times: 1 },
+		);
+		await page
+			.getByRole("checkbox", {
+				name: en ? "Replace the edited draft with the new reading" : "以新結果取代編輯過的草稿",
+			})
+			.check();
+		await again.press("Enter");
+		const response = page.waitForResponse((r) => r.url().endsWith(`${url}/reprocess`));
+		await page
+			.getByRole("dialog")
+			.getByRole("button", { name: en ? "Confirm" : "確認", exact: true })
+			.press("Enter");
+		const rejected = await response;
+		expect(rejected.request().postDataJSON()).toEqual({ replaceDraft: true, base });
+		expect(rejected.status()).toBe(409);
+		expect(await rejected.json()).toMatchObject({
+			error: { details: { reason: "draft_changed" } },
+		});
+		await expect(page.getByText(en ? /The card changed/ : /名片已有變更/).first()).toBeVisible();
+		await expect(button(page, en ? "Load latest version" : "載入最新版本")).toBeEnabled();
+		expect((await (await api.get(url)).json()).draft).toEqual(newer);
+		expect(mock.control.requests).toHaveLength(1);
+		await expectNoHorizontalOverflow(page);
+	});
+
 	test(`refuses whole first, repeat and comparison readings in ${language}`, async ({
 		page,
 		installation,
@@ -114,11 +170,13 @@ for (const language of LANGUAGES) {
 		expect((await api.put(`/api${path}/draft`, { data: { draft: owner } })).ok()).toBe(true);
 		await page.reload();
 		before = await content();
+		const retry = page.waitForRequest((r) => r.url().endsWith(`/api${path}/reprocess`));
 		await again.press("Enter");
 		await page
 			.getByRole("dialog")
 			.getByRole("button", { name: en ? "Confirm" : "確認", exact: true })
 			.press("Enter");
+		expect((await retry).postDataJSON()).toEqual({ replaceDraft: false });
 		await expect(failure(list)).toBeVisible();
 		await expect(again).toBeEnabled();
 		expect(await content()).toBe(before);
