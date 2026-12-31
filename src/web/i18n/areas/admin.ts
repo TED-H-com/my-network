@@ -87,6 +87,10 @@ export const adminZh = {
 	regionTitle: "語言與地區",
 	appearance: "外觀",
 	appearanceOptions: {
+		resume: "重新開啟時回到上次的畫面",
+		remember:
+			"只在這個瀏覽器保留 24 小時，記住你上次開啟的畫面和紀錄、清單的篩選與排序方式，以及清單最上方的項目。不會儲存姓名、備註、搜尋文字或圖片。登出或關閉此功能時就會清除。",
+		blocked: "這個瀏覽器不允許儲存，無法記住上次的畫面。",
 		theme: "主題",
 		light: "淺色",
 		dark: "深色",
@@ -567,6 +571,10 @@ export const adminEn = {
 	regionTitle: "Language & region",
 	appearance: "Appearance",
 	appearanceOptions: {
+		resume: "Reopen where I left off",
+		remember:
+			"For 24 hours, this browser alone remembers the last screen and record you opened, the list filter and sort order, and which item was at the top. It never saves names, notes, search text or pictures here. Signing out or turning this off clears the record.",
+		blocked: "This browser does not allow storage, so it cannot remember where you left off.",
 		theme: "Theme",
 		light: "Light",
 		dark: "Dark",

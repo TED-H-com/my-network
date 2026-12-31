@@ -1033,6 +1033,7 @@ length, startup stops with an error.
 ## Accessibility
 
 In **Settings → Appearance**, each browser can use a light, dark or system theme and standard, large or extra large text relative to the browser’s default text size.
+If you turn on **Reopen where I left off**, this browser alone keeps the last screen, record ID, list filter, sort order and top item ID for 24 hours, without names, notes, search text or pictures, and clears them when you sign out or turn it off.
 
 The web app aims at WCAG 2.2 AA. Playwright checks it on every push to main and every pull request, in Chromium on a
 390 × 844 phone and a 1440 × 900 desktop, in Traditional Chinese and English (`test/e2e/a11y-*.spec.ts` and

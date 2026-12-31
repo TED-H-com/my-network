@@ -5,6 +5,7 @@ import { Link, useLocation, useSearch } from "wouter";
 import { blobUrl, CARD_FILTERS, type CardSummary, type CardsQuery } from "../../shared/api.ts";
 import { isEmptyBilingual } from "../../shared/bilingual.ts";
 import { usePageHeader } from "../app/PageHeader.tsx";
+import { useListPlace } from "../app/ResumePlace.tsx";
 import { cardsApi } from "../data/cards.ts";
 import { errorText } from "../data/errors.ts";
 import { queryKeys } from "../data/keys.ts";
@@ -117,7 +118,7 @@ function Tile({ card, filter }: { card: CardSummary; filter: CardsQuery["status"
 		archived: "neutral",
 	} as const;
 	return (
-		<li className="min-w-0">
+		<li data-place-id={card.id} className="min-w-0">
 			<Link
 				className="flex flex-col h-full rounded-2xl border border-hairline overflow-hidden hover:border-brand-500 wrap-anywhere"
 				href={wallCardUrl(card.id, filter)}
@@ -168,6 +169,7 @@ export function CardWall() {
 		initialPageParam: null as string | null,
 		getNextPageParam: (page) => page.nextCursor,
 	});
+	useListPlace(cards, cards.data?.pages.length);
 	const items = cards.data?.pages.flatMap((page) => page.items);
 	return (
 		<div className="grid gap-4">

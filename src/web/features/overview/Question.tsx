@@ -365,6 +365,7 @@ export function Question({
 	return (
 		<Card
 			as="article"
+			data-place-id={item.id}
 			id={`review-${item.id}`}
 			className={highlighted ? "space-y-3 ring-2 ring-brand-500" : "space-y-3"}
 			padding="sm"
