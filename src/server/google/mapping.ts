@@ -389,7 +389,6 @@ export type BaselineChange = {
 	kept?: Kept;
 	keptPastJob?: true;
 };
-export type Attempt = { fields: Fields; changed: BaselineChange[] };
 
 function previousNoteWrite(value: unknown) {
 	const prior = readAgreement("biographies", value);
@@ -541,7 +540,6 @@ export function compare(
 	groups: ManagedGroups,
 	previous: string,
 	region: CountryCode,
-	attempted?: Attempt,
 ) {
 	const saved = readBaseline(previous);
 	const mine = projection(mapped, groups);
@@ -569,13 +567,6 @@ export function compare(
 			(key !== "memberships" || equal(before.tagIds, mapped.tagIds))
 		)
 			continue;
-		// Once the exact write is confirmed, its agreement is authoritative.
-		// The new rendering may no longer match the old Google identity.
-		const sent = attempted?.changed.find((change) => change.key === key);
-		if (sent && equal(current, attempted?.fields[key])) {
-			changed.push(sent);
-			continue;
-		}
 		const advance: BaselineChange = { key };
 		changed.push(advance);
 

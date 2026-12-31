@@ -1222,7 +1222,7 @@ it("discards the merged conflict after undo takes over an expired Google read", 
 	});
 	expect(requestsSince(start)).toEqual(readRequests);
 	expect(await reviewText()).not.toContain("S secret note");
-	expect(await send()).toMatchObject({ conflicts: 0, updated: 0 });
+	expect(await send()).toMatchObject({ conflicts: 1, updated: 0 });
 	expect(await reviewText()).not.toContain("S secret note");
 });
 
@@ -1420,11 +1420,12 @@ it.each([false, true])(
 			return;
 		}
 
-		expect(await sendWithLog(true)).toMatchObject({ conflicts: 0 });
+		expect(await sendWithLog(false)).toMatchObject({ conflicts: 1 });
 		expect(control.google.contacts.get(resourceName)?.phoneNumbers).toEqual([
 			mobileRow(replacement),
+			mobileRow(sourceNumber),
 		]);
-		expect(await receive()).toMatchObject({ changed: 1 });
+		expect(await receive()).toMatchObject({ changed: 0 });
 		expect(await reviewText()).toContain(keeperNumber);
 		expect(await reviewText()).toContain(replacement);
 	},
@@ -1470,9 +1471,11 @@ it.each([false, true])(
 			expect(await receive()).toMatchObject({ changed: 0 });
 			return;
 		}
-		expect(await sendWithLog(true)).toMatchObject({ conflicts: 0 });
-		expect(control.google.contacts.get(resourceName)?.phoneNumbers).toEqual([]);
-		expect(await receive()).toMatchObject({ changed: 1 });
+		expect(await sendWithLog(false)).toMatchObject({ conflicts: 1 });
+		expect(control.google.contacts.get(resourceName)?.phoneNumbers).toEqual([
+			mobileRow(sourceNumber),
+		]);
+		expect(await receive()).toMatchObject({ changed: 0 });
 		expect(await reviewText()).toContain(keeperNumber);
 	},
 );
@@ -1660,7 +1663,7 @@ it.each([false, true])(
 				await ctx.db.selectFrom("review_item").select("id").where("id", "=", row.id).execute(),
 			).toEqual([]);
 		expect((await link(personId)).baseline_json).toBe(original.baseline_json);
-		expect(await send()).toMatchObject({ conflicts: 0 });
+		expect(await send()).toMatchObject({ conflicts: 1 });
 		expect(control.google.contacts.get(resourceName)?.organizations).toEqual([]);
 	},
 );
@@ -1697,12 +1700,13 @@ it.each([false, true])(
 			...(await readSetting(ctx.db, "preferences")),
 			language: "en",
 		});
-		expect(await send()).toMatchObject({ conflicts: 0 });
+		expect(await send()).toMatchObject({ conflicts: 1 });
 		expect(control.google.contacts.get(resourceName)?.addresses).toEqual([
 			address("台中"),
 			address("Taipei"),
+			address("新竹"),
 		]);
-		expect(await receive()).toMatchObject({ changed: 1 });
+		expect(await receive()).toMatchObject({ changed: 0 });
 		expect(await reviewText()).toContain("台北");
 	},
 );
@@ -1729,7 +1733,7 @@ it.each([false, true])(
 		control.google.edit(resourceName, { organizations: [] });
 		await retireSource(source, erase);
 		expect((await link(personId)).baseline_json).toBe(original.baseline_json);
-		expect(await sendWithLog(false)).toMatchObject({ conflicts: 0 });
+		expect(await sendWithLog(false)).toMatchObject({ conflicts: 1 });
 		expect(control.google.contacts.get(resourceName)?.organizations).toEqual([]);
 	},
 );

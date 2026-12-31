@@ -43,7 +43,6 @@ import {
 	reconcileGoogleLinks,
 } from "./links.ts";
 import {
-	type Attempt,
 	type BaselineChange,
 	baseline,
 	compare,
@@ -211,8 +210,7 @@ async function writeUpdates({ db }: AppContext, api: Api, ready: Update[]) {
 	}
 }
 
-type Ready = Update & Attempt;
-type Tried = Attempt & { etag: string };
+type Ready = Update & { changed: BaselineChange[] };
 type Outcome = "conflicts" | "updated" | "unchanged" | "skipped" | "failed";
 
 function confirmation(
@@ -285,8 +283,23 @@ interface UpdateRound {
 	merged: MergedLink[];
 	groups: ManagedGroups;
 	region: Awaited<ReturnType<typeof defaultRegion>>;
-	attempted: Map<string, Tried>;
+	attempted: Map<string, string>;
 	writesLeft: number;
+}
+
+// An outgoing conflict already previews the incoming edits in its fields.
+// If other Google changes need a decision, show the full Receive preview.
+function pendingReview(
+	mapped: Mapped,
+	remote: Remote,
+	groups: ManagedGroups,
+	plan: ReturnType<typeof compare>,
+) {
+	const { previous, region, conflicts } = plan;
+	const incoming = incomingChanges(mapped, remote, groups, previous, region);
+	return incoming.changes.some(({ key }) => !conflicts.includes(key))
+		? incomingPlan(mapped, remote, groups, previous, region, incoming)
+		: undefined;
 }
 
 function planContact(
@@ -301,14 +314,12 @@ function planContact(
 		question?.kind === "google_conflict" ? reviewPayload(question, "google_conflict") : undefined;
 	const deferred = shown?.deferred;
 	if (deferred && link.resource_name === remote.resourceName) return "skipped";
-	const plan = compare(
-		mapped,
-		remote,
-		groups,
-		link.baseline_json,
-		region,
-		deferred ? undefined : previous,
-	);
+	const plan = compare(mapped, remote, groups, link.baseline_json, region);
+	const incoming = pendingReview(mapped, remote, groups, plan);
+	if (incoming) {
+		batch.receive(mapped.id, incoming.update, { ...incoming.payload, deferred: !!deferred });
+		return deferred ? "skipped" : "conflicts";
+	}
 	const { changed, conflicts, writes } = plan;
 	if (conflicts.length) {
 		const preview = reviewData(mapped, remote, groups, plan);
@@ -326,7 +337,7 @@ function planContact(
 		else batch.unchanged.push(link);
 		return changed.length ? "updated" : "unchanged";
 	}
-	if (previous?.etag === remote.etag || writesLeft === 0) {
+	if (previous === remote.etag || writesLeft === 0) {
 		batch.failed.push(mapped.id);
 		return "failed";
 	}
@@ -504,7 +515,7 @@ async function updateBatch(
 	// and an etag race go through exactly the same comparison as a fresh send.
 	let pending = items;
 	let writesLeft = 2;
-	const attempted: Map<string, Tried> = new Map();
+	const attempted: Map<string, string> = new Map();
 	while (pending.length) {
 		const ready = await prepareUpdates(
 			ctx,
@@ -524,12 +535,7 @@ async function updateBatch(
 			const saved = updated?.[index];
 			if (saved?.resourceName !== item.remote.resourceName) {
 				pending.push(item);
-				if (updated)
-					attempted.set(item.mapped.id, {
-						etag: item.remote.etag,
-						fields: item.fields,
-						changed: item.changed,
-					});
+				if (updated) attempted.set(item.mapped.id, item.remote.etag);
 			} else {
 				confirmed.push({ item, saved: confirmation(item, saved, groups, item.changed) });
 			}
@@ -1186,18 +1192,17 @@ async function reviewMissingContact({
 	if (payload.received || answer.decision === "take_google") throw stale;
 }
 
-function checkReview(review: ContactReview, copy: Remote, attempted?: Attempt) {
+function checkReview(review: ContactReview, copy: Remote) {
 	const { payload, mapped, groups, link, region } = review;
 	if (payload.received) return incomingPlan(mapped, copy, groups, link.baseline_json, region);
-	const plan = compare(
-		knownTags(mapped, groups),
-		copy,
-		groups,
-		link.baseline_json,
-		region,
-		attempted,
+	const plan = compare(knownTags(mapped, groups), copy, groups, link.baseline_json, region);
+	return (
+		pendingReview(mapped, copy, groups, plan) ?? {
+			plan,
+			payload: reviewData(mapped, copy, groups, plan),
+			update: false,
+		}
 	);
-	return { plan, payload: reviewData(mapped, copy, groups, plan), update: false };
 }
 
 type ReviewPlan = ReturnType<typeof checkReview>;
@@ -1313,13 +1318,11 @@ async function sendReviewChanges(review: ContactReview, remote: Remote) {
 	review.copies = await readLinkedContacts(ctx.db, api, [link.resource_name]);
 	const latest = review.copies.get(link.resource_name);
 	if (!latest) return reviewMissingContact(review);
-	const now = checkReview(review, latest, {
-		fields,
-		changed: plan.changed.filter(({ key }) => conflicts.includes(key)),
-	});
+	const now = checkReview(review, latest);
 	if (
 		latest.resourceName !== link.resource_name ||
-		(payload.received
+		now.plan.conflicts.some((key) => !conflicts.includes(key)) ||
+		("changes" in now
 			? conflicts.some((key) => !isDeepStrictEqual(latest.fields[key] ?? [], fields[key]))
 			: conflicts.some((key) => now.plan.writes.has(key)))
 	)

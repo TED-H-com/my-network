@@ -642,8 +642,8 @@ This includes bilingual names, readings, nicknames, organization, department, ti
 current numbers with extensions, emails, verbatim addresses, websites, all
 labels and notes (including other roles, accounts and follow-ups). No other records, photos, scans or private
 vCard metadata are sent. The first send creates contacts for selected people without links, including CSV imports. Later sends
-update only entries edited here and keep entries added in Google. Sending leaves Google changes you have not
-reviewed for the next receive, even when you send another change to the same field.
+update only entries edited here and keep entries added in Google. If Google has changes you have not
+reviewed, sending pauses for that person and asks you to review the changes.
 Changing the export language updates
 only entries that still match what My Network sent. It leaves Google edits and versions you kept alone.
 

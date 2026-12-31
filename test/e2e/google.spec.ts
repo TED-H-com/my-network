@@ -2,6 +2,7 @@ import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { openSqlite } from "../../src/server/db/connect.ts";
 import { googleDeleteKey } from "../../src/server/domain/merge.ts";
+import { editFromDetail } from "../../src/shared/edit.ts";
 import { personDetailSchema, tagSchema } from "../../src/shared/model.ts";
 import { contact, identity, person } from "../helpers/people.ts";
 import { expect, test } from "./support/fixtures.ts";
@@ -148,6 +149,19 @@ test("reviews just the differing Google subfields and a deleted contact in both 
 	await expect(section.getByText(/新增 1 · 更新 0/)).toBeVisible();
 	const resource = [...mock.control.google.contacts.keys()][0];
 	if (!resource) throw new Error("Expected a Google contact");
+	// An independent Google edit now appears in Review on Send, before any Receive.
+	mock.control.google.edit(resource, { phoneNumbers: [{ value: "555-0111" }] });
+	await button("立即傳送").click();
+	await section.getByRole("link", { name: /查看 Google 待確認項目/ }).click();
+	await expect(page.getByRole("heading", { name: "Google 聯絡人有變更" })).toBeVisible();
+	await expect(page.getByText(/555-0111/).first()).toBeVisible();
+	await expectNoHorizontalOverflow(page);
+	await button("採用 Google 的變更").click();
+	await expect(button("採用 Google 的變更")).toHaveCount(0);
+	const saved = personDetailSchema.parse(await (await api.get(`/api/people/${first.id}`)).json());
+	expect(saved.contacts).toMatchObject([{ value: "555-0111" }]);
+
+	await page.goto("/settings?section=google");
 	mock.control.google.edit(resource, {
 		names: [
 			{
@@ -157,12 +171,11 @@ test("reviews just the differing Google subfields and a deleted contact in both 
 			},
 		],
 		biographies: [{ value: "Google edit" }],
-		phoneNumbers: [{ value: "555-0111" }],
 	});
 	const response = await api.put(`/api/people/${first.id}`, {
 		data: {
-			edit: { ...edit, reading: "Local reading", note: "My edit" },
-			baseUpdatedAt: first.updatedAt,
+			edit: { ...editFromDetail(saved), reading: "Local reading", note: "My edit" },
+			baseUpdatedAt: saved.updatedAt,
 		},
 	});
 	expect(response.status(), await response.text()).toBe(200);

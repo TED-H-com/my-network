@@ -223,6 +223,8 @@ it("reopens a dismissed Google question on undo when a send has only stamped the
 	const keeper = await add();
 	await bulkTag(ctx, [keeper], tag, "add", "owner");
 	await merge(keeper, source);
+	// Google reverted the nickname, so the tag can go out.
+	control.google.edit((await link(keeper)).resource_name, { nicknames: [] });
 	const inherited = await link(keeper);
 	await heldSend(update, async () => {
 		expect(await link(keeper)).toEqual({

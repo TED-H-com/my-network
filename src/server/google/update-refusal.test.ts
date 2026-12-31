@@ -59,7 +59,7 @@ it.each([failedPrecondition, { status: 409 }, { status: 412 }])(
 	},
 );
 
-it("merges a concurrent Google phone edit and retries the other contacts after a refusal", async () => {
+it("asks about a concurrent Google phone edit and retries the other contacts after a refusal", async () => {
 	const { control, ctx } = fixture();
 	const { google } = control;
 	const { resource_name } = await ctx.db
@@ -74,9 +74,11 @@ it("merges a concurrent Google phone edit and retries the other contacts after a
 	const phoneNumbers = [{ value: "555-0123" }];
 	google.edit(resource_name, { phoneNumbers });
 	control.enqueue({}, {}, { value: { responses } }, failedPrecondition);
-	await expectUpdated(400);
+	expect(await send()).toMatchObject({ updated: 2, conflicts: 1, failed: 0, unchanged: 0 });
+	expect(updateStatuses()).toEqual([400, 200]);
+	expect(google.contacts.get(resource_name)?.biographies).toEqual([]);
 	expect(google.contacts.get(resource_name)?.phoneNumbers).toEqual(phoneNumbers);
-	expect((await googleStatus(ctx)).conflicts).toBe(0);
+	expect((await googleStatus(ctx)).conflicts).toBe(1);
 });
 
 it("marks all three contacts failed after two refused updates", async () => {

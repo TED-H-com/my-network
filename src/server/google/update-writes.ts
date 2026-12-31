@@ -190,6 +190,7 @@ export class UpdateWrites {
 	readonly unchanged: GoogleLinkTable[] = [];
 	readonly failed: string[] = [];
 	readonly conflicts: string[] = [];
+	readonly incoming: string[] = [];
 	readonly deleted: string[] = [];
 	readonly shared: string[] = [];
 	readonly questions: ReviewItemTable[] = [];
@@ -198,7 +199,9 @@ export class UpdateWrites {
 		this.at = at;
 	}
 
-	open(item: NewReviewItem<"google_conflict" | "google_deleted" | "google_merged">) {
+	open(
+		item: NewReviewItem<"google_update" | "google_conflict" | "google_deleted" | "google_merged">,
+	) {
 		this.questions.push({
 			id: newId(),
 			kind: item.kind,
@@ -210,6 +213,19 @@ export class UpdateWrites {
 			resolution_json: null,
 			created_at: this.at,
 			resolved_at: null,
+		});
+	}
+
+	receive(personId: string, update: boolean, payload: ReviewPayloads["google_conflict"]) {
+		// A read alone cannot clear an earlier send error or advance the link.
+		this.incoming.push(personId);
+		this.open({
+			kind: update ? "google_update" : "google_conflict",
+			subjectKey: update
+				? reviewSubject.googleUpdate(personId)
+				: reviewSubject.googleConflict(personId),
+			personId,
+			payload,
 		});
 	}
 
@@ -293,6 +309,7 @@ export class UpdateWrites {
 		}
 		for (const [ids, kind] of [
 			[this.conflicts, "google_deleted"],
+			[this.incoming, GOOGLE_CONTACT_REVIEW_KINDS],
 			[this.deleted, "google_conflict"],
 			// A rename can reveal a second owner outside this send, kept out by an
 			// incoming update. Only the ownership question applies to it now.

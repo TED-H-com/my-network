@@ -93,11 +93,14 @@ it("batches renames and 200 questions, preserving open dates and reopening resol
 	advance(1000);
 	expect(await send()).toMatchObject({ conflicts: 200, failed: 0 });
 	expect(await questions()).toEqual(original);
-	await ctx.db.updateTable("person").set({ note: "" }).execute();
-	expect(await send()).toMatchObject({ unchanged: 100, conflicts: 100, failed: 0 });
+	// Matching edits still resolve without a write. A local revert alone now asks about the remote note.
+	await ctx.db.updateTable("person").set({ note: "Remote edit" }).execute();
+	expect(await send()).toMatchObject({ updated: 100, conflicts: 100, failed: 0 });
 	const closed = await questions();
 	expect(closed.filter((row) => row.status === "resolved")).toHaveLength(100);
 	advance(1000);
+	for (const name of google.contacts.keys())
+		google.edit(name, { biographies: [{ value: "New remote edit" }] });
 	await ctx.db.updateTable("person").set({ note: "Changed" }).execute();
 	expect(await send()).toMatchObject({ conflicts: 200, failed: 0 });
 	const reopened = await questions();
@@ -105,12 +108,19 @@ it("batches renames and 200 questions, preserving open dates and reopening resol
 		original.map((row, index) => {
 			if (row.kind !== "google_conflict") return row;
 			const payload = JSON.parse(row.payload_json);
-			const revision = JSON.parse(reopened[index]?.payload_json ?? "{}").revision;
+			const refreshed = JSON.parse(reopened[index]?.payload_json ?? "{}");
+			const { revision } = refreshed;
+			expect(refreshed).toMatchObject({
+				resourceName: payload.resourceName,
+				mine: payload.mine,
+				google: { notes: "New remote edit" },
+				deferred: false,
+			});
 			expect(revision > payload.revision).toBe(true);
 			return {
 				...row,
 				created_at: ctx.now().toISOString(),
-				payload_json: JSON.stringify({ ...payload, revision }),
+				payload_json: expect.any(String),
 			};
 		}),
 	);

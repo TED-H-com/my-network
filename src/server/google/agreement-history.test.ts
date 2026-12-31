@@ -158,21 +158,19 @@ it("does not splice an unrelated agreement when removing a carried number Google
 		e.contacts.shift();
 	});
 	control.google.edit(name, { phoneNumbers: [mobile(own), desk, mobile(third)] });
-	await sendUpdate(name, { phoneNumbers: [desk, mobile(third)] });
-	expect((await saved()).phoneNumbers).toEqual({
-		...kept,
-		contactIds: kept.contactIds.slice(1),
-		mine: kept.mine.slice(1),
-		carried: { 0: desk },
-		written: expect.any(String),
-	});
-	expect(await receive()).toMatchObject({ changed: 1 });
-	const open = (await questions()).filter((q) => q.status === "open");
-	expect(open.map((q) => q.kind)).toEqual(["google_update"]);
-	expect.assert(open[0]);
-	const question = reviewPayload(open[0], "google_update");
-	expect(question.mine).toEqual({ phones: { entries: [] } });
-	expect(question.google).toEqual({ phones: { entries: [], added: [mobile(third)] } });
+	const calls = requests();
+	expect(await send()).toMatchObject({ updated: 0, conflicts: 1 });
+	expect(calls()).toEqual(read);
+	expect((await saved()).phoneNumbers).toEqual(kept);
+	expect(await receive()).toMatchObject({ changed: 0 });
+	const { row } = await conflict();
+	const question = reviewPayload(row, "google_conflict");
+	expect(question.received?.after.phones?.added).toEqual([mobile(own), mobile(third)]);
+	expect(control.google.contacts.get(name)?.phoneNumbers).toEqual([
+		mobile(own),
+		desk,
+		mobile(third),
+	]);
 });
 
 it.each(["TEXT_PLAIN", "TEXT_HTML", "empty"])(

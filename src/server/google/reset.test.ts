@@ -805,6 +805,8 @@ it.each(["google_update", "google_conflict"] as const)(
 		const keeper = await add(person({ latin: "Guest" }));
 		await merge(keeper, a);
 		await edit(keeper, "Edited");
+		// Revert the Google edit so the pending local write can start.
+		control.google.edit((await link(keeper)).resource_name, { nicknames: [] });
 		// A refused write expands the inherited link's list without changing its agreement.
 		control.enqueue({}, {}, {}, { hold: "request", status: 403 });
 		const pending = send();
@@ -962,6 +964,7 @@ it("erases a dismissed preview that names the deleted keeper only in its resolut
 	const keeper = await add(person({ latin: "Keeper" }));
 	await merge(keeper, m);
 	await edit(keeper, "New note");
+	control.google.edit((await link(keeper)).resource_name, { nicknames: [] });
 	expect(await send()).toMatchObject({ updated: 1 });
 	await undo(m);
 	const row = await getReviewRow(ctx.db, preview.id);
