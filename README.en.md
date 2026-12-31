@@ -956,6 +956,7 @@ and `cursor`. Pass `nextCursor` back as `cursor` until it is `null`. Use UUIDv7 
 | Tool | Scope | Inputs | What it does |
 |---|---|---|---|
 | `search_contacts` | read | `query`, `filters`, `tags`, `organization`, `followup`, `sort`, paging | Search either script (up to 200 characters). All supplied tag IDs must match (up to 50). Use an ID for `organization` and `due` or `scheduled` for `followup`. Direct fields override `filters`. |
+| `search_cards` | read | Optional `query`, `status`, `contact`, paging | Find cards, including unlinked drafts, without image bytes. The query allows 200 characters after trimming. Choose `active` (default, excludes archived cards), `draft`, `confirmed` or `archived`. Use a contact ID for `contact`. |
 | `get_contact` | read | `id`, optional `roleId`, paging | Get current and past roles, details, tags, notes, follow-up and card introductions. To continue a role’s titles and details, send its `roleId` and its own `nextCursor` as `cursor`. |
 | `list_organizations` | read | `query`, `kind`, `sort`, paging | Search by keyword (up to 200 characters) or kind and see member counts. |
 | `get_organization` | read | `id`, paging | List members with current and past roles. |
@@ -970,7 +971,7 @@ and `cursor`. Pass `nextCursor` back as `cursor` until it is `null`. Use UUIDv7 
 | `add_tags`, `remove_tags` | write | `personIds`, `tags` | Supply 1–50 people and 1–50 `{name, category}` pairs. Adding creates missing tags. |
 | `merge_roles` | write | `personId`, `keptId`, `mergedId`, `baseUpdatedAt` | Merge roles of one contact. Pass `updatedAt` from `get_contact` as `baseUpdatedAt`. Organization merges are separate. |
 | `undo_merge_roles` | write | `personId`, `mergedId`, `mergeId`, `baseUpdatedAt` | Supply the returned `mergeId` and pass the returned `updatedAt` as `baseUpdatedAt`. Undo stops if the roles changed. |
-| `create_contact` | write | `name`, `roles`, `contacts`, `note`, `tags` | Supply `name.local` or `name.latin`. Other inputs are optional. Up to 50 current roles, 50 titles per role, 50 personal details and 50 tags. No role contacts or extension field. |
+| `create_contact` | write | `name`, `familyName`, `givenName`, `roles`, `contacts`, `note`, `tags` | Supply `name.local` or `name.latin`. Other inputs are optional. Each name part accepts `local` and `latin` (up to 500 characters each). Exports use the parts for a single script only when both are present and match the full name. Up to 50 current roles, 50 titles per role, 50 personal details and 50 tags. No role contacts or extension field. |
 
 `create_contact` saves a separate contact and returns up to 20 matches in `possibleDuplicates` with IDs, names and reasons.
 If the new contact was deleted or merged before the tool could read it back, the result includes `created: true`,
@@ -994,6 +995,7 @@ container, use `docker compose exec my-network mynetwork doctor`. For SQLite res
 | `token list`, `token revoke <id-or-name>` | List includes revoked tokens. Revoke by ID or unique name. |
 | `google status`, `google receive`, `google send-again <person-id>` | Each accepts `--json`. Use the contact ID to resume sending. |
 | `google send` | Prints JSON directly. |
+| `cards` | List local cards, including unlinked drafts. Use `--query <text>` (up to 200 characters after trimming), `--status <status>` (`active` by default, `draft`, `confirmed` or `archived`), `--contact <id>`, `--limit <n>` (1–200, default 50) and `--cursor <cursor>`. Prints one line per card and the next cursor if available. Use `--json` for the same page as `GET /api/cards`. |
 | `export <format>`, `backup [--no-photos]` | Export as `vcf`, `csv`, `google-csv` or `json`. Default files are `contacts.<extension>` and `my-network-backup.zip` (mode 0600). Both accept `--out <file>`, `--out -` for stdout and `--force` to replace a file. |
 | `restore <file> [--yes]` | Inspect a ZIP and restore into an empty installation. `--yes` skips confirmation. |
 | `import <file>` | Preview by default. Use `--encoding <label>` (e.g. `big5`) to override detection and `--apply` to save. `--duplicates skip` (default) skips address book matches and every row in each group of duplicates within the file. `--duplicates new` saves each as a separate contact. A photo can fail after the contact is saved. |

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { tagSaveSchema } from "../../../shared/api.ts";
-import { isEmptyBilingual, matchKey } from "../../../shared/bilingual.ts";
+import { bilingual, isEmptyBilingual, matchKey } from "../../../shared/bilingual.ts";
 import {
 	contactEditSchema,
 	emptyPersonEdit,
@@ -44,6 +44,8 @@ const contactTag = tagSaveSchema.extend({
 
 export const newContactSchema = z.strictObject({
 	name: printed,
+	familyName: printed.default(bilingual),
+	givenName: printed.default(bilingual),
 	roles: z.array(role).max(MAX_LIMIT).default([]),
 	contacts: z.array(detail).max(MAX_LIMIT).default([]),
 	note: personEditSchema.shape.note.default(""),
@@ -59,6 +61,8 @@ export async function createContact(
 	const edit = personEditSchema.parse({
 		...emptyPersonEdit(),
 		name: input.name,
+		familyName: input.familyName,
+		givenName: input.givenName,
 		note: input.note,
 		identities: input.roles.map(({ organization, department, titles }) => ({
 			id: null,

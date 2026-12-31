@@ -766,6 +766,7 @@ curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
 | 工具 | 權限 | 輸入 | 用途 |
 |---|---|---|---|
 | `search_contacts` | read | `query`、`filters`、`tags`、`organization`、`followup`、`sort`、分頁 | 搜尋兩種文字（最多 200 字）。最多 50 個標籤 ID，全部都要符合。組織用 ID，提醒可選 `due` 或 `scheduled`。個別欄位會覆寫 `filters`。 |
+| `search_cards` | read | 選填 `query`、`status`、`contact`、分頁 | 搜尋名片，包含尚未連結聯絡人的草稿，結果不含圖片內容。搜尋文字去除前後空白後最多 200 字。狀態可選 `active`（預設，排除已封存的名片）、`draft`、`confirmed` 或 `archived`。`contact` 請填聯絡人 ID。 |
 | `get_contact` | read | `id`、選填 `roleId`、分頁 | 查看現任與過去的身分、聯絡方式、標籤、備註、提醒與名片的引介資訊。要繼續讀取某個身分的職稱與聯絡方式，請傳入 `roleId` 並將該身分的 `nextCursor` 填入 `cursor`。 |
 | `list_organizations` | read | `query`、`kind`、`sort`、分頁 | 依關鍵字（最多 200 字）或類型搜尋組織，查看成員人數。 |
 | `get_organization` | read | `id`、分頁 | 查看成員及其現任與過去的身分。 |
@@ -780,7 +781,7 @@ curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
 | `add_tags`、`remove_tags` | write | `personIds`、`tags` | 每批提供 1–50 位聯絡人和 1–50 組 `{name, category}`。加上標籤時會建立缺少的標籤。 |
 | `merge_roles` | write | `personId`、`keptId`、`mergedId`、`baseUpdatedAt` | 合併同一人的身分時，將 `get_contact` 的 `updatedAt` 填入 `baseUpdatedAt`。組織須另行合併。 |
 | `undo_merge_roles` | write | `personId`、`mergedId`、`mergeId`、`baseUpdatedAt` | 提供合併結果的 `mergeId`，並將回傳的 `updatedAt` 填入 `baseUpdatedAt`。身分已變更就無法復原。 |
-| `create_contact` | write | `name`、`roles`、`contacts`、`note`、`tags` | 請填 `name.local` 或 `name.latin`，其餘選填。最多 50 個現任身分、每個身分 50 個職稱、50 筆個人聯絡方式和 50 個標籤。沒有身分專用聯絡方式或分機欄位。 |
+| `create_contact` | write | `name`、`familyName`、`givenName`、`roles`、`contacts`、`note`、`tags` | 請填 `name.local` 或 `name.latin`，其餘選填。姓、名都可填 `local` 和 `latin`（各最多 500 字）。匯出時，若姓名只用一種文字，且姓、名都已填寫並與全名相符，才會使用這兩個欄位。最多 50 個現任身分、每個身分 50 個職稱、50 筆個人聯絡方式和 50 個標籤。沒有身分專用聯絡方式或分機欄位。 |
 
 `create_contact` 會另外新增一位聯絡人，在 `possibleDuplicates` 回傳最多 20 位可能重複者的 ID、姓名和原因，不會建立待確認問題。
 如果工具讀回資料前，新聯絡人已被刪除或合併，結果會包含 `created: true`、`present: false`，而且 `possibleDuplicates` 是空清單。請勿重複新增。
@@ -802,6 +803,7 @@ curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
 | `token list`、`token revoke <id-or-name>` | 清單包含已撤銷的權杖。可用 ID 或唯一名稱撤銷。 |
 | `google status`、`google receive`、`google send-again <person-id>` | 三者都可加 `--json`。恢復傳送時請填入聯絡人 ID。 |
 | `google send` | 直接輸出 JSON。 |
+| `cards` | 列出本機名片，包含尚未連結聯絡人的草稿。可用 `--query <text>`（去除前後空白後最多 200 字）、`--status <status>`（預設 `active`，也可選 `draft`、`confirmed` 或 `archived`）、`--contact <id>`、`--limit <n>`（1–200 筆，預設 50 筆）和 `--cursor <cursor>`。每張名片印一行，還有下一頁時會顯示游標。加上 `--json` 可取得與 `GET /api/cards` 相同的分頁結果。 |
 | `export <format>`、`backup [--no-photos]` | 匯出格式可選 `vcf`、`csv`、`google-csv` 或 `json`。預設檔名為 `contacts.<extension>` 和 `my-network-backup.zip`（權限 0600）。兩者都能用 `--out <file>` 指定檔案、`--out -` 寫到標準輸出、`--force` 覆寫檔案。 |
 | `restore <file> [--yes]` | 檢查 ZIP 並還原到空白環境。用 `--yes` 略過確認。 |
 | `import <file>` | 預設只預覽。用 `--encoding <label>`（例如 `big5`）指定編碼，加上 `--apply` 才會儲存。`--duplicates skip`（預設）會略過與通訊錄相符的聯絡人，也會略過檔案內每組重複資料的所有列。用 `--duplicates new` 可將每列各自新增為一位聯絡人。相片處理失敗時，聯絡人可能已儲存。 |
