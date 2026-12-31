@@ -134,7 +134,8 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 
 **請求**
 
-- `GET /api/people` 的篩選條件皆可省略。可用 `q`（最多 200 個字元，取前 12 個不重複的詞）、`organizationId`、以逗號分隔的 `tagIds`（須全部符合，最多 50 個）或 `orgKinds`（最多 8 種[類型](../src/shared/vocab.ts)）。
+- `GET /api/people` 的篩選條件皆可省略。可用 `q`（去除頭尾空白後最多 200 個 Unicode 碼位）、`organizationId`、以逗號分隔的 `tagIds`（須全部符合，最多 50 個）或 `orgKinds`（最多 8 種[類型](../src/shared/vocab.ts)）。
+- `q` 以空白分隔，每個不重複的詞都要符合，依條件匯出時也一樣。
 - `any` 須符合每一組關鍵字，以逗號分隔各組（最多 8 組）。組內任一詞符合即可，請用垂直線（`%7C`）分隔，每組最多 8 個詞，每詞最多 80 個字元。
 - `status`（active、archived）、`self`（exclude、include、only）、`followup`（any、due、scheduled）、`face`（any、with、without）及 `sort`（name、recent、added、last_contacted、followup）都預設為第一項。`added` 依建立時間由新到舊排列，同時建立時依姓名、ID 排列。`recent` 使用最後更新時間。
 - 日期格式為 `YYYY-MM-DD`。已確認名片的收件日期（`receivedFrom` 到 `receivedTo`）和最後聯絡日期（`contactedFrom` 到 `contactedTo`）都包含起訖日。`notContactedSince` 會找出沒有聯絡日期或最後聯絡日期早於指定日期的聯絡人。
@@ -203,7 +204,9 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 附上草稿時，新名片尚未連結聯絡人，狀態為 `status: "draft"`、`hasImportDraft: true`、`draftSource: "import"`、`extractionStatus: "not_requested"`。系統會在本機處理照片並保留提供的欄位資料，處理完成後為 `ready`。可對照條碼內容與草稿。修改草稿後來源改為 `owner`，重設時若省略 `to`，就會還原為匯入時提供的欄位資料。
 - 擁有者登入並對這張名片呼叫 `reprocess` 前，系統不會將這張名片送給 AI 辨識，修改照片和 `read-waiting` 都不會觸發 AI 辨識。首次要求辨識時使用權杖會收到 403。首次辨識即使設定 `replaceDraft: true` 也會保留草稿。之後修改照片可能會再次觸發辨識。
 - 每個純文字 QR 碼（`kind: "text"`）上限為 500 個 UTF-16 碼元，整理空白前計算。超過上限時，本機填寫草稿及每次送交 AI 辨識時都會略過整段文字，包括稍後才完成的辨識和重新比對。名片照片仍照常傳送，不會增加呼叫次數。此限制不適用於 vCard 或網址。
-- 名片詳情的 `codes[].text` 保留完整原文。辨識時若有略過的 QR 碼，`extraction.omittedQrCodes` 會逐筆列出 `{codeId, reason: "text_too_long", limit: 500}`，其中 `codeId` 對應 `codes[].id`。比對完成後，有略過 QR 碼的名片也會在 `items[].omittedQrCodes` 列出相同資訊。
+- 名片詳情的 `codes[].text` 保留完整原文。結構化 QR 碼超過辨識上限時，本機填寫草稿及傳送解碼資料給 AI 時都會略過整個碼。若合併原本合格的 QR 碼才會超限，結果只略過該碼，仍可使用辨識結果和其他 QR 碼。
+- `extraction.omittedQrCodes` 的 `codeId` 對應 `codes[].id`。辨識尚未完成、略過或失敗時，本機核對結果列在名片最外層的 `omittedQrCodes`。重拍後仍可能保留上次辨識結果，請以目前的 QR 碼識別碼比對。比對完成後則列在 `items[].omittedQrCodes`。純文字的格式為 `{codeId, reason: "text_too_long", limit: 500}`，結構化資料為 `{codeId, reason: "field_too_long", field, limit}`。
+- 整理後的欄位或清單超限時，整次 AI 辨識失敗，錯誤為 `upstream_failed`，詳情為 `{reason: "too_long", field, limit}`。`field` 指出文字欄位（以 UTF-16 碼元計算）、清單（以項目數計算）或整份草稿（`draftBytes`，以緊湊格式 UTF-8 JSON 的位元組數計算）。名片詳情會顯示 `extractionStatus: "failed"`，例如 `extractionError: "upstream_failed/too_long: name > 500"`。這次呼叫計入用量一次，不會自動重試，原有草稿、照片和 QR 碼都會保留。
 - 可用 `DELETE /api/cards/:id/draft?to=reading` 將草稿換成最近一次完成的 AI 辨識結果（`draftSource: "ai"`），也可用 PUT 個別修改欄位。即使另一次辨識正在等待或執行中，仍可套用已完成的結果。若沒有已儲存的辨識結果，即使有 QR 碼資料也會回傳 409 `conflict`，`error.details.reason` 為 `no_reading`，不會更動任何資料。`to` 為空值、重複出現或值不符時回傳 400 `bad_request`。
 - 省略 `to` 時，DELETE 會還原為匯入時提供的欄位資料。若未提供，依序採用辨識結果、QR 碼資料或空白草稿。兩種操作都限擁有者登入後對草稿狀態的名片使用，會取消先前允許待完成的辨識取代草稿的授權，並回傳名片詳情。兩者都不會傳送資料給 AI 服務，也不會產生費用。
 - 用相同識別碼重送時，伺服器不比對影像，直接回傳原名片摘要（200）。名片已刪除時回傳 409，原因為 `capture_deleted`。
@@ -221,7 +224,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 沒有可復原的調整（含舊版未記錄檔案識別碼的匯入裁切圖）會回傳 404 `not_found`。變更識別碼不符，或目前外框、角度、裁切方式與紀錄結果不同，回傳 409 `conflict`，`error.details.reason` 為 `picture_changed`。修改已封存的名片也會回傳 409。
 - `enhanced` 回傳 JPEG，標頭為 `Cache-Control: private, no-store`，不儲存結果。即使帶入 `crop` 查詢參數來更新畫面，仍使用目前儲存的裁切圖。沒有裁切圖回傳 404，瀏覽器從同站不同來源或跨站請求時回傳 403。
 - 要變更 `quad`，請以儲存影像的像素座標傳四個 `{x,y}` 點。伺服器從左上角順時針排序，輪廓須為凸四邊形且面積至少 400 平方像素。
-- 只有草稿狀態的名片可編輯或重設草稿、重新處理或確認，否則回傳 409。一般拍攝的名片呼叫 `reprocess` 時傳 `{}` 或 `{replaceDraft?}`（預設 `false`，僅擁有者可填 `true`），回傳名片詳情。
+- 只有草稿狀態的名片可編輯或重設草稿、重新處理或確認，否則回傳 409。一般拍攝的名片呼叫 `reprocess` 時傳 `{}` 或 `{replaceDraft?}`（預設 `false`，僅擁有者可填 `true`），回傳名片詳情。已編輯的草稿在辨識成功並取代草稿前，會保持 `draftSource: "owner"`。再次儲存草稿，或再次要求辨識而未指定取代草稿，會取消先前的取代授權。
 - 確認辨識後，名片只會傳送到對話框列出的目的地。建立時已提供欄位資料的名片，每次呼叫 `POST /api/cards/:id/reprocess` 都要附上畫面中 AI 設定的 `destination: {provider, baseUrl}`。使用預設網址時填 `null`。自訂 HTTP(S) 網址最多 2,048 個字元，不可含帳密、查詢參數或片段。請勿附上金鑰或模型。缺少目的地或目的地已變更時回傳 409 `conflict`，`error.details.reason` 為 `destination_changed`。請核對更新後的設定再確認。若傳送前發現目的地已變更，名片會回到 `not_requested`，自動重新辨識時也一樣。
 - 設定 `replaceDraft: true` 時，另以 `base` 傳送你看到的完整草稿。省略或版本過期時回傳 409 `draft_changed`，請重新載入名片再決定。首次辨識會保留欄位資料。之後僅在版本仍相同時，辨識結果才能取代你編輯過的草稿。等候辨識時儲存或重設的草稿都會保留。若名片已先封存，重設會回傳 409。
 - 建立、儲存或確認草稿時，以緊湊格式的 UTF-8 JSON 計算，整份上限為 4 MiB（4,194,304 位元組）。文字長度以 UTF-16 碼元計算。姓名、組織、部門、職稱每種文字各限 500，讀音、暱稱各 200，聯絡方式的標示 100，每種文字的值各 2,000，分機 20。最多 100 個身分，每個身分可有 50 個職稱、100 筆聯絡方式。共用聯絡方式最多 100 筆，標籤最多 200 個、不可空白且各限 60，其他印刷文字（`otherText`）最多 100 筆、各限 4,000，待確認欄位（`uncertain`）最多 100 筆、路徑限 200、原因限 4,000。連結的身分與組織識別碼使用 UUIDv7 或 `null`。超過上限會回傳 400 `bad_request` 並指出欄位。仍可開啟舊草稿，縮短內容時可用原稿作為 `base`。
@@ -229,7 +232,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - POST `readings/compare` 只接受 `{cardIds}`，包含 1 至 6 個不重複的 UUIDv7 識別碼。回傳 202 `{comparisonId}`。兩條路徑都拒絕瀏覽器跨站或同站不同來源的請求（403）。只有擁有者的工作階段能開始比對。GET 和名片詳情一樣接受讀取或寫入權杖。未登入回傳 401，權限不足回傳 403。
 - 排入佇列前會檢查整批。輸入格式錯誤或缺正面影像回傳 400 `bad_request`，找不到名片或正面影像檔回傳 404 `not_found`。名片已封存、檢查時正面影像已換掉或尚未同意 AI 辨識回傳 409 `conflict`（未同意時原因為 `not_requested`）。匯入的名片必須已同意傳給目前的服務和網址，否則回傳 409 `conflict`，原因為 `destination_changed`。未選服務回傳 409 `not_configured`，原因為 `no_provider`。設定不完整時，`missing` 會指出缺少的金鑰、模型或端點。目的地格式錯誤回傳 400。
 - 每月剩餘額度必須足夠整批使用（429 `quota_exceeded`，`which` 為 `calls` 或 `tokens`）。收到回答後才知道實際用量，事前會檢查每張是否至少還有一個詞元的額度。每次傳送前會再檢查額度、服務和網址。每張計為一次 `card_read`，傳送的影像和已解碼資料與一般辨識相同。
-- GET 回傳 200 `{createdAt,items}`，依請求順序排列。每筆含 `cardId` 和 `status`（`queued`、`running`、`done`、`failed` 或 `stale`）。失敗時附上簡短的 `reason`，例如 `auth`、`upstream_timeout`、`quota_exceeded` 或 `destination_changed`。收到 `card` 事件後可重新取得結果。名片已刪除、改連其他人、重新確認、封存、修改影像或撤回同意時，只回傳識別碼和 `stale`。刪除名片或聯絡人時會移除辨識結果，即使保留名片也一樣。比對結果自送出起 24 小時後到期，不列入原生備份。找不到或已到期回傳 404 `not_found`。
+- GET 回傳 200 `{createdAt,items}`，依請求順序排列。每筆含 `cardId` 和 `status`（`queued`、`running`、`done`、`failed` 或 `stale`）。失敗時附上簡短的 `reason`，例如 `auth`、`upstream_timeout`、`quota_exceeded` 或 `destination_changed`。若為 `reason: "too_long"`，`details` 會列出 `{field, limit}`，沒有可套用的差異。收到 `card` 事件後可重新取得結果。名片已刪除、改連其他人、重新確認、封存、修改影像或撤回同意時，只回傳識別碼和 `stale`。刪除名片或聯絡人時會移除辨識結果，即使保留名片也一樣。比對結果自送出起 24 小時後到期，不列入原生備份。找不到或已到期回傳 404 `not_found`。
 - 完成的項目包含 `uncertain` 和逐欄列出的 `differences`。每筆差異為 `{path,saved,read}`，缺值以空字串表示。路徑沿用草稿結構，例如 `person.name.local`、`identities[0].titles[1].latin`、`sharedContacts[0].value`。聯絡方式先依種類及正規化後的值配對，再比對同種類的其餘項目。新增項目排在原有項目之後。地址的兩種文字與分機分開比對。
 - 仍有效的項目會提供目前的草稿作為 PUT 草稿的 `base`，或提供 PUT 聯絡人所需的 `personId`、`baseUpdatedAt` 以及依序列出的關聯身分 `identityIds`。已確認的名片以目前的聯絡人、關聯身分、現任職稱和使用中的聯絡方式為準。請透過原有編輯路徑套用選擇。比對本身不會變更已儲存的資料或影像。
 - `read-waiting` 傳 `{includeFailed}`（布林值），回傳 `queued`（200）。
@@ -385,8 +388,10 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 
 **請求**
 
-- `ask` 傳 `question`（去除頭尾空白後 1–500 個字元）和 `limit?`（1–200，預設 50），回傳 `query`、`understood`、`fallback` 及 `people`。
-- AI 未辨識出搜尋意圖也找不到能縮小範圍的條件時，`fallback` 為 true，會將前 200 個字元當作 `q`。未設定供應商時回傳 409 `not_configured`。
+- `ask` 傳 `question`（去除頭尾空白後 1–500 個 UTF-16 碼元）和 `limit?`（1–200，預設 50），回傳 `query`、`understood`、`fallback` 及 `people`。
+- AI 未辨識出搜尋意圖也找不到能縮小範圍的條件時，`fallback` 為 true，會將完整問題當作 `q`。超過 200 個 UTF-16 碼元時，伺服器會請你縮短問題（400 `bad_request`，原因 `ask_fallback_length`）。未設定供應商時回傳 409 `not_configured`。
+- AI 提供的任一關鍵字超過 60 個 UTF-16 碼元（`ask_word_length`）、同一組有超過 8 種不同寫法（`ask_alternatives`）、關鍵字超過 8 組（`ask_groups`）、篩選標籤超過 50 個（`ask_tags`），或摘要超過 300 個碼元（`ask_summary_length`），就會拒絕整份解讀（502 `upstream_failed`）。先整理空白，並略過空白或範圍過廣的關鍵字。
+- 這兩類超限錯誤都會在 `details.reason` 指出原因，並在 `details.limit` 提供上限數值。此時已呼叫 AI，但未搜尋聯絡人。
 
 ## 總覽
 

@@ -105,7 +105,10 @@ export function exportCommand(program: Command) {
 		)
 		.addOption(dataOption());
 	outputOptions(command, "contacts.<extension>")
-		.option("--query <words>", "require every word")
+		.option(
+			"--query <words>",
+			"require every space-separated word (up to 200 characters after trimming)",
+		)
 		.option(
 			"--any <groups>",
 			'comma-separated groups of alternatives, e.g. "台北|Taipei,CEO|董事長"',

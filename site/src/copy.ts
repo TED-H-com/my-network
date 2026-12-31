@@ -498,6 +498,14 @@ export const tools = [
 		),
 	],
 	[
+		"search_cards",
+		"read",
+		pair(
+			"搜尋名片與尚未連結聯絡人的草稿，分頁查看結果",
+			"Search cards, including unlinked drafts, with paging",
+		),
+	],
+	[
 		"get_contact",
 		"read",
 		pair("查看身分、聯絡方式、標籤、備註與提醒", "Get roles, contacts, tags, notes and follow-ups"),

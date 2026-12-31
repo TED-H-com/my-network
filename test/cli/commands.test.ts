@@ -16,6 +16,7 @@ import { latestDuplicateScan, startDuplicateScan } from "../../src/server/domain
 import { addPersonPhoto } from "../../src/server/domain/faces.ts";
 import { mergePeople } from "../../src/server/domain/merge.ts";
 import { savePerson } from "../../src/server/domain/people.ts";
+import { parseJsonExport } from "../../src/server/export/json.ts";
 import { FACE_MODEL_FILES, FACE_MODEL_ID } from "../../src/server/face/models.ts";
 import { faceCalibrationSchema } from "../../src/shared/api.ts";
 import { emptyExtraction } from "../../src/shared/extraction.ts";
@@ -24,7 +25,7 @@ import { useMockUpstream } from "../../tools/mock-upstream/testkit.ts";
 import { seedCalibration } from "../helpers/calibration.ts";
 import { embedding, insertFace, insertPhoto } from "../helpers/faces.ts";
 import { renderTestCard } from "../helpers/images.ts";
-import { wangDaming } from "../helpers/people.ts";
+import { everyWord, person, wangDaming } from "../helpers/people.ts";
 import { createTestRuntime, TEST_DIALECT, TEST_PG_URL, testSchema } from "../helpers/runtime.ts";
 import { withSqliteWriter } from "../helpers/sqlite.ts";
 
@@ -327,6 +328,22 @@ it.each(["vcf", "csv", "google-csv", "json"])(
 		if (format === "json") expect(JSON.parse(result.stdout).people).toHaveLength(1);
 	},
 );
+
+it("requires the thirteenth word in CLI export --query", async () => {
+	const runtime = await createTestRuntime({}, {}, dir);
+	try {
+		const add = (local: string) =>
+			savePerson(runtime.ctx, null, { edit: person({ local }), baseUpdatedAt: null }, "owner");
+		const wanted = await add(everyWord.query);
+		await add(everyWord.other);
+		const result = await cli(["export", "json", "--out", "-", "--query", everyWord.query], {
+			env: storageEnv(),
+		});
+		expect(parseJsonExport(result.stdout).people.map((p) => p.id)).toEqual([wanted.id]);
+	} finally {
+		await runtime.dispose();
+	}
+});
 
 it("protects exports, refuses unknown tags and applies the query schema", async () => {
 	const file = join(dir, "private.json");

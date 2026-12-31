@@ -464,7 +464,7 @@ it.each([false, true])(
 		expect(await saved(a)).toMatchObject({ contributors: [a] });
 		const created = control.google.contacts.get(fresh.resource_name);
 		expect(created).toMatchObject({
-			names: [{ familyName: "River" }],
+			names: [{ givenName: "River", familyName: "" }],
 			biographies: [{ value: "Lunch" }],
 		});
 		for (const value of Object.values(markers))
@@ -1174,7 +1174,7 @@ it.each(["resume", "create"] as const)("matches main's ordinary Send again %s", 
 	expect((await questions()).filter((row) => row.status === "open")).toEqual([]);
 });
 
-it("matches the stopped-link round trip at 876ddc4, including each open preview", async () => {
+it("matches the stopped-link round trip with unsplit names, including each open preview", async () => {
 	const { ctx, control } = fixture();
 	const a = await add(person({ latin: "River" }));
 	const b = await add(person({ latin: "Pine" }, { nickname: "Oriole" }));
@@ -1223,7 +1223,7 @@ it("matches the stopped-link round trip at 876ddc4, including each open preview"
 	await step(() => sendAgainGoogle(ctx, { ...input, expected: "new" }));
 	await step(send);
 	expect(control.google.contacts.get(resourceName)).toEqual(original);
-	const expected = JSON.parse(readFileSync("test/fixtures/google/reset-876ddc4.json", "utf8"));
+	const expected = JSON.parse(readFileSync("test/fixtures/google/reset-unsplit.json", "utf8"));
 	expect({ trace, states: states.map((s) => JSON.parse(s)) }).toEqual(expected);
 });
 

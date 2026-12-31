@@ -43,6 +43,108 @@ for (const language of LANGUAGES) {
 	const button = (page: Page, label: string) =>
 		page.getByRole("button", { name: label, exact: true });
 
+	test(`refuses whole first, repeat and comparison readings in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		await setUiLanguage(page, language);
+		const {
+			api,
+			mock: { control },
+		} = installation;
+		const long = `MECARD:N:${"A".repeat(501)};EMAIL:discard@example.org;;`;
+		const note = en
+			? "Name has more than about 500 characters. The reading skipped this entire QR code. The full text is below."
+			: "姓名超過約 500 字。辨識時略過這整個 QR 碼。下方保留完整原文。";
+		const first = emptyExtraction();
+		first.person.name.local = `${"林".repeat(499)}𠮷`;
+		first.uprightRotation = "90";
+		first.uncertain = [{ path: "person.name.local", reason: "Light ink" }];
+		const next = {
+			...emptyExtraction(),
+			otherText: Array.from({ length: 31 }, (_, i) => `Line ${i}`),
+		};
+		control.enqueue(
+			{ value: first, hold: "first" },
+			{ value: next },
+			{ value: first },
+			{ value: emptyExtraction() },
+		);
+		const response = await api.post("/api/cards", {
+			multipart: {
+				front: {
+					name: "code.png",
+					mimeType: "image/png",
+					buffer: await QRCode.toBuffer(long, { width: 720 }),
+				},
+			},
+		});
+		expect(response.status()).toBe(201);
+		const { id } = await response.json();
+		const path = `/cards/${id}`;
+		const detail = async () => cardDetailSchema.parse(await (await api.get(`/api${path}`)).json());
+		const content = async () => {
+			const { draft, images, codes, extraction, draftSource } = await detail();
+			return JSON.stringify({ draft, images, codes, extraction, draftSource });
+		};
+		const again = button(page, en ? "Read again" : "重新辨識");
+		const field = en ? "Name has more than about 500 characters." : "姓名超過約 500 字。";
+		const list = en ? "Other printed text (more than 30 entries)." : "其他印刷文字超過 30 項。";
+		let before: string;
+		try {
+			await expect.poll(() => control.requests[0]?.hold).toBe("first");
+			before = await content();
+		} finally {
+			control.release("first");
+		}
+		await page.goto(path);
+		const failure = (why: string) =>
+			page.getByText(why + (en ? " This reading was not used." : "這次辨識結果未採用。"), {
+				exact: false,
+			});
+		await expect(failure(field)).toBeVisible();
+		await expect(page.getByText(note, { exact: true })).toBeVisible();
+		await expect(page.getByText(long, { exact: true })).toBeVisible();
+		await expect(again).toBeEnabled();
+		expect(await content()).toBe(before);
+		expect(control.requests).toHaveLength(1);
+		await expectNoHorizontalOverflow(page);
+
+		const owner = draft({ local: "範例甲" }, []);
+		expect((await api.put(`/api${path}/draft`, { data: { draft: owner } })).ok()).toBe(true);
+		await page.reload();
+		before = await content();
+		await again.press("Enter");
+		await page
+			.getByRole("dialog")
+			.getByRole("button", { name: en ? "Confirm" : "確認", exact: true })
+			.press("Enter");
+		await expect(failure(list)).toBeVisible();
+		await expect(again).toBeEnabled();
+		expect(await content()).toBe(before);
+		expect(control.requests).toHaveLength(2);
+		await expectNoHorizontalOverflow(page);
+
+		async function compare() {
+			const result = await api.post("/api/cards/readings/compare", { data: { cardIds: [id] } });
+			expect(result.status()).toBe(202);
+			await page.goto(`/cards/compare/${(await result.json()).comparisonId}`);
+		}
+		const card = await detail();
+		await compare();
+		await expect(failure(field)).toBeVisible();
+		await expect(page.getByRole("checkbox")).toHaveCount(0);
+		expect(await detail()).toEqual(card);
+		expect(control.requests).toHaveLength(3);
+		await expectNoHorizontalOverflow(page);
+		await compare();
+		const summary = page.getByText(note, { exact: true });
+		await expect(summary).toBeVisible();
+		await summary.press("Enter");
+		expect(await page.locator("details p").innerText()).toBe(long);
+		await expectNoHorizontalOverflow(page);
+	});
+
 	test(`marks only the omitted plain QR text and shows both full codes in ${language}`, async ({
 		page,
 		installation,

@@ -7,7 +7,7 @@ import { usePageHeader } from "../../app/PageHeader.tsx";
 import type { RoutePageProps } from "../../app/routes.tsx";
 import { cardsApi } from "../../data/cards.ts";
 import { ApiError } from "../../data/client.ts";
-import { errorText } from "../../data/errors.ts";
+import { errorText, qrOmissionText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { useSubmission } from "../../data/submission.ts";
 import { useT } from "../../i18n/index.tsx";
@@ -149,12 +149,13 @@ function Result({ item, refresh }: { item: ComparisonItem; refresh: Refresh }) {
 				</Link>
 			</h2>
 			<p role="status">{progress(t, item)}</p>
-			{item.omittedQrCodes?.map(({ codeId, limit }) => {
+			{item.omittedQrCodes?.map((omission) => {
+				const { codeId } = omission;
 				const code = card.data?.codes.find((entry) => entry.id === codeId);
 				return (
 					<details key={codeId} className="text-sm">
 						<summary className="min-h-11 cursor-pointer font-medium">
-							{t("cards.qrTextOmitted", { limit })}
+							{qrOmissionText(t, omission)}
 						</summary>
 						{code && (
 							<>

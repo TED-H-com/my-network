@@ -10,6 +10,7 @@ import { renderTestCard } from "../../../test/helpers/images.ts";
 import { insertLegacyTag } from "../../../test/helpers/legacy-tags.ts";
 import {
 	contact,
+	everyWord,
 	identity,
 	ouyang,
 	person,
@@ -164,6 +165,19 @@ describe("address book MCP tools", () => {
 			});
 		},
 	);
+
+	it("requires the thirteenth word in search_contacts", async () => {
+		const add = (local: string) =>
+			savePerson(ctx, null, { edit: person({ local }), baseUpdatedAt: null }, "owner");
+		const wanted = await add(everyWord.query);
+		await add(everyWord.other);
+		expect(
+			await read(await connect(), "search_contacts", { query: everyWord.query }),
+		).toMatchObject({
+			total: 1,
+			items: [{ id: wanted.id }],
+		});
+	});
 
 	it.each(["search_contacts", "get_contact", "get_organization", "get_dashboard"])(
 		"%s keeps related rows when a contact is deleted during the read",

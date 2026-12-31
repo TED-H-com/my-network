@@ -289,8 +289,11 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   in either direction and preserve the original text. Search keys are rebuilt automatically after an
   upgrade that changes how they are generated and after every restore.
   On **Search**, this browser remembers up to eight distinct keyword searches and questions.
-  Repeating one moves it to the top. Keywords allow 200 characters and questions 500.
-  If AI identifies neither a search nor a useful filter, the first 200 characters become keywords.
+  Repeating one moves it to the top. Every space-separated word must match, including in filtered exports.
+  Keywords allow about 200 characters and questions about 500. If AI identifies neither a search nor a useful filter,
+  the app searches for every word in the question. With more than about 200 characters, it asks you to shorten the question.
+  AI can return up to 8 keyword groups with up to 8 alternatives each, up to 50 tag filters, about 60 characters per keyword and about 300 for the summary.
+  If any limit is exceeded, the app skips the search and keeps your question for editing.
 - **Output.** Choose a template (classic, modern, minimal) and show the local script, Latin script or both.
   The installed app exports each role’s digital card as SVG, PNG (300 or 600 dpi) or a print sheet with crop marks.
   You can copy the vCard, share it as a file where the browser supports sharing, or download the QR code alone
@@ -384,6 +387,7 @@ upload limit (`MYNETWORK_MAX_RESTORE_MB`, default 4096 MiB). See [Performance](#
 import timings and the [original benchmark report](site/src/data/bench.json) for the full suite.
 
 **Field limits.** Text limits count UTF-16 code units, except that tag suggestion inputs count Unicode code points.
+If a value or list exceeds its limit, the app skips the whole AI reading or just the affected QR code, shows the field and its limit, and lets you read again or type the details.
 
 | Fields | Maximum, in order |
 |---|---|
@@ -392,8 +396,8 @@ import timings and the [original benchmark report](site/src/data/bench.json) for
 | Contact value / person note / role note / follow-up note | 2,000 / 20,000 / 4,000 / 2,000 |
 | Meeting occasion / introducer text / card note | 500 / 200 / 4,000 |
 | Card draft on creation, save or confirmation — other text items / length of each / uncertainties / path length / reason length / whole draft as compact UTF-8 JSON | 100 / 4,000 / 100 / 200 / 4,000 / 4 MiB |
-| AI reading, before QR additions — roles / titles per role / details per list / suggested tags | 20 / 20 / 50 / 8 |
-| AI reading — other text items / length each / languages / uncertainties after checks / length of each AI reason before QR checks | 30 / 1,000 / 10 / 60 / 300 |
+| AI reading including QR additions — roles / titles per role / details per list / suggested tags | 20 / 20 / 50 / 8 |
+| AI reading — other text items / length each / languages / uncertainties before and after checks / length of each AI reason before QR checks | 30 / 1,000 / 10 / 60 / 300 |
 | Tag suggestion input — roles / titles per role / addresses / other text items / code points per script of each field or per other text item | 8 / 8 / 6 / 12 / 300 |
 | Tag suggestions — source cards / tags per vocabulary / request timeout | 20 / 200 / 45 seconds |
 
@@ -964,7 +968,7 @@ and `cursor`. Pass `nextCursor` back as `cursor` until it is `null`. Use UUIDv7 
 
 | Tool | Scope | Inputs | What it does |
 |---|---|---|---|
-| `search_contacts` | read | `query`, `filters`, `tags`, `organization`, `followup`, `sort`, paging | Search either script (up to 200 characters). All supplied tag IDs must match (up to 50). Use an ID for `organization` and `due` or `scheduled` for `followup`. Direct fields override `filters`. |
+| `search_contacts` | read | `query`, `filters`, `tags`, `organization`, `followup`, `sort`, paging | Search either script. Every word must match (about 200 characters total). All supplied tag IDs must match (up to 50). Use an ID for `organization` and `due` or `scheduled` for `followup`. Direct fields override `filters`. |
 | `search_cards` | read | Optional `query`, `status`, `contact`, paging | Find cards, including unlinked drafts, without image bytes. The query allows 200 characters after trimming. Choose `active` (default, excludes archived cards), `draft`, `confirmed` or `archived`. Use a contact ID for `contact`. |
 | `get_contact` | read | `id`, optional `roleId`, paging | Get current and past roles, details, tags, notes, follow-up and card introductions. To continue a role’s titles and details, send its `roleId` and its own `nextCursor` as `cursor`. |
 | `list_organizations` | read | `query`, `kind`, `sort`, paging | Search by keyword (up to 200 characters) or kind and see member counts. |
@@ -973,7 +977,7 @@ and `cursor`. Pass `nextCursor` back as `cursor` until it is `null`. Use UUIDv7 
 | `get_dashboard` | read | `{}` | Get totals, due and upcoming reminders, recent contacts and open question counts by kind. |
 | `get_google_sync_status` | read | `{}` | Check connection, selection, last send and receive, pending import count and preview time, open Google question count and number of stopped contacts. |
 | `get_ai_usage` | read | Optional `month` (`YYYY-MM`, default current) | Get usage by purpose and model, limits and 12 months of totals ending in that month. |
-| `ask_contacts` | write | `question` (1–500 characters), `limit` | A billed AI search. To page locally without another AI call, use `search_contacts` with the returned `query` as `filters` and `people.nextCursor` as `cursor`. |
+| `ask_contacts` | write | `question` (1–500 characters), `limit` | A billed AI search. If AI finds no search intent or filters, keyword search uses the whole question. Over about 200 characters, shorten it and ask again. Oversized interpretations are refused in full. To page locally without another AI call, use `search_contacts` with the returned `query` as `filters` and `people.nextCursor` as `cursor`. |
 | `log_contact` | write | `personId`, optional `date` | Log contact, defaulting to today in the installation’s time zone. |
 | `set_followup` | write | `personId`, `date`, optional `note` | Set the date or clear it with `"date": null`. Omit `note` to keep it, send `""` to clear it or supply new text. |
 | `append_note` | write | `personId`, nonblank `text` | Append a dated paragraph. The combined note must fit the 20,000-character limit. |
@@ -1016,7 +1020,7 @@ container, use `docker compose exec my-network mynetwork doctor`. For SQLite res
 | `release-check` | Check the latest GitHub release without a running server. Prints one line and exits with 0, or writes an error to stderr and exits with 1. |
 | `doctor [--json] [--check-ai]` | The optional AI check may incur charges. |
 
-**Export options.** Filter with `--query`, `--any`, repeatable `--tag`, `--tag-ids`, `--organization`,
+**Export options.** Filter with `--query` (every word must match, about 200 characters total), `--any`, repeatable `--tag`, `--tag-ids`, `--organization`,
 `--org-kinds`, `--status`, `--self`, `--followup`, `--face`, `--received-from`, `--received-to`,
 `--contacted-from`, `--contacted-to` and `--not-contacted-since`. Use `--sort` for ordering.
 With `--ids` (comma-separated, in order), only `--status` and `--self` still filter.
