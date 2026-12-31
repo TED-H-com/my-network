@@ -435,7 +435,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - POST 和每次讀取資料列的 GET 都會回傳最新的全檔 `summary`。伺服器在同一份唯讀快照中，為當頁及全檔沒有圖片的資料列比對使用中的聯絡人，查詢目前的姓名、主要身分與比對原因，並為全檔查詢拍攝識別碼、名片 ID 和建立紀錄。檔案內可能重複的資料可在其他頁。永久刪除後，聯絡人不再出現在後續比對結果中，保留拍攝識別碼的名片標示為 `deleted`，`cardId` 和 `contentMatch` 都是 null。暫存不保留資料庫比對結果。縮圖一律取自上傳檔案。
 - 新檔案和第一頁回應準備好前，原本的權杖、摘要和檔案仍可使用。切換前失敗或取消，只會移除新檔案。已開始讀取的圖片可在切換後讀完。DELETE、閒置 60 分鐘或重新啟動會清除預覽。所有路由都需要擁有者工作階段或可寫入的權杖（唯讀權杖回傳 403）。
 - multipart 請求不可超過 700 MiB 和 `MYNETWORK_MAX_RESTORE_MB` 中較小的上限（413）。ZIP 最多 20,010 個項目，檔名合計最多 8 MiB，解壓縮後含解碼的內嵌圖片合計最多 1 GiB，整體壓縮比最多 100 倍。UTF-8 JSON 最多 64 MiB、5,000 張名片和 1,000,000 個結構符號（字串外的左中括號、左大括號和逗號）。各卡片的分類字串分割後、去除空白前，非空片段合計最多 1,000,000 個。每張 JPEG、PNG 或 WebP 均不可超過 `MYNETWORK_MAX_UPLOAD_MB` 和 8,000 萬像素。
-- 無法匯入的資料列會有 `canImport: false` 和 `reason`，並計入 `summary.blocked` 一次。原因為 `wallet_empty_contact`（沒有圖片，整理後也沒有姓名、組織或聯絡方式）、`wallet_corners`（裁切角點無效）或 `wallet_field_limit`（`problems` 列出欄位、原因、實際長度或項目數與上限）。其他資料列仍可使用。
+- 無法匯入的資料列會有 `canImport: false` 和 `reason`，並計入 `summary.blocked` 一次。原因為 `wallet_empty_contact`（沒有圖片，整理後也沒有姓名、組織或聯絡方式）、`wallet_corners`（裁切角點無效）、`wallet_tag_name`（選取的分類沒有可搜尋的文字，例如 `---`）或 `wallet_field_limit`（`problems` 列出欄位、原因、實際長度或項目數與上限）。若標籤名稱無效，`problems` 會逐一列出 `field`、`reason` 和分類名稱 `name`。請取消勾選該分類後重新預覽。其他資料列仍可使用。
 - `warnings` 每一項都有 `reason`。`wallet_date` 表示換算後的當地日期未通過驗證，保留原始時間，兩個日期欄位都為 null，仍可匯入。`wallet_orientation` 表示使用整張原圖，`wallet_cropped_only` 表示只有裁切圖，`wallet_long_note` 列出套用選項前的完整備註長度與上限。組合出的姓名在 `draft.uncertain` 標示 `@wallet_name_order`，無法確定位置的部分會加上標示，保留在來源備註。
 
 預覽失敗時，`error.details.reason` 會說明原因。上限使用 `limit`（上傳位元組數用 `maxBytes`），有實際總量時以 `size` 或 `count` 表示。

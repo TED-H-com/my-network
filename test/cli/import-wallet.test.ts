@@ -8,7 +8,7 @@ import { getPerson } from "../../src/server/domain/people.ts";
 import { startServer } from "../../src/server/main.ts";
 import { cliDir, cliEnv, cliStorage } from "../helpers/cli.ts";
 import { createTestRuntime, TEST_DIALECT, type TestRuntime } from "../helpers/runtime.ts";
-import { walletZip } from "../helpers/wallet.ts";
+import { refuseWalletContacts, walletZip } from "../helpers/wallet.ts";
 
 vi.setConfig({ testTimeout: 120000 });
 let runtime: TestRuntime;
@@ -90,14 +90,29 @@ it("previews every row of a file longer than one page", async () => {
 	expect(output).toContain("Blocked #102 wallet_field_limit");
 });
 
-it("exits nonzero and identifies failed positions without printing field values", async () => {
-	const file = join(dir, "failed.json");
+it("names a blocked category and imports other rows without printing private fields", async () => {
+	const file = join(dir, "blocked.json");
 	await writeFile(file, JSON.stringify([{ fn, note, categories: "---" }, { fn }]));
-	const output = await cli(file, ["--apply", "--all-categories"], 1);
-	expect(output).toContain("Failed #1 bad_request");
+	const preview = await cli(file, ["--all-categories"]);
+	expect(preview).toContain("Blocked #1 wallet_tag_name");
+	expect(preview).toContain('"name":"---"');
+	const output = await cli(file, ["--apply", "--all-categories"]);
+	expect(output).toContain('"blocked":1');
 	expect(output).toContain('"contactsCreated":1');
-	expect(output).toContain('"failed":1');
+	expect(output).toContain('"failed":0');
 });
+
+it.skipIf(TEST_DIALECT !== "sqlite")(
+	"exits nonzero and identifies failed positions without printing private fields",
+	async () => {
+		const file = join(dir, "failed.json");
+		await writeFile(file, JSON.stringify([{ fn, note }]));
+		refuseWalletContacts(runtime.dataDir);
+		const output = await cli(file, ["--apply"], 1);
+		expect(output).toContain("Failed #1 internal");
+		expect(output).toContain('"failed":1');
+	},
+);
 
 it.skipIf(TEST_DIALECT !== "sqlite")(
 	"queues local pictures until startup and a running server picks up new CLI jobs",
