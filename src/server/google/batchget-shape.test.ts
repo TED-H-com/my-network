@@ -100,7 +100,12 @@ it.each(invalid)("protects both contacts when planning reads %s", async (_, patc
 	expect(await link(a)).toEqual(first);
 	expect(await link(b)).toEqual(second);
 	expect(await questions()).toEqual([]);
-	expect(await send()).toMatchObject({ failed: 0, updated: 2 });
+	expect(await send()).toMatchObject({ failed: 0, updated: 1, conflicts: 1 });
+	expect(await link(a)).toEqual(first);
+	const { row, answer } = await conflict();
+	expect(row.person_id).toBe(a);
+	await answerReviewItem(fixture().ctx, row.id, { ...answer, decision: "keep_google" }, "owner");
+	expect(await send()).toMatchObject({ updated: 1, unchanged: 1 });
 	expect(google.contacts.get(name)).toMatchObject({ biographies, nicknames: [{ value: "Gold" }] });
 	expect(google.contacts.get(second.resource_name)?.biographies).toMatchObject([
 		{ value: "Blue note" },

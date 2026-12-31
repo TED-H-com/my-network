@@ -25,12 +25,12 @@ async function send() {
 const open = () =>
 	fixture().ctx.db.selectFrom("review_item").selectAll().where("status", "=", "open").execute();
 
-async function receive(changed: number) {
+async function receive(changed: number, pending = false) {
 	const { ctx } = fixture();
 	const { id } = await queueReceive(ctx);
 	await googleWorker(ctx).idle();
 	const { lastReceive } = await googleStatus(ctx);
-	if (!changed) expect(await open()).toEqual([]);
+	if (!changed && !pending) expect(await open()).toEqual([]);
 	expect(lastReceive).toMatchObject({ jobId: id, failed: 0, changed });
 	return lastReceive;
 }
@@ -132,24 +132,22 @@ it("keeps a Google city pending beside a matching street replacement", async () 
 	});
 	const addresses = [{ ...hill, city: "Taipei" }, river];
 	patch({ addresses });
-	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	expect(await send()).toMatchObject({ updated: 0, conflicts: 1 });
 	expect(writes()).toHaveLength(0);
 	expect(remote()?.addresses).toEqual(addresses);
-	const saved = await agreement("addresses");
-	expect(saved.google).toEqual([hill, river]);
-	expect(saved.updateTime).toBe(prior.updateTime);
-	await receive(1);
-	const { payload } = await question("google_update");
-	expect(payload.mine).toEqual({
+	expect(await agreement("addresses")).toEqual(prior);
+	await receive(0, true);
+	const { payload } = await question("google_conflict");
+	expect(payload.received?.before).toEqual({
 		addresses: { entries: [{ formattedValue: "1 Hill St", city: "" }] },
 	});
-	expect(payload.google).toEqual({
+	expect(payload.received?.after).toEqual({
 		addresses: { entries: [{ formattedValue: "1 Hill St", city: "Taipei" }] },
 	});
 	expect(payload.received?.manual).toEqual(["addresses"]);
 });
 
-it("retires the old nickname beside a matching replacement and a Google-only addition", async () => {
+it("shows only the extra nickname beside a matching replacement", async () => {
 	const { patch, change, agreement, remote, writes } = await setup(
 		person(taylor, { nickname: "T" }),
 	);
@@ -161,18 +159,14 @@ it("retires the old nickname beside a matching replacement and a Google-only add
 	const matching = { value: "Tay" };
 	const extra = { value: "Coach" };
 	patch({ nicknames: [matching, extra] });
-	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	expect(await send()).toMatchObject({ updated: 0, conflicts: 1 });
 	expect(writes()).toHaveLength(0);
 	expect(remote()?.nicknames).toEqual([matching, extra]);
-	expect(await agreement("nicknames")).toMatchObject({
-		mine: [matching],
-		google: [matching],
-		updateTime: prior.updateTime,
-	});
-	await receive(1);
-	const { payload } = await question("google_update");
-	expect(payload.mine).toEqual({ nickname: { entries: [] } });
-	expect(payload.google).toEqual({ nickname: { entries: [], added: [extra] } });
+	expect(await agreement("nicknames")).toEqual(prior);
+	await receive(0, true);
+	const { payload } = await question("google_conflict");
+	expect(payload.received?.before).toEqual({ nickname: { entries: [] } });
+	expect(payload.received?.after).toEqual({ nickname: { entries: [], added: [extra] } });
 	expect(payload.received?.manual).toEqual(["nickname"]);
 });
 
@@ -291,23 +285,18 @@ async function declineMove() {
 it("still asks about a removed past job beside a matching promotion after declining a move", async () => {
 	const { patch, agreement, declined, remote, writes } = await declineMove();
 	patch({ organizations: [promotion] });
-	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	expect(await send()).toMatchObject({ updated: 0, conflicts: 1 });
 	expect(writes()).toHaveLength(0);
 	expect(remote()?.organizations).toEqual([promotion]);
-	expect(await agreement("organizations")).toMatchObject({
-		keptPastJob: true,
-		mine: [promotion],
-		google: [past, promotion],
-		updateTime: declined.updateTime,
-	});
-	await receive(1);
-	const { payload } = await question("google_update");
-	expect(payload.mine).toEqual({ organization: { entries: [], removed: [past] } });
-	expect(payload.google).toEqual({ organization: { entries: [] } });
+	expect(await agreement("organizations")).toEqual(declined);
+	await receive(0, true);
+	const { payload } = await question("google_conflict");
+	expect(payload.received?.before).toEqual({ organization: { entries: [], removed: [past] } });
+	expect(payload.received?.after).toEqual({ organization: { entries: [] } });
 	expect(payload.received?.manual).toEqual(["organization"]);
 });
 
-it("sends a department once when Google has a second copy of the job and an unreviewed employer", async () => {
+it("holds the department when Google has a second copy of the job and an unreviewed employer", async () => {
 	const { patch, agreement, remote, change } = await declineMove();
 	expect(await send()).toMatchObject({ conflicts: 1 });
 	const add = await question("google_conflict");
@@ -337,17 +326,12 @@ it("sends a department once when Google has a second copy of the job and an unre
 	});
 	const extra = { name: "East" };
 	patch({ organizations: [job, other, past, extra] });
-	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
-	const updated = { ...job, department: "Sales" };
-	expect(remote()?.organizations).toEqual([updated, other, past, extra]);
-	expect(await agreement("organizations")).toMatchObject({
-		carried: { 0: updated },
-		google: [updated, other, past],
-		updateTime: prior.updateTime,
-	});
-	await receive(1);
-	const { payload } = await question("google_update");
-	expect(payload.mine).toEqual({ organization: { entries: [] } });
-	expect(payload.google).toEqual({ organization: { entries: [], added: [extra] } });
+	expect(await send()).toMatchObject({ updated: 0, conflicts: 1 });
+	expect(remote()?.organizations).toEqual([job, other, past, extra]);
+	expect(await agreement("organizations")).toEqual(prior);
+	await receive(0, true);
+	const { payload } = await question("google_conflict");
+	expect(payload.received?.before).toEqual({ organization: { entries: [] } });
+	expect(payload.received?.after).toEqual({ organization: { entries: [], added: [extra] } });
 	expect(payload.received?.manual).toEqual(["organization"]);
 });

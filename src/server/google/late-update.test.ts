@@ -114,11 +114,10 @@ async function heldAnswer(refresh: boolean) {
 	const id = await add();
 	await send();
 	const { resource_name: name } = await link(id);
-	control.google.edit(name, { biographies: [{ value: "Google note" }] });
+	const { person: remote } = control.google.edit(name, { biographies: [{ value: "Google note" }] });
 	if (refresh) {
-		// A separate send advances the link etag without accepting Google's note.
-		await ctx.db.updateTable("person").set({ name_latin: "David Wu" }).execute();
-		expect(await send()).toMatchObject({ updated: 1 });
+		// Simulate an older installation that advanced only the etag.
+		await ctx.db.updateTable("google_link").set({ etag: remote.etag }).execute();
 	}
 	await editNote(id, "Local note");
 	expect(await send()).toMatchObject({ conflicts: 1 });

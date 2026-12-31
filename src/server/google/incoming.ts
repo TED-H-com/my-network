@@ -596,14 +596,9 @@ export function incomingPlan(
 	groups: ManagedGroups,
 	previous: string,
 	region: CountryCode,
+	incoming = incomingChanges(mapped, remote, groups, previous, region),
 ) {
-	const { edit, changes, received, local, reverse, returned } = incomingChanges(
-		mapped,
-		remote,
-		groups,
-		previous,
-		region,
-	);
+	const { edit, changes, received, local, reverse, returned } = incoming;
 	const plan = compare(knownTags(mapped, groups), remote, groups, JSON.stringify(reverse), region);
 	plan.conflicts = changes.map((change) => change.key);
 	const preview = reviewData(mapped, remote, groups, {
