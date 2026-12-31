@@ -235,7 +235,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - GET 回傳 200 `{createdAt,items}`，依請求順序排列。每筆含 `cardId` 和 `status`（`queued`、`running`、`done`、`failed` 或 `stale`）。失敗時附上簡短的 `reason`，例如 `auth`、`upstream_timeout`、`quota_exceeded` 或 `destination_changed`。若為 `reason: "too_long"`，`details` 會列出 `{field, limit}`，沒有可套用的差異。收到 `card` 事件後可重新取得結果。名片已刪除、改連其他人、重新確認、封存、修改影像或撤回同意時，只回傳識別碼和 `stale`。刪除名片或聯絡人時會移除辨識結果，即使保留名片也一樣。比對結果自送出起 24 小時後到期，不列入原生備份。找不到或已到期回傳 404 `not_found`。
 - 完成的項目包含 `uncertain` 和逐欄列出的 `differences`。每筆差異為 `{path,saved,read}`，缺值以空字串表示。路徑沿用草稿結構，例如 `person.name.local`、`identities[0].titles[1].latin`、`sharedContacts[0].value`。聯絡方式先依種類及正規化後的值配對，再比對同種類的其餘項目。新增項目排在原有項目之後。地址的兩種文字與分機分開比對。
 - 仍有效的項目會提供目前的草稿作為 PUT 草稿的 `base`，或提供 PUT 聯絡人所需的 `personId`、`baseUpdatedAt` 以及依序列出的關聯身分 `identityIds`。已確認的名片以目前的聯絡人、關聯身分、現任職稱和使用中的聯絡方式為準。請透過原有編輯路徑套用選擇。比對本身不會變更已儲存的資料或影像。
-- `read-waiting` 傳 `{includeFailed}`（布林值），回傳 `queued`（200）。
+- `read-waiting` 傳 `{includeFailed}`（布林值），回傳 `queued`（200）。只處理請求開始時已準備好且符合條件的草稿。每月剩餘額度必須足夠每張至少呼叫一次並使用一個詞元，否則回傳 429 `quota_exceeded`，整批都不會排入佇列。每次呼叫 AI 服務前仍會檢查額度。回傳的數量只計算新排入佇列的名片，略過期間已編輯、確認或排入佇列的草稿。中斷後可重試，將剩餘草稿排入佇列。
 - [預覽](../src/shared/confirm.ts)傳 `{draft, personId, isSelf, autoLink}`。將 `autoLink` 設為 `true` 可依組織比對身分。請檢查預計套用的 `edit`、`changes` 和 `questions`。
 - `confirm` 傳預覽回傳的 `draft`、`personId` 和 `baseUpdatedAt`，另加 `isSelf`、`relationship` 和 `faceIds`（限這張名片相關照片中的人臉，最多 50 個）。
 - 若加入新標籤後會超過 200 個不同的標籤，`preview` 和 `confirm` 都會回傳 409 `conflict`，`error.details` 包含 `reason: "tag_limit"`、`limit: 200` 和 `atLimit: 1`，名片仍未確認。草稿沒有加入新標籤時，即使原有標籤已超過上限，仍可預覽和確認，並保留所有標籤。

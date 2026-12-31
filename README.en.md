@@ -1175,6 +1175,13 @@ Everyday screens, 5000 people (API time in-process, without network):
 | Person page (`GET /api/people/:id`) | 1.3 / 1.8 ms | 8.3 / 21.0 ms |
 | Overview (`GET /api/dashboard`) | 12.4 / 16.5 ms | 32.0 / 43.7 ms |
 
+We also ran `node tools/bench/scale.ts` with 5,000 synthetic contacts and 10,000 card records on a shared 56-thread Xeon Gold 6132 host, Linux x64, Node 24.22.1 and local Postgres 17.11 (set `MYNETWORK_TEST_PG_URL` for Postgres). Each cell shows median in-process API time in ms on `de1cf72` → after limiting the overview queries, with one warm-up and five timed requests. Load varied. We repeated SQLite with both versions running side by side. The first page of contacts was unchanged in code.
+
+| Request | SQLite | SQLite side by side | Postgres |
+|---|---:|---:|---:|
+| Overview | 37.68 → 58.95 | 99.53 → 60.56 | 262.40 → 110.20 |
+| First page of contacts | 19.88 → 65.72 | 37.64 → 34.24 | 130.61 → 88.07 |
+
 Cards, pictures and faces:
 
 | | median / p95 |
