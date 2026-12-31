@@ -19,6 +19,7 @@ const EXPECTED_DESTINATIONS = [
 	{ path: "/people/:id", nav: "hidden", chrome: undefined },
 	{ path: "/capture", nav: "primary", chrome: undefined },
 	{ path: "/cards", nav: "primary", chrome: undefined },
+	{ path: "/cards/compare/:id", nav: "hidden", chrome: undefined },
 	{ path: "/cards/:id", nav: "hidden", chrome: undefined },
 	{ path: "/organizations", nav: "more", chrome: undefined },
 	{ path: "/organizations/:id", nav: "hidden", chrome: undefined },
@@ -34,7 +35,7 @@ const EXPECTED_DESTINATIONS = [
 ] as const;
 
 describe("DESTINATIONS route registry", () => {
-	it("defines all 19 product destinations with expected nav placement and chrome flags", () => {
+	it("defines all 20 product destinations with expected nav placement and chrome flags", () => {
 		expect(
 			DESTINATIONS.map((entry) => ({
 				path: entry.path,

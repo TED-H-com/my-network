@@ -6,9 +6,11 @@ import {
 	cardFacesSchema,
 	cardListSchema,
 	cardNeighboursSchema,
+	comparisonQueuedSchema,
 	dashboardSchema,
 	personListSchema,
 	type ReadDestination,
+	readingComparisonSchema,
 	readWaitingResultSchema,
 	selfSchema,
 	settingsSchema,
@@ -29,7 +31,13 @@ const path = (id: string) => `/api/cards/${encodeURIComponent(id)}`;
 const detail = (id: string, suffix = "", init?: RequestInit) =>
 	request(path(id) + suffix, cardDetailSchema, init);
 
+const comparisons = "/api/cards/readings/compare";
+
 export const cardsApi = {
+	compare: (cardIds: string[]) =>
+		request(comparisons, comparisonQueuedSchema, jsonBody("POST", { cardIds })),
+	comparison: (id: string) =>
+		request(`${comparisons}/${encodeURIComponent(id)}`, readingComparisonSchema),
 	list: (status: CardsQuery["status"], cursor: string | null, q = "") =>
 		request(`/api/cards${queryString({ status, cursor, q })}`, cardListSchema),
 	dashboard: () => request("/api/dashboard", dashboardSchema),
