@@ -383,6 +383,7 @@ upload limit (`MYNETWORK_MAX_RESTORE_MB`, default 4096 MiB). See [Performance](#
 import timings and the [original benchmark report](site/src/data/bench.json) for the full suite.
 
 **Field limits.** Text limits count UTF-16 code units, except that tag suggestion inputs count Unicode code points.
+If a value or list exceeds its limit, the app skips the whole AI reading or just the affected QR code, shows the field and its limit, and lets you read again or type the details.
 
 | Fields | Maximum, in order |
 |---|---|
@@ -391,8 +392,8 @@ import timings and the [original benchmark report](site/src/data/bench.json) for
 | Contact value / person note / role note / follow-up note | 2,000 / 20,000 / 4,000 / 2,000 |
 | Meeting occasion / introducer text / card note | 500 / 200 / 4,000 |
 | Card draft on creation, save or confirmation — other text items / length of each / uncertainties / path length / reason length / whole draft as compact UTF-8 JSON | 100 / 4,000 / 100 / 200 / 4,000 / 4 MiB |
-| AI reading, before QR additions — roles / titles per role / details per list / suggested tags | 20 / 20 / 50 / 8 |
-| AI reading — other text items / length each / languages / uncertainties after checks / length of each AI reason before QR checks | 30 / 1,000 / 10 / 60 / 300 |
+| AI reading including QR additions — roles / titles per role / details per list / suggested tags | 20 / 20 / 50 / 8 |
+| AI reading — other text items / length each / languages / uncertainties before and after checks / length of each AI reason before QR checks | 30 / 1,000 / 10 / 60 / 300 |
 | Tag suggestion input — roles / titles per role / addresses / other text items / code points per script of each field or per other text item | 8 / 8 / 6 / 12 / 300 |
 | Tag suggestions — source cards / tags per vocabulary / request timeout | 20 / 200 / 45 seconds |
 

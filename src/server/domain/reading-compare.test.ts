@@ -25,7 +25,13 @@ import { sha256Hex } from "../blobs/store.ts";
 import type { AppContext } from "../context.ts";
 import { createJobWorker } from "../jobs/worker.ts";
 import { writeInstallationBackup } from "./backup.ts";
-import { createCard, createCardWithDraft, reprocessCard, saveCardDraft } from "./cards.ts";
+import {
+	createCard,
+	createCardWithDraft,
+	reprocessCard,
+	saveCardDraft,
+	setCardSide,
+} from "./cards.ts";
 import { confirmCard, detachCard } from "./confirm.ts";
 import { archiveCard, deleteCard, deletePerson } from "./lifecycle.ts";
 import { mergePeople, undoMergePeople } from "./merge.ts";
@@ -524,6 +530,222 @@ describe("saved card comparisons", () => {
 		}
 		expect((await client.request(`${path}/${newId()}`)).status).toBe(404);
 		expect((await client.request(`${url}%00`)).status).toBe(404);
+	});
+
+	it.each(["refused", "accepted", "revoked"])(
+		"keeps an owner draft through picture preparation when replacement is %s",
+		async (outcome) => {
+			const id = await capture();
+			await saveCardDraft(ctx, id, saved);
+			await reprocessCard(ctx, id, { replaceDraft: true });
+			if (outcome === "revoked") await reprocessCard(ctx, id, { replaceDraft: false });
+			const rejected = outcome === "refused";
+			const value = rejected ? { ...answer, otherText: ["字".repeat(1001)] } : answer;
+			mock().control.enqueue({ value });
+			await drain(true);
+			const detail = cardDetailSchema.parse(
+				await (await client.request(`/api/cards/${id}`)).json(),
+			);
+			expect(detail.extractionStatus).toBe(rejected ? "failed" : "done");
+			if (outcome === "accepted") {
+				expect(detail.draftSource).toBe("ai");
+				expect(detail.draft.person.name).toEqual(answer.person.name);
+			} else {
+				expect(detail.draftSource).toBe("owner");
+				expect(detail.draft).toEqual(saved);
+			}
+			expect(mock().control.requests).toHaveLength(1);
+		},
+	);
+
+	it("refuses first, late and comparison answers once without changing saved content or Review", async () => {
+		const { control } = mock();
+		const raw = { ...answer, otherText: ["乙".repeat(1001)] };
+		const text = "mailto:kept@example.org";
+		const { id } = await createCard(ctx, { front: await QRCode.toBuffer(text, { width: 720 }) });
+		async function content() {
+			const all = await snapshot();
+			// The job updates status, diagnostics and the timestamp even when no content changes.
+			all.card =
+				all.card?.map((line) => {
+					const row = JSON.parse(line);
+					for (const key of [
+						"updated_at",
+						"extraction_status",
+						"extraction_error",
+						"extraction_provider",
+						"extraction_model",
+					])
+						delete row[key];
+					return JSON.stringify(row);
+				}) ?? [];
+			return all;
+		}
+		const detail = async () =>
+			cardDetailSchema.parse(await (await client.request(`/api/cards/${id}`)).json());
+		async function refused(hold: string, prepare = false, edit = false) {
+			control.enqueue({ value: raw, hold });
+			const work = drain(prepare);
+			let before: Awaited<ReturnType<typeof content>>;
+			try {
+				await held(control, hold);
+				if (edit) await saveCardDraft(ctx, id, saved);
+				before = await content();
+			} finally {
+				control.release(hold);
+				await work;
+			}
+			expect(await content()).toEqual(before);
+			expect(await detail()).toMatchObject({
+				extractionStatus: "failed",
+				extractionError: "upstream_failed/too_long: otherText > 1000",
+				codes: [{ text }],
+			});
+		}
+		await refused("first", true);
+		expect((await detail()).draft.sharedContacts[0]?.value).toBe("kept@example.org");
+		expect((await detail()).extraction).toBeNull();
+		control.enqueue({ value: emptyExtraction() });
+		await reprocessCard(ctx, id, { replaceDraft: false });
+		await drain();
+		expect((await detail()).extractionStatus).toBe("done");
+		await reprocessCard(ctx, id, { replaceDraft: false });
+		await refused("late", false, true);
+		const previous = await content();
+		control.enqueue({ value: raw });
+		await reprocessCard(ctx, id, { replaceDraft: true });
+		await drain();
+		expect(await content()).toEqual(previous);
+		expect((await detail()).draft).toEqual(saved);
+
+		const before = await snapshot();
+		control.enqueue({ value: raw });
+		const url = await start(id);
+		await drain();
+		expect((await poll(url)).items).toEqual([
+			{
+				cardId: id,
+				base: saved,
+				status: "failed",
+				reason: "too_long",
+				details: { field: "otherText", limit: 1000 },
+			},
+		]);
+		expect((await rows())[0]?.reading_json).toBeNull();
+		expect(await snapshot()).toEqual(before);
+		expect(before.review_item).toEqual([]);
+		expect(control.requests).toHaveLength(5);
+		const attempts = await ctx.db
+			.selectFrom("job")
+			.select(["status", "attempts"])
+			.where("kind", "=", "card.read")
+			.execute();
+		expect(attempts.filter((row) => row.status === "failed")).toEqual(
+			Array(3).fill({ status: "failed", attempts: 1 }),
+		);
+		const charges = await usage();
+		expect(charges).toHaveLength(5);
+		expect(charges.every((row) => row.purpose === "card_read" && row.outcome === "ok")).toBe(true);
+		expect(charges.map((row) => [row.input_tokens, row.output_tokens]).sort()).toEqual(
+			control.requests.map((req) => [req.usage?.inputTokens, req.usage?.outputTokens]).sort(),
+		);
+	});
+
+	it("shows the whole omitted structured QR locally, at reset, after reading and in comparison", async () => {
+		ctx.config.ai = { provider: null, model: null, apiKey: null, baseUrl: null };
+		const text = `MECARD:N:${"A".repeat(501)};EMAIL:discard@example.org;;`;
+		const other = "mailto:kept@example.org";
+		const picture = (code: string) => QRCode.toBuffer(code, { width: 720 });
+		const { id } = await createCard(ctx, {
+			front: await picture(text),
+			back: await picture(other),
+		});
+		await drain(true);
+		const path = `/api/cards/${id}`;
+		const detail = async () => cardDetailSchema.parse(await (await client.request(path)).json());
+		const local = await detail();
+		const omitted = [
+			{
+				codeId: local.codes.find((code) => code.text === text)?.id,
+				reason: "field_too_long",
+				field: "name",
+				limit: 500,
+			},
+		];
+		expect(omitted[0]?.codeId).toBeTruthy();
+		for (const card of [
+			local,
+			cardDetailSchema.parse(
+				await (await client.request(`${path}/draft`, { method: "DELETE" })).json(),
+			),
+		]) {
+			expect(card.omittedQrCodes).toEqual(omitted);
+			expect(card.draft).toEqual({
+				...emptyDraft(),
+				sharedContacts: [cardContact("email", "kept@example.org", { label: "QR" })],
+			});
+		}
+		expect(await usage()).toEqual([]);
+		enable();
+		async function checkPrompt(hold: string) {
+			const { control } = mock();
+			control.enqueue({ hold, value: answer });
+			const work = drain();
+			try {
+				await held(control, hold);
+				const body = JSON.stringify(control.requests.find((req) => req.hold === hold)?.body);
+				expect(body).toContain("kept@example.org");
+				expect(body).not.toContain("discard@example.org");
+				expect(body).not.toContain(`name: ${"A".repeat(80)}`);
+			} finally {
+				control.release(hold);
+				await work;
+			}
+		}
+		await reprocessCard(ctx, id, { replaceDraft: false });
+		await checkPrompt("normal");
+		const read = await detail();
+		expect(read.codes).toEqual(local.codes);
+		expect(read.extraction?.omittedQrCodes).toEqual(omitted);
+		expect(read.draft.person.name).toEqual(answer.person.name);
+		expect(read.draft.sharedContacts.at(-1)?.value).toBe("kept@example.org");
+		const url = await start(id);
+		await checkPrompt("compare");
+		expect((await poll(url)).items[0]?.omittedQrCodes).toEqual(omitted);
+		expect(mock().control.requests).toHaveLength(2);
+
+		const retake = `MECARD:N:${"B".repeat(501)};;`;
+		await setCardSide(ctx, id, "front", await picture(retake), "owner");
+		mock().control.enqueue({ value: { ...answer, otherText: ["乙".repeat(1001)] } });
+		await drain(true);
+		const changed = await detail();
+		expect(changed.extractionStatus).toBe("failed");
+		expect(changed.extraction?.omittedQrCodes).toEqual(omitted);
+		const codeId = changed.codes.find((code) => code.text === retake)?.id;
+		expect(codeId).toBeTruthy();
+		expect(changed.omittedQrCodes).toEqual([{ ...omitted[0], codeId }]);
+	});
+
+	it("keeps a reset blank draft unclaimed when its next reading is refused", async () => {
+		ctx.config.ai = { provider: null, model: null, apiKey: null, baseUrl: null };
+		const id = await capture();
+		await drain(true);
+		await saveCardDraft(ctx, id, saved);
+		const reset = await client.request(`/api/cards/${id}/draft`, { method: "DELETE" });
+		expect(cardDetailSchema.parse(await reset.json())).toMatchObject({
+			draft: emptyDraft(),
+			draftSource: "none",
+		});
+		enable();
+		mock().control.enqueue({ value: { ...answer, otherText: ["乙".repeat(1001)] } });
+		await reprocessCard(ctx, id, { replaceDraft: false });
+		await drain();
+		const card = await client.request(`/api/cards/${id}`);
+		expect(cardDetailSchema.parse(await card.json())).toMatchObject({
+			extractionStatus: "failed",
+			draft: emptyDraft(),
+			draftSource: "none",
+		});
 	});
 
 	it("leaves oversized plain QR text out of local draft preparation and reset without billing", async () => {

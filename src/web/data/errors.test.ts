@@ -243,3 +243,12 @@ it.each([
 		expect(errorText(t, incomplete)).toBe(t("errors.tooLarge"));
 	}
 });
+
+it("describes whole draft byte limits without exposing stored diagnostics", () => {
+	const failure = "upstream_failed/too_long: draftBytes > 4194304";
+	expect(storedErrorText(zh, failure)).toContain("整份草稿超過 4 MiB");
+	expect(storedErrorText(en, failure)).toContain("The whole draft exceeds 4 MiB");
+	expect(storedErrorText(en, "upstream_failed/too_long: unknown > 500")).toBe(
+		en("errors.upstreamFailed"),
+	);
+});

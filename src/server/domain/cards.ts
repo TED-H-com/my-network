@@ -26,7 +26,6 @@ import {
 	cardDraftSchema,
 	draftFromExtraction,
 	emptyDraft,
-	MAX_QR_TEXT_UNITS,
 	type OmittedQrCode,
 	storedExtractionSchema,
 } from "../../shared/extraction.ts";
@@ -493,7 +492,7 @@ function toCardImage(row: CardImageTable): CardImage {
 }
 
 /** What the codes printed on a card say, gathered over both sides. */
-export async function cardQrFacts(db: Queryable, cardId: string) {
+export async function cardQrCodes(db: Queryable, cardId: string) {
 	const rows = await db
 		.selectFrom("qr_payload")
 		.innerJoin("card_image", "card_image.id", "qr_payload.card_image_id")
@@ -501,14 +500,15 @@ export async function cardQrFacts(db: Queryable, cardId: string) {
 		.where("card_image.card_id", "=", cardId)
 		.orderBy("qr_payload.id")
 		.execute();
-	const omittedQrCodes: OmittedQrCode[] = [];
-	const facts = collectQrFacts(
-		rows.map((row) => ({ ...parseQrPayload(row.text), codeId: row.id })),
-		({ codeId }) => {
-			omittedQrCodes.push({ codeId, reason: "text_too_long", limit: MAX_QR_TEXT_UNITS });
-		},
-	);
-	return { facts, omittedQrCodes };
+	return parseCodes(rows);
+}
+
+function parseCodes(rows: { id: string; text: string }[]) {
+	return rows.map((row) => ({ ...parseQrPayload(row.text), codeId: row.id }));
+}
+
+export async function cardQrFacts(db: Queryable, cardId: string) {
+	return collectQrFacts(await cardQrCodes(db, cardId));
 }
 
 /**
@@ -585,6 +585,11 @@ export async function getCardDetail(db: Queryable, id: string): Promise<CardDeta
 	const draft = draftOf(card);
 	const { people, candidates } = await cardCandidates(db, card, draft);
 
+	const extraction = extractionOf(card);
+	const omittedQrCodes: OmittedQrCode[] = [];
+	// A failed retake can leave the previous reading on file. Its code IDs belong to the old picture.
+	if (codes.length && (!extraction || card.extraction_status !== "done"))
+		collectQrFacts(parseCodes(codes), omittedQrCodes);
 	const summary = toCardSummary(card, images);
 	for (const change of await adjustments(db, id).execute()) {
 		const image = summary.images.find((item) => item.side === change.side);
@@ -598,7 +603,8 @@ export async function getCardDetail(db: Queryable, id: string): Promise<CardDeta
 		extractionError: card.extraction_error,
 		draftSource: card.draft_source,
 		draft,
-		extraction: extractionOf(card),
+		extraction,
+		...(omittedQrCodes.length && { omittedQrCodes }),
 		relationship: relationshipOf(card),
 		codes: codes.map((code) => ({
 			id: code.id,
@@ -739,7 +745,7 @@ export async function saveCardDraft(
 				search_text: cardSearchText({ ...meeting, draft_json: next }, await defaultRegion(tx)),
 				draft_source: "owner",
 				updated_at: at,
-				...(card.import_draft_json != null && { replace_draft_hash: null }),
+				replace_draft_hash: null,
 			})
 			.where("id", "=", cardId)
 			.where("status", "=", "draft");
@@ -775,7 +781,7 @@ async function resetDraftValue(
 			details: { reason: "no_reading" },
 		});
 	}
-	const { facts: qr } = await cardQrFacts(db, card.id);
+	const qr = await cardQrFacts(db, card.id);
 	return hasQrFacts(qr)
 		? { source: "qr", json: JSON.stringify(draftFromQr(qr)) }
 		: { source: "none", json: JSON.stringify(emptyDraft()) };
@@ -1235,7 +1241,7 @@ export async function reprocessCard(
 		// A destination change can withdraw the prior approval while a request is waiting.
 		if (options.replaceDraft || card.extraction_status === "not_requested") requireSession?.();
 		assertDraft(card, "it is no longer read again.");
-		const permission: Partial<CardTable> = {};
+		const permission: Partial<CardTable> = { replace_draft_hash: null };
 		if (card.import_draft_json !== null) {
 			const current = await getAiSettingsView({ config: ctx.config, db: tx });
 			const destination = readDestinationSchema.safeParse(options.destination);
@@ -1245,7 +1251,6 @@ export async function reprocessCard(
 				});
 			}
 			permission.import_destination_json = JSON.stringify(destination.data);
-			permission.replace_draft_hash = null;
 			if (options.replaceDraft) {
 				const base = JSON.stringify(options.base && cardDraftSchema.parse(options.base));
 				if (base !== JSON.stringify(draftOf(card)))
@@ -1256,7 +1261,8 @@ export async function reprocessCard(
 					permission.replace_draft_hash = sha256Hex(Buffer.from(base));
 			}
 		} else if (options.replaceDraft && card.draft_source === "owner") {
-			permission.draft_source = "none";
+			// Keep the owner source through preparation. Only a successful reading may replace it.
+			permission.replace_draft_hash = sha256Hex(Buffer.from(JSON.stringify(draftOf(card))));
 		}
 		const unprepared = await tx
 			.selectFrom("card_image")
