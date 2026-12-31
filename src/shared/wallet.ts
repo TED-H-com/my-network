@@ -89,7 +89,6 @@ export const walletPageSchema = z.object({
 	rows: z.array(walletRowSchema),
 	nextCursor: z.string().nullable(),
 });
-export type WalletPage = z.infer<typeof walletPageSchema>;
 
 export const walletPreviewSchema = walletPageSchema.extend({
 	token: z.string(),

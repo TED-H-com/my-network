@@ -82,7 +82,6 @@ export const lineCheckSchema = z.object({
 	webhookUrl: lineViewSchema.shape.webhookUrl,
 	liffEndpointUrl: lineViewSchema.shape.liffEndpointUrl,
 });
-export type LineCheck = z.infer<typeof lineCheckSchema>;
 
 export const lineLinkCodeSchema = z.object({
 	code: z.string().length(8),
@@ -123,16 +122,13 @@ export const lineWebhookStatusSchema = z.object({
 export type LineWebhookStatus = z.infer<typeof lineWebhookStatusSchema>;
 
 export const richMenuRemoveSchema = z.object({ ...menuFields.shape });
-export type RichMenuRemove = z.infer<typeof richMenuRemoveSchema>;
 export const richMenuCreateSchema = z.object({
 	...menuFields.shape,
 	cleanupFailedId: z.string().nullable(),
 });
-export type RichMenuCreate = z.infer<typeof richMenuCreateSchema>;
 export const richMenuCheckSchema = z.object({
 	...menuFields.shape,
 	exists: z.boolean(),
 	linked: z.boolean(),
 });
-export type RichMenuCheck = z.infer<typeof richMenuCheckSchema>;
 export const lineUnlinkSchema = z.object({ ok: z.literal(true) });
