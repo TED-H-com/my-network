@@ -396,7 +396,7 @@ See [photos sent through LINE](#optional-inputs-名片快手-backups-and-line) f
 a role up to 50 titles and 500 cards. Each input image is limited to 80 million pixels. Ordinary uploads default to
 25 MiB per request (`MYNETWORK_MAX_UPLOAD_MB`, 1–200). Web backup inspection and restore have a separate
 upload limit (`MYNETWORK_MAX_RESTORE_MB`, default 4096 MiB). See [Performance](#performance) for
-import timings and the [original benchmark report](site/src/data/bench.json) for the full suite.
+import timings and the [benchmark report](site/src/data/bench.json) for the full suite.
 
 **Field limits.** When text exceeds a limit, the editor keeps it in full and shows the count under the field.
 Contact, organization, card draft and tag fields, keyword searches and tag suggestion inputs count Unicode code points.
@@ -488,10 +488,10 @@ the running ratio stays at or below 99 to 1. The web upload limit still applies 
 The Export & backup screen and the CLI show the schema upgrade before you confirm. Restore applies the intervening migrations to a
 temporary copy of an older backup’s records. If the backup is newer, update My Network first. Unknown schemas are refused.
 
-Restoring `test/fixtures/backups/v0.1.0.zip` took **201 ms on SQLite** and **717 ms on local Postgres 17**.
-These are medians of three calls to `restoreInstallationBackup` after one warm-up per backend, each on a fresh
-installation with local image storage (Intel Xeon Gold 6132, Node 24.22.1). Timing includes ZIP verification,
-migration, all 93 images and cleanup.
+Restoring `test/fixtures/backups/v0.1.0.zip` took **226 ms on SQLite** and **921 ms on local Postgres**.
+We measured revision `c36a583` in the [benchmark environment](#performance). These are medians of three calls to
+`restoreInstallationBackup` after one warm-up per database. Each used a fresh installation with local
+image storage. Timing includes ZIP verification, migration, all 93 images and cleanup.
 
 ## Exports and interoperability
 
@@ -1222,77 +1222,91 @@ and the Supabase e-mail sign-in page.
 
 ## Performance
 
-The [original benchmark](site/src/data/bench.json) includes raw samples from `c7f6ccb`. The later batch import,
-v0.1.0 fixture restore, event-loop comparison and modern portrait results are historical summaries.
-Their raw runs are unavailable here.
+We measured release candidate `c36a583`. The [full benchmark report](site/src/data/bench.json) contains the
+individual samples from `npm run bench -- --strict`. The previous report is in the Git history. The fixture
+restore, larger dataset and event-loop delay have separate summaries. Face matching accuracy comes from earlier tests.
 
-We reran the import suite after adding batch writes. Both runs used synthetic data on an Intel Xeon Gold 6132 (56 logical CPUs), 499 GiB RAM, Linux x64,
-Node 24.22.1 and local Postgres 17. Each cell shows median / p95 after 2 warm-ups and 10 timed runs
-(3 timed runs for imports and backups).
+Intel Xeon Gold 6132 (56 logical CPUs) · 499.3 GiB · Linux x64 · Node 24.22.1 · local Postgres
 
-Everyday screens, 5000 people (API time in-process, without network):
+We set `MYNETWORK_BENCH_PG_URL` to a local test database. The suite uses synthetic contacts and cards
+and one public-domain portrait for face timings. The benchmark tables show median / p95 after two warm-ups
+and ten timed runs (three for imports and backups). With these sample counts, nearest-rank p95 is the longest time.
 
-| | SQLite | Postgres |
+In-process API times include reading the response and exclude network latency. Remote Supabase adds network round trips.
+
+### Everyday screens, 5000 people
+
+| Median / p95 | SQLite | Postgres |
 |---|---:|---:|
-| Contact list (`GET /api/people`) | 13.7 / 14.0 ms | 45.3 / 57.8 ms |
-| Keyword search (`?q=林`) | 5.9 / 10.1 ms | 32.1 / 32.5 ms |
-| Person page (`GET /api/people/:id`) | 1.3 / 1.8 ms | 8.3 / 21.0 ms |
-| Overview (`GET /api/dashboard`) | 12.4 / 16.5 ms | 32.0 / 43.7 ms |
+| Contact list (`GET /api/people`) | 15.6 / 19.9 ms | 46.0 / 63.7 ms |
+| Keyword search (`GET /api/people?q=林`) | 6.6 / 9.8 ms | 37.8 / 38.8 ms |
+| Person page (`GET /api/people/:id`) | 1.7 / 2.0 ms | 14.5 / 21.2 ms |
+| Overview (`GET /api/dashboard`) | 18.0 / 23.8 ms | 62 / 72 ms |
 
-We also ran `node tools/bench/scale.ts` with 5,000 synthetic contacts and 10,000 card records on a shared 56-thread Xeon Gold 6132 host, Linux x64, Node 24.22.1 and local Postgres 17.11 (set `MYNETWORK_TEST_PG_URL` for Postgres). Each cell shows median in-process API time in ms on `de1cf72` → after limiting the overview queries, with one warm-up and five timed requests. Load varied. We repeated SQLite with both versions running side by side. The first page of contacts was unchanged in code.
+### Cards, pictures and faces
 
-| Request | SQLite | SQLite side by side | Postgres |
-|---|---:|---:|---:|
-| Overview | 37.68 → 58.95 | 99.53 → 60.56 | 262.40 → 110.20 |
-| First page of contacts | 19.88 → 65.72 | 37.64 → 34.24 | 130.61 → 88.07 |
-
-Cards, pictures and faces:
-
-| | median / p95 |
+| Measurement | Median / p95 |
 |---|---:|
-| Card photo: outline and perspective correction, 3000×2250 JPEG | 610 / 685 ms |
-| New card to draft (upload → prepare → read → draft, AI mock answers at once), SQLite · Postgres | 497 / 549 ms · 594 / 632 ms |
-| Face engine start | 184 / 225 ms |
-| Face detection and embedding, 606×800 · 4096×3072 | 88 / 97 ms · 224 / 236 ms |
-| Digital card SVG · PNG at 300 dpi · card sheet PDF | 4.9 / 9.7 ms · 53 / 62 ms · 275 / 326 ms |
-| True-size scan sheet of 10 cards (PDF) | 205 / 230 ms |
+| Card photo outline and perspective correction (`3000×2250 JPEG`) | 577 / 628 ms |
+| New card to draft (immediate AI mock), SQLite · Postgres | 515 / 523 ms · 660 / 703 ms |
+| Face engine start | 188 / 233 ms |
+| Detect and embed 606×800 | 85 / 97 ms |
+| Detect and embed 4096×3072 | 230 / 238 ms |
+| Digital card SVG | 4.9 / 5.7 ms |
+| SVG to PNG, 300 dpi | 51 / 107 ms |
+| Card sheet PDF | 270 / 279 ms |
+| True-size scan sheet of 10 cards (PDF) | 201 / 222 ms |
 
-Moving data, 5000 people:
+The card test covers upload, image preparation, reading and draft creation. A real AI provider adds its own response time. The digital card and PDF rows use SQLite.
 
-| | SQLite | Postgres |
+### Moving data, 5000 people
+
+| Median / p95 | SQLite | Postgres |
 |---|---:|---:|
-| Export vCard 3.0 | 365 / 370 ms | 1.3 / 1.4 s |
-| Export Google CSV | 645 / 652 ms | 2.6 / 2.6 s |
-| Backup ZIP with 50 cards | 1.9 / 1.9 s | 2.6 / 2.6 s |
-| Restore that ZIP | 1.8 / 1.8 s | 8.8 / 9.0 s |
+| Export vCard 3.0 | 424 / 492 ms | 2.1 / 2.3 s |
+| Export Google CSV | 717 / 758 ms | 3.9 / 4.3 s |
+| Backup ZIP with 50 cards | 3.0 / 3.1 s | 3.8 / 3.8 s |
+| Restore ZIP with 50 cards | 2.5 / 2.6 s | 9.8 / 9.9 s |
 
-We measured vCard 3.0 imports with `npm run bench -- --suite import --people 1000,5000` and
-`MYNETWORK_BENCH_PG_URL` set to the local test server. Each preview used an empty address book.
-Each apply started from a fresh installation and created every contact as new, without photos.
+### Importing vCard 3.0
 
-| vCard 3.0 import | SQLite | Postgres |
+Each preview used an empty address book. Each apply started from a fresh installation and added every contact as new, without photos.
+
+| Median / p95 | SQLite | Postgres |
 |---|---:|---:|
-| 1,000 contacts, preview | 0.125 / 0.126 s | 0.128 / 0.129 s |
-| 1,000 contacts, apply | 0.300 / 0.334 s | 0.866 / 0.946 s |
-| 5,000 contacts, preview | 0.414 / 0.439 s | 0.521 / 0.524 s |
-| 5,000 contacts, apply | 1.323 / 1.418 s | 3.826 / 3.833 s |
+| 1,000 contacts, preview | 96 / 104 ms | 152 / 159 ms |
+| 1,000 contacts, apply | 237 / 237 ms | 908 / 985 ms |
+| 5,000 contacts, preview | 467 / 572 ms | 499 / 508 ms |
+| 5,000 contacts, apply | 1.2 / 1.3 s | 3.7 / 3.8 s |
 
-A real AI provider adds its own reading time to a new card. A remote Supabase database adds network
-round trips to every Postgres measurement.
+### 5,000 contacts and 10,000 card records
+
+We ran `node tools/bench/scale.ts` on `c36a583` with synthetic contacts and copies of one draft,
+setting `MYNETWORK_TEST_PG_URL` for Postgres. Each cell is the median in-process API time for five requests
+after one warm-up. Research history used stored versions with three findings each. Queue times cover scheduling only.
+No background jobs ran and no AI provider was called. Shared host load can affect the timings.
+One-minute load averages recorded after each test ranged from 7.13 to 9.90.
+
+| Request | SQLite | Postgres |
+|---|---:|---:|
+| Overview | 21.92 ms | 84.54 ms |
+| First page of contacts (50 people) | 14.99 ms | 35.48 ms |
+| Research history for one card (50 versions) | 2.39 ms | 7.34 ms |
+| Queue 2,000 drafts for reading | 75.09 ms | 671.74 ms |
+| Queue 10,000 drafts for reading | 364.09 ms | 1878.60 ms |
 
 ### Event-loop delay during card processing
 
-Run `node tools/bench/imaging-delay.ts` separately to measure this checkout only. The main-thread column
-is historical. Each fresh process normalizes a 3000×2250 JPEG, finds the card outline
-and corrects perspective once without warm-up, then ten more times in sequence. A 10 ms timer records
-the longest delay beyond its scheduled interval in each phase. Values are medians of five runs per version
-on two Intel Xeon Gold 6132 CPUs at 2.60 GHz (56 logical CPUs), Linux x64, Node 24.22.1.
+We ran `node tools/bench/imaging-delay.ts` on `c36a583` with OpenCV in a worker. Each fresh process
+normalizes a 3000×2250 JPEG, finds the outline and corrects perspective once without warm-up, then ten more times
+in sequence. A 10 ms timer records the longest delay beyond its scheduled interval in each phase. Each column shows
+medians from five processes. The main-thread column is a historical summary. Its raw samples are unavailable here.
 
-| Measurement | OpenCV on main thread | OpenCV in worker |
+| Measurement | Main thread (historical) | Worker (`c36a583`) |
 |---|---:|---:|
-| First card, peak delay | 256.9 ms | 20.0 ms |
-| Next ten cards, peak delay | 142.7 ms | 40.2 ms |
-| Next ten cards, total time | 6.75 s | 6.22 s |
+| First card, peak delay | 256.9 ms | 37.7 ms |
+| Next ten cards, peak delay | 142.7 ms | 37.2 ms |
+| Next ten cards, total time | 6.75 s | 6.14 s |
 
 ## Development
 
