@@ -35,6 +35,7 @@ import {
 import { useT } from "../../i18n/index.tsx";
 import { useFocusOnChange } from "../../ui/focus.ts";
 import { Button, Card, cx, Dialog, ErrorState, useConfirm } from "../../ui/index.ts";
+import { Alert } from "../../ui/recoveryFocus.tsx";
 import { BatchReview } from "./BatchReview.tsx";
 import { Burst } from "./Burst.tsx";
 import { type Batch, carriedDetails, queueFronts, reviewFronts, withDetails } from "./batch.ts";
@@ -342,6 +343,7 @@ function useCapture() {
 		carried,
 		setCarried,
 		full: enqueue.error instanceof QueueFull ? enqueue.error.waiting : undefined,
+		error: enqueue.error,
 		retry: enqueue.isError ? () => enqueue.mutate(enqueue.variables) : undefined,
 	};
 }
@@ -578,13 +580,14 @@ function CaptureStep({ capture }: { capture: CaptureState }) {
 				</>
 			)}
 			{capture.full !== undefined ? (
-				<p role="alert" className="text-danger-700">
+				<Alert as="p" actionError={capture.error} className="text-danger-700">
 					{t("capture.full", { count: capture.full, limit: UPLOAD_LIMIT })}
-				</p>
+				</Alert>
 			) : (
 				retry && (
 					<ErrorState
 						compact
+						actionError={capture.error}
 						title={t("capture.storage")}
 						description={t("errors.storage")}
 						onRetry={retry}

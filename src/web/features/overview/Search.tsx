@@ -110,6 +110,7 @@ function Photo({
 			{error && (
 				<ErrorState
 					compact
+					actionError={error}
 					description={errorText(t, error)}
 					onRetry={online ? () => mutate(file) : undefined}
 				/>

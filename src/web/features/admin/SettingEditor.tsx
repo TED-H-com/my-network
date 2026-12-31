@@ -5,6 +5,7 @@ import { queryKeys } from "../../data/keys.ts";
 import { researchSettings } from "../../data/research.ts";
 import { useT } from "../../i18n/index.tsx";
 import { Button } from "../../ui/index.ts";
+import { Alert } from "../../ui/recoveryFocus.tsx";
 import { Save, useAction } from "./common.tsx";
 import { editSettings, reconcileSettings, type SettingsDraft, settingConflict } from "./logic.ts";
 
@@ -91,10 +92,15 @@ export function useSettingEditor<
 			)
 		);
 	}
+	const conflicted = conflict(save.error);
 	const notice = refused && (
-		<p role="alert" className="rounded-xl bg-warning-50 p-3 text-warning-700">
+		<Alert
+			as="p"
+			actionError={conflicted ? save.error : null}
+			className="rounded-xl bg-warning-50 p-3 text-warning-700"
+		>
 			{t("admin.settingsChanged")}
-		</p>
+		</Alert>
 	);
 	return {
 		value,
@@ -106,7 +112,7 @@ export function useSettingEditor<
 		dirty: Object.keys(draft).length > 0,
 		refused: !!refused,
 		isPending: save.isPending,
-		error: conflict(save.error) ? null : save.error,
+		error: conflicted ? null : save.error,
 	};
 }
 

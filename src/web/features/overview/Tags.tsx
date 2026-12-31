@@ -22,6 +22,7 @@ import {
 	TextField,
 	useConfirm,
 } from "../../ui/index.ts";
+import { Alert } from "../../ui/recoveryFocus.tsx";
 import { byCategory } from "./logic.ts";
 import { linkStyle, Problem, Status, useOnline } from "./Shared.tsx";
 
@@ -178,18 +179,18 @@ function TagFields({ editor }: { editor: TagEditor }) {
 			}}
 		>
 			{missing && (
-				<p role="alert" className="text-warning-700">
+				<Alert as="p" actionError={save.handled ? save.error : null} className="text-warning-700">
 					{t("overview.tagMissing")}
-				</p>
+				</Alert>
 			)}
 			{changed && (
 				<div className="rounded-xl bg-warning-50 p-3 text-warning-700">
-					<p role="alert">
+					<Alert as="p" actionError={save.handled ? save.error : null}>
 						{t("overview.tagChanged", {
 							name: changed.name,
 							category: t(`tagCategories.${changed.category}`),
 						})}
-					</p>
+					</Alert>
 					<Button variant="secondary" onClick={loadStored}>
 						{t("overview.loadTag")}
 					</Button>
@@ -318,7 +319,7 @@ function TagActions({ item, editor }: TagActionProps) {
 						}))}
 				/>
 			)}
-			<Problem error={merge.error ?? remove.error} reload={reload} />
+			<Problem error={[merge.error, remove.error]} reload={reload} />
 			<div className="flex flex-wrap justify-end gap-2">
 				{tags.length > 1 && <MergeTagButton item={item} editor={editor} />}
 				<DeleteTagButton item={item} editor={editor} />

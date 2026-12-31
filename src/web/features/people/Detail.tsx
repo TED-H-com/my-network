@@ -359,7 +359,7 @@ export function Detail({ id }: { id: string }) {
 						</p>
 					</div>
 				</div>
-				<Problem error={result.error} retry={result.refetch} />
+				<Problem actionError={null} error={result.error} retry={result.refetch} />
 				<Actions person={person} />
 			</div>
 			{moving && <MergeRole {...moving} close={() => setMoving(null)} />}

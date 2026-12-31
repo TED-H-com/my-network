@@ -107,7 +107,10 @@ export function FaceCalibrationPanel({
 			>
 				{t("admin.calibration.start")}
 			</Button>
-			<Failure error={start.error ?? status.error ?? cancel.error} />
+			<Failure
+				actionError={[start.error, cancel.error]}
+				error={start.error ?? status.error ?? cancel.error}
+			/>
 			{busy && (
 				<div className="flex items-center gap-3">
 					<progress

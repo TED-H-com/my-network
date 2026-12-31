@@ -523,6 +523,7 @@ function ProviderModelList({ form }: { form: ProviderForm }) {
 			{listing.error && (
 				<ErrorState
 					compact
+					actionError={listing.error}
 					title={t("admin.listFailed")}
 					description={errorText(t, listing.error)}
 					onRetry={canList ? () => listing.mutate(undefined, refreshUsage) : undefined}

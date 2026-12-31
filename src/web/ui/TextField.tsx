@@ -6,6 +6,7 @@ export interface TextFieldProps extends InputHTMLAttributes<HTMLInputElement> {
 	readonly ref?: Ref<HTMLInputElement> | undefined;
 	readonly label?: ReactNode | undefined;
 	readonly hint?: ReactNode | undefined;
+	readonly actionError?: Error | null | undefined;
 	readonly error?: ReactNode | undefined;
 	readonly leading?: ReactNode | undefined;
 	readonly trailing?: ReactNode | undefined;
@@ -18,6 +19,7 @@ export function TextField({
 	id,
 	label,
 	hint,
+	actionError,
 	error,
 	required = false,
 	leading,
@@ -81,6 +83,7 @@ export function TextField({
 			id={inputId}
 			label={label}
 			hint={hint}
+			actionError={actionError}
 			error={error}
 			required={required}
 			hintId={hintId}

@@ -135,7 +135,7 @@ function TokenRow({ token, onEnd }: { token: ApiToken; onEnd: () => void }) {
 					</Button>
 				)}
 			</div>
-			<Failure error={revoke.error ?? remove.error} />
+			<Failure error={[revoke.error, remove.error]} />
 		</div>
 	);
 }
@@ -348,6 +348,7 @@ export function Passphrase() {
 					autoComplete="current-password"
 					value={current}
 					onValueChange={setCurrent}
+					actionError={change.error}
 					error={change.error && signInError(t, change.error, false)}
 				/>
 				<TextField
@@ -454,7 +455,7 @@ export function Calendar() {
 							</Button>
 						)}
 					</div>
-					<Failure error={create.error ?? disable.error} />
+					<Failure error={[create.error, disable.error]} />
 				</>
 			)}
 		</Loaded>

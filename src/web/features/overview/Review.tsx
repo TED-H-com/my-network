@@ -53,7 +53,7 @@ function ScanContacts() {
 					{scan && scanMessage(scan, language)}
 				</p>
 			</div>
-			<Problem error={change.error ?? query.error} />
+			<Problem actionError={change.error} error={change.error ?? query.error} />
 		</div>
 	);
 }

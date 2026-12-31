@@ -110,7 +110,7 @@ function SyncActions({ state, save }: { state: GoogleStatus; save: OptionsEditor
 	return (
 		<>
 			<Failure
-				error={save.error ?? send.error ?? receive.error ?? cancel.error}
+				error={[save.error, send.error, receive.error, cancel.error]}
 				messages={googleMessages}
 			/>
 			{state.active ? (
