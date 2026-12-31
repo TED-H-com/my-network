@@ -114,6 +114,7 @@ it("upgrades populated 0009 in place and restores its native backup", async () =
 			"0011_card_search",
 			"0012_name_parts",
 			"0013_card_research",
+			"0014_reading_compare",
 		]);
 		expect(await loadCardRow(stage.db, id)).toEqual({
 			...before,

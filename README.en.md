@@ -171,6 +171,7 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   If the AI reading arrives after you edit the draft, you can select which empty fields to fill, including each script separately.
   New contact details and roles are offered as separate entries, and saving the draft keeps your choices.
   Check the marked fields against the card. Saving or resetting a draft leaves no change log entry.
+  Through the API, you can read 1–6 saved cards again to compare them with the saved details. Each card counts as one reading. Nothing changes until you apply a difference.
   In **Cards**, filter by status or queue waiting readings, including earlier failures if needed.
   Open a card from the list and use **Previous card** or **Next card** to follow the filtered list in order.
   While that list has another card, a card you confirm stays open so that you can continue with the next one;

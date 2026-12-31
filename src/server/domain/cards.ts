@@ -968,7 +968,7 @@ async function bumpPictures(db: Queryable, at: string, card: CardTable): Promise
 	return rev;
 }
 
-function assertNotArchived(card: Pick<CardTable, "status">): void {
+export function assertNotArchived(card: Pick<CardTable, "status">): void {
 	if (card.status === "archived") {
 		throw new AppError("conflict", "This card is archived. Restore it first.");
 	}

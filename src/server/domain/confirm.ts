@@ -143,14 +143,18 @@ const isVoiceLine = (kind: ContactEdit["kind"]) => kind === "mobile" || kind ===
  * "phone" and once as "mobile" is still the same number; the same number with another extension
  * is another desk.
  */
-function contactMatches(stored: ContactEdit, card: ContactEdit, region: CountryCode): boolean {
+export function contactMatches(
+	stored: ExtractedContact,
+	card: ExtractedContact,
+	region: CountryCode,
+): boolean {
 	const sameKind =
 		stored.kind === card.kind || (isVoiceLine(stored.kind) && isVoiceLine(card.kind));
 	if (!sameKind || isTaxId(stored) !== isTaxId(card)) return false;
 	if (card.kind === "address") {
 		return agrees(stored.value, card.value) || agrees(stored.valueLatin, card.valueLatin);
 	}
-	const basis = (contact: ContactEdit) =>
+	const basis = (contact: ExtractedContact) =>
 		contact.value !== "" ? contact.value : contact.valueLatin;
 	const a = normalizeContact(stored.kind, basis(stored), region);
 	const b = normalizeContact(card.kind, basis(card), region);
@@ -824,6 +828,7 @@ async function writeConfirmedCard(
 		...meetingColumns(request.relationship),
 		draft_json: JSON.stringify(request.draft),
 	};
+	await tx.deleteFrom("reading_compare").where("card_id", "=", cardId).execute();
 	await tx
 		.updateTable("card")
 		.set({
@@ -1148,6 +1153,8 @@ async function releaseCard(
 		.set({ person_id: null })
 		.where("card_id", "=", cardId)
 		.execute();
+	// Detaching and confirming again can reproduce the same person, timestamp and links.
+	await tx.deleteFrom("reading_compare").where("card_id", "=", cardId).execute();
 	await tx
 		.updateTable("card")
 		.set({ person_id: null, status: "draft", confirmed_at: null, updated_at: at })

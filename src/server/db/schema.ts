@@ -405,6 +405,16 @@ export interface GoogleLinkTable {
 }
 
 export interface Database {
+	reading_compare: {
+		job_id: string;
+		card_id: string;
+		person_id: string | null;
+		confirmed_at: string | null;
+		image_rev: number;
+		destination_json: string;
+		reading_json: string | null;
+		failure: string | null;
+	};
 	google_link: GoogleLinkTable;
 	google_import: {
 		job_id: string;

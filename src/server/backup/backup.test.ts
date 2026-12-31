@@ -317,7 +317,14 @@ it("retains person creation keys and fingerprints across backup and restore", as
 it("covers the migrated tables, ordered columns and binary fields", async () => {
 	const actual = await source.ctx.db.introspection.getTables();
 	expect(actual.map((t) => t.name).sort()).toEqual(
-		[...BACKUP_TABLES.map((t) => t.name), "session", "job", "auth_secret", "google_import"].sort(),
+		[
+			...BACKUP_TABLES.map((t) => t.name),
+			"session",
+			"job",
+			"auth_secret",
+			"google_import",
+			"reading_compare",
+		].sort(),
 	);
 	// What each database calls a column of bytes.
 	const bytes = source.database.dialect === "postgres" ? "bytea" : "blob";
@@ -502,6 +509,7 @@ it("round trips every persistent table, real card images and all 512 embedding b
 	for await (const entry of check.eachEntry()) {
 		last = entry.fileName;
 		expect(entry.fileName).not.toBe("data/google_import.ndjson");
+		expect(entry.fileName).not.toBe("data/reading_compare.ndjson");
 		if (entry.fileName.startsWith("blobs/")) expect(entry.compressionMethod).toBe(0);
 		if (entry.fileName === "data/face.ndjson") {
 			const bytes = await buffer(await check.openReadStreamPromise(entry));
@@ -558,7 +566,13 @@ it("round trips every persistent table, real card images and all 512 embedding b
 	expect(
 		await target.ctx.db.selectFrom("blob").select("sha256").where("sha256", "in", left).execute(),
 	).toEqual([]);
-	for (const table of ["session", "job", "auth_secret", "google_import"] as const) {
+	for (const table of [
+		"session",
+		"job",
+		"auth_secret",
+		"google_import",
+		"reading_compare",
+	] as const) {
 		expect(await target.ctx.db.selectFrom(table).selectAll().execute()).toEqual([]);
 	}
 });

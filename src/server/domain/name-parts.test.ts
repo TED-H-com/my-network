@@ -504,6 +504,7 @@ it("migrates from 0010, upgrades existing people and restores a pre-column ZIP w
 			"0011_card_search",
 			"0012_name_parts",
 			"0013_card_research",
+			"0014_reading_compare",
 		]);
 		expect(await readDetail(stage.db, id)).toMatchObject({ name: full, ...none });
 		await restoreInstallationBackup(ctx, path);

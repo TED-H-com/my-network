@@ -352,6 +352,35 @@ export const readDestinationSchema = z.strictObject({
 });
 export type ReadDestination = z.infer<typeof readDestinationSchema>;
 
+export const MAX_COMPARE_CARDS = 6;
+export const compareReadingsSchema = z.strictObject({
+	cardIds: z
+		.array(entityId)
+		.min(1)
+		.max(MAX_COMPARE_CARDS)
+		.refine((ids) => new Set(ids).size === ids.length, "Choose distinct cards"),
+});
+export const comparisonQueuedSchema = z.object({ comparisonId: entityId });
+const differenceSchema = z.object({ path: z.string(), saved: z.string(), read: z.string() });
+export type ReadingDifference = z.infer<typeof differenceSchema>;
+const comparisonItemSchema = z.object({
+	cardId: entityId,
+	status: z.enum(["queued", "running", "done", "failed", "stale"]),
+	reason: z.string().optional(),
+	base: cardDraftSchema.optional(),
+	personId: entityId.optional(),
+	baseUpdatedAt: z.string().optional(),
+	identityIds: z.array(entityId).optional(),
+	differences: z.array(differenceSchema).optional(),
+	uncertain: cardDraftSchema.shape.uncertain.optional(),
+});
+export type ComparisonItem = z.infer<typeof comparisonItemSchema>;
+export const readingComparisonSchema = z.object({
+	createdAt: z.string(),
+	items: z.array(comparisonItemSchema).min(1).max(MAX_COMPARE_CARDS),
+});
+export type ReadingComparison = z.infer<typeof readingComparisonSchema>;
+
 export const cardReprocessSchema = z.object({
 	/** True lets the new reading replace a draft the owner has already edited. */
 	replaceDraft: z.boolean().default(false),

@@ -8,6 +8,7 @@ type Entity =
 	| "Tag"
 	| "Research"
 	| "Card"
+	| "Comparison"
 	| "Photo"
 	| "Face"
 	| "Review item"

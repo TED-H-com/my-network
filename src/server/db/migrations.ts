@@ -666,5 +666,50 @@ export function buildMigrations(dialect: SqlDialect): Record<string, Migration> 
 				await db.schema.dropTable("card_research").execute();
 			},
 		},
+		"0014_reading_compare": {
+			async up(db) {
+				// Job metadata retains the request order even when a cascade erases an answer.
+				await db.schema
+					.createTable("reading_compare")
+					.addColumn("job_id", "text", (c) =>
+						c.primaryKey().notNull().references("job.id").onDelete("cascade"),
+					)
+					.addColumn("card_id", "text", (c) =>
+						c.notNull().references("card.id").onDelete("cascade"),
+					)
+					.addColumn("person_id", "text", (c) => c.references("person.id").onDelete("cascade"))
+					.addColumn("confirmed_at", "text")
+					.addColumn("image_rev", "integer", (c) => c.notNull())
+					.addColumn("destination_json", "text", (c) => c.notNull())
+					.addColumn("reading_json", "text")
+					.addColumn("failure", "text")
+					.execute();
+				await db.schema
+					.createIndex("reading_card_idx")
+					.on("reading_compare")
+					.column("card_id")
+					.execute();
+				await db.schema
+					.createIndex("reading_person_idx")
+					.on("reading_compare")
+					.column("person_id")
+					.execute();
+				await db.schema
+					.createIndex("job_kind_created_idx")
+					.on("job")
+					.columns(["kind", "created_at"])
+					.execute();
+				await db.schema
+					.createIndex("job_kind_key_idx")
+					.on("job")
+					.columns(["kind", "dedupe_key"])
+					.execute();
+			},
+			async down(db) {
+				await db.schema.dropIndex("job_kind_key_idx").execute();
+				await db.schema.dropIndex("job_kind_created_idx").execute();
+				await db.schema.dropTable("reading_compare").execute();
+			},
+		},
 	};
 }
