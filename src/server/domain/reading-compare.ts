@@ -13,7 +13,7 @@ import {
 	draftFromExtraction,
 	omittedQrCodesSchema,
 } from "../../shared/extraction.ts";
-import { describeFailure } from "../../shared/failure.ts";
+import { describeFailure, formatFailure, parseFailure } from "../../shared/failure.ts";
 import { newId } from "../../shared/ids.ts";
 import type { AppContext } from "../context.ts";
 import type { CardTable, Database, Db } from "../db/schema.ts";
@@ -189,8 +189,8 @@ export async function compareReading(ctx: AppContext, run: JobRun) {
 		});
 	} catch (error) {
 		if (run.signal.aborted) throw error;
-		const { code, reason } = describeFailure(error);
-		failure = reason ?? code;
+		const why = describeFailure(error);
+		failure = why.details ? formatFailure(why) : (why.reason ?? why.code);
 	}
 	await writeTransaction(ctx.db, async (tx) => {
 		run.signal.throwIfAborted();
@@ -281,7 +281,13 @@ export async function getComparison(ctx: AppContext, comparisonId: string) {
 					omittedQrCodes: read.omittedQrCodes,
 				});
 			} else if (item.failure || job.status === "failed" || job.status === "done") {
-				items.push({ cardId, ...version, status: "failed", reason: item.failure ?? "internal" });
+				const details = parseFailure(item.failure ?? "")?.details;
+				items.push({
+					cardId,
+					...version,
+					status: "failed",
+					...(details ? { reason: "too_long", details } : { reason: item.failure ?? "internal" }),
+				});
 			} else items.push({ cardId, ...version, status: job.status });
 		}
 		return { createdAt, items };

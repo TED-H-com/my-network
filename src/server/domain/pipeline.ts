@@ -394,7 +394,7 @@ async function finishPreparation(ctx: AppContext, cardId: string, rev: number) {
 			updated_at: at,
 		};
 		if (card.status === "draft" && (card.draft_source === "none" || card.draft_source === "qr")) {
-			const { facts } = await cardQrFacts(tx, cardId);
+			const facts = await cardQrFacts(tx, cardId);
 			const found = hasQrFacts(facts);
 			patch.draft_json = found ? JSON.stringify(draftFromQr(facts)) : null;
 			patch.search_text = cardSearchText({ ...card, ...patch }, await defaultRegion(tx));
@@ -563,14 +563,12 @@ async function finishReading(
 			extraction_error: next || result.status === "done" ? "" : result.error,
 			updated_at: now(ctx),
 		};
-		// An owner edit released for replacement by the next reading stays until it arrives.
-		const released = current.draft_source === "none" && current.draft_json !== null;
-		// The card holds the active grant for exactly the base in this job. A later save or
-		// reset revokes that grant, including when the owner goes back to the same text.
+		// Imported and owner-edited drafts require a grant for this job. A later save or reset
+		// revokes it, including when the owner goes back to the same text.
 		const replace =
-			current.import_draft_json !== null
+			current.import_draft_json !== null || current.draft_source === "owner"
 				? !next && current.replace_draft_hash === replaceVersion
-				: current.draft_source !== "owner" && !(next && released);
+				: !(next && current.draft_source === "none" && current.draft_json !== null);
 		if (!next && result.status !== "running") patch.replace_draft_hash = null;
 		if (!next && result.status === "not_requested") {
 			patch.import_destination_json = null;

@@ -1,4 +1,10 @@
 import { PERSON_LIMITS, ROLE_LIMITS } from "../../shared/edit.ts";
+import {
+	type OmittedQrCode,
+	READING_LISTS,
+	type ReadingLimit,
+	readingLimitSchema,
+} from "../../shared/extraction.ts";
 import { parseFailure } from "../../shared/failure.ts";
 import { type MergeLimit, mergeLimits } from "../../shared/merge-preview.ts";
 import { FACE_STATES } from "../../shared/vocab.ts";
@@ -51,6 +57,21 @@ export function mergeLimitMessage(t: TranslateFn, field: MergeLimit) {
 		field: t(`people.mergeField.${field}`),
 		limit: mergeLimits[field] ?? 0,
 	});
+}
+
+function readingLimitText(t: TranslateFn, { field, limit }: ReadingLimit) {
+	if (field === "draftBytes") return t("cards.longDraft", { limit: limit / 1024 ** 2 });
+	const list = READING_LISTS.some((name) => field === name);
+	return t(list ? "cards.longList" : "cards.longField", {
+		field: t(`cards.readingField.${field}`),
+		limit,
+	});
+}
+
+export function qrOmissionText(t: TranslateFn, omission: OmittedQrCode) {
+	return omission.reason === "text_too_long"
+		? t("cards.qrTextOmitted", { limit: omission.limit })
+		: t("cards.qrFieldOmitted", { why: readingLimitText(t, omission) });
 }
 
 /** Render live errors and structured queue entries with the owner's current translator. */
@@ -237,6 +258,11 @@ export function errorText(
 			return t("errors.refused");
 		case "truncated":
 			return t("errors.truncated");
+		case "too_long": {
+			const issue = readingLimitSchema.safeParse(details);
+			if (issue.success) return t("cards.readingRefused", { why: readingLimitText(t, issue.data) });
+			break;
+		}
 		case "malformed":
 			return t("errors.malformed");
 		case "read_only_token":
@@ -287,5 +313,9 @@ export function storedErrorText(
 ): string {
 	const failure = parseFailure(line);
 	if (!failure || !isErrorCode(failure.code)) return t(overrides.internal ?? "errors.internal");
-	return errorText(t, { code: failure.code, reason: failure.reason, details: {} }, overrides);
+	return errorText(
+		t,
+		{ code: failure.code, reason: failure.reason, details: failure.details ?? {} },
+		overrides,
+	);
 }

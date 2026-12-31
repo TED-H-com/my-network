@@ -1,9 +1,14 @@
-import { hasNonLatinScript } from "../../shared/bilingual.ts";
-import { MAX_QR_TEXT_UNITS } from "../../shared/extraction.ts";
+import { type Bilingual, hasNonLatinScript, matchKey } from "../../shared/bilingual.ts";
+import {
+	type ExtractedIdentity,
+	MAX_QR_TEXT_UNITS,
+	type OmittedQrCode,
+} from "../../shared/extraction.ts";
 import { printedTaxId, TAX_ID_LABEL, taxIdDigits } from "../../shared/tax-id.ts";
 import type { ContactKind } from "../../shared/vocab.ts";
 import type { ParsedVCard } from "../export/parse-vcard.ts";
 import type { QrPayload } from "../qr/payload.ts";
+import { checkLimit, ReadingLimitError } from "./limits.ts";
 
 /**
  * What the codes printed on a card say, gathered into one list of facts. A QR code is decoded
@@ -126,14 +131,83 @@ const SERVICE_KIND: Record<string, ContactKind> = {
 	web: "website",
 };
 
-// The reading holds at most this many other printed lines, including lines from codes.
-export const MAX_OTHER_TEXTS = 30;
+export type CardCode = QrPayload & { codeId: string };
 
-export function collectQrFacts<T extends QrPayload>(
-	payloads: readonly T[],
-	onTextTooLong?: (payload: T) => void,
+const onSide = (text: string): Bilingual =>
+	hasNonLatinScript(text) ? { local: text, latin: "" } : { local: "", latin: text };
+
+/** Count the same grouped roles and distinct titles that a QR-only draft would contain. */
+export function qrIdentities(roles: QrFacts["roles"]): ExtractedIdentity[] {
+	const byKey = new Map<string, ExtractedIdentity>();
+	for (const role of roles) {
+		checkLimit("organization", role.organization.length);
+		checkLimit("department", role.department.length);
+		checkLimit("title", role.title.length);
+		const key = `${matchKey(role.organization)}\n${matchKey(role.department)}`;
+		const identity = byKey.get(key) ?? {
+			organization: onSide(role.organization),
+			organizationKind: "other" as const,
+			department: onSide(role.department),
+			titles: [],
+			contacts: [],
+		};
+		byKey.set(key, identity);
+		const known = identity.titles.some(
+			(title) => matchKey(title.local + title.latin) === matchKey(role.title),
+		);
+		if (role.title !== "" && !known) identity.titles.push(onSide(role.title));
+		checkLimit("titles", identity.titles.length);
+	}
+	checkLimit("identities", byKey.size);
+	return [...byKey.values()];
+}
+
+export function checkQrLimits(facts: QrFacts) {
+	for (const name of facts.names) checkLimit("name", name.length);
+	for (const reading of facts.readings) checkLimit("reading", reading.length);
+	qrIdentities(facts.roles);
+	checkLimit(
+		"contacts",
+		facts.phones.length + facts.emails.length + facts.links.length + facts.addresses.length,
+	);
+	for (const phone of facts.phones) {
+		checkLimit("value", phone.value.length);
+		checkLimit("extension", phone.extension.length);
+	}
+	for (const value of [...facts.emails, ...facts.addresses]) checkLimit("value", value.length);
+	for (const link of facts.links) checkLimit("value", link.url.length);
+	checkLimit("otherTexts", facts.taxLines.length);
+	for (const line of facts.taxLines) checkLimit("otherText", line.length);
+}
+
+/** Commit a code only if the complete proposal fits, including any new conflicts with print. */
+export function collectQrFacts(
+	payloads: readonly (QrPayload & { codeId?: string })[],
+	omitted: OmittedQrCode[] = [],
+	checkMerged?: (candidate: QrFacts) => void,
 ): QrFacts {
-	const facts = emptyQrFacts();
+	let facts = emptyQrFacts();
+	for (const payload of payloads) {
+		const codeId = payload.codeId;
+		if (payload.kind === "text" && payload.text.length > MAX_QR_TEXT_UNITS) {
+			if (codeId) omitted.push({ codeId, reason: "text_too_long", limit: MAX_QR_TEXT_UNITS });
+			continue;
+		}
+		const candidate = structuredClone(facts);
+		addCode(candidate, payload);
+		try {
+			checkQrLimits(candidate);
+			checkMerged?.(candidate);
+			facts = candidate;
+		} catch (error) {
+			if (!(error instanceof ReadingLimitError)) throw error;
+			if (codeId) omitted.push({ codeId, reason: "field_too_long", ...error.violation });
+		}
+	}
+	return facts;
+}
+
+function addCode(facts: QrFacts, payload: QrPayload) {
 	const addPhone = (value: string, extension: string, kind: "mobile" | "phone" | "fax") => {
 		const text = value.trim();
 		const ext = extension.trim();
@@ -165,79 +239,72 @@ export function collectQrFacts<T extends QrPayload>(
 		facts.links.push({ url: text, kind, handle: handle.trim() });
 	};
 
-	for (const payload of payloads) {
-		switch (payload.kind) {
-			case "vcard":
-				for (const card of payload.cards) {
-					for (const { value } of card.taxIds) {
-						if (facts.taxLines.length === MAX_OTHER_TEXTS) break;
-						const digits = taxIdDigits(value);
-						if (digits) push(facts.taxLines, `${TAX_ID_LABEL}: ${digits}`);
-					}
-					for (const line of card.note.split(/\r\n?|\n/)) {
-						if (facts.taxLines.length === MAX_OTHER_TEXTS) break;
-						if (printedTaxId(line)) push(facts.taxLines, line);
-					}
-					for (const name of vcardName(card)) push(facts.names, name);
-					push(facts.readings, card.reading);
-					{
-						// The k-th title goes with the k-th organisation; with a single organisation,
-						// every title is a title there.
-						const orgs = card.orgs.filter(
-							(org) => clean(org.name) !== "" || clean(org.department) !== "",
-						);
-						const titles = card.titles
-							.map((title) => clean(title.value))
-							.filter((title) => title !== "");
-						const only = orgs.length === 1 ? orgs[0] : undefined;
-						for (let index = 0; index < Math.max(orgs.length, titles.length); index++) {
-							const org = orgs[index] ?? only;
-							addRole(org?.name ?? "", org?.department ?? "", titles[index] ?? "");
-						}
-					}
-
-					for (const email of card.emails) push(facts.emails, email.value);
-					for (const phone of card.phones) {
-						addPhone(phone.value, phone.extension, phoneKind(phone.types));
-					}
-					for (const address of card.addresses) push(facts.addresses, vcardAddress(address));
-					for (const url of card.urls) addLink(url.value, "website", "");
-					for (const social of card.socials) {
-						addLink(
-							social.uri !== "" ? social.uri : social.value,
-							SERVICE_KIND[social.service.toLowerCase()] ?? "other",
-							social.value,
-						);
+	switch (payload.kind) {
+		case "vcard":
+			for (const card of payload.cards) {
+				for (const { value } of card.taxIds) {
+					const digits = taxIdDigits(value);
+					if (digits) push(facts.taxLines, `${TAX_ID_LABEL}: ${digits}`);
+				}
+				for (const line of card.note.split(/\r\n?|\n/)) {
+					if (printedTaxId(line)) push(facts.taxLines, line);
+				}
+				for (const name of vcardName(card)) push(facts.names, name);
+				push(facts.readings, card.reading);
+				{
+					// The k-th title goes with the k-th organisation; with a single organisation,
+					// every title is a title there.
+					const orgs = card.orgs.filter(
+						(org) => clean(org.name) !== "" || clean(org.department) !== "",
+					);
+					const titles = card.titles
+						.map((title) => clean(title.value))
+						.filter((title) => title !== "");
+					const only = orgs.length === 1 ? orgs[0] : undefined;
+					for (let index = 0; index < Math.max(orgs.length, titles.length); index++) {
+						const org = orgs[index] ?? only;
+						addRole(org?.name ?? "", org?.department ?? "", titles[index] ?? "");
 					}
 				}
-				break;
-			case "mecard":
-				push(facts.names, payload.name);
-				push(facts.readings, payload.reading);
-				addRole(payload.org, "", "");
 
-				for (const email of payload.emails) push(facts.emails, email);
-				for (const phone of payload.phones) addPhone(phone, "", "phone");
-				for (const url of payload.urls) addLink(url, "website", "");
-				push(facts.addresses, payload.address);
-				break;
-			case "url":
-				addLink(payload.url, SERVICE_KIND[payload.service] ?? "website", payload.handle);
-				break;
-			case "email":
-				push(facts.emails, payload.address);
-				break;
-			case "phone":
-				addPhone(payload.number, "", "phone");
-				break;
-			case "text":
-				// Measure the decoded value before whitespace cleanup. Never present a prefix as exact.
-				if (payload.text.length > MAX_QR_TEXT_UNITS) onTextTooLong?.(payload);
-				else push(facts.texts, payload.text);
-				break;
-		}
+				for (const email of card.emails) push(facts.emails, email.value);
+				for (const phone of card.phones) {
+					addPhone(phone.value, phone.extension, phoneKind(phone.types));
+				}
+				for (const address of card.addresses) push(facts.addresses, vcardAddress(address));
+				for (const url of card.urls) addLink(url.value, "website", "");
+				for (const social of card.socials) {
+					addLink(
+						social.uri !== "" ? social.uri : social.value,
+						SERVICE_KIND[social.service.toLowerCase()] ?? "other",
+						social.value,
+					);
+				}
+			}
+			break;
+		case "mecard":
+			push(facts.names, payload.name);
+			push(facts.readings, payload.reading);
+			addRole(payload.org, "", "");
+
+			for (const email of payload.emails) push(facts.emails, email);
+			for (const phone of payload.phones) addPhone(phone, "", "phone");
+			for (const url of payload.urls) addLink(url, "website", "");
+			push(facts.addresses, payload.address);
+			break;
+		case "url":
+			addLink(payload.url, SERVICE_KIND[payload.service] ?? "website", payload.handle);
+			break;
+		case "email":
+			push(facts.emails, payload.address);
+			break;
+		case "phone":
+			addPhone(payload.number, "", "phone");
+			break;
+		case "text":
+			push(facts.texts, payload.text);
+			break;
 	}
-	return facts;
 }
 
 /** The facts as lines of text for the model, or an empty string when there are none. */

@@ -15,6 +15,7 @@ import {
 	cardDraftSchema,
 	extractedTagSchema,
 	omittedQrCodesSchema,
+	readingLimitSchema,
 	storedExtractionSchema,
 } from "./extraction.ts";
 import { quadSchema } from "./geometry.ts";
@@ -303,6 +304,8 @@ export const cardDetailSchema = cardSummarySchema.extend({
 	extraction: storedExtractionSchema.nullable(),
 	relationship: relationshipSchema,
 	codes: z.array(cardCodeSchema),
+	/** Local QR omissions when the current reading has not completed. */
+	omittedQrCodes: omittedQrCodesSchema,
 	/** Photos of the person taken or chosen with this card. */
 	photos: z.array(personPhotoSchema),
 	/** Portraits printed on the card itself. */
@@ -372,6 +375,7 @@ const comparisonItemSchema = z.object({
 	cardId: entityId,
 	status: z.enum(["queued", "running", "done", "failed", "stale"]),
 	reason: z.string().optional(),
+	details: readingLimitSchema.optional(),
 	base: cardDraftSchema.optional(),
 	personId: entityId.optional(),
 	baseUpdatedAt: z.string().optional(),

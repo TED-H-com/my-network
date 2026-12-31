@@ -31,14 +31,14 @@ export function comparisonError(t: TranslateFn, error: Error, language: UiLangua
 	return message;
 }
 
-export function progress(t: TranslateFn, { status, reason }: ComparisonItem) {
+export function progress(t: TranslateFn, { status, reason, details }: ComparisonItem) {
 	if (status === "stale") return t("cards.compare.stale");
 	if (status === "queued") return t("cards.extraction.pending");
 	if (status === "failed") {
 		const why = errorText(t, {
 			code: isErrorCode(reason) ? reason : "upstream_failed",
 			reason: reason ?? null,
-			details: {},
+			details: details ?? {},
 		});
 		return [t("cards.extraction.failed"), why].join(" · ");
 	}
