@@ -159,7 +159,7 @@ export function structuredName(
 	return formatted;
 }
 
-export function withAffixes(name: Bilingual, prefix: string, suffix = "") {
+function withAffixes(name: Bilingual, prefix: string, suffix = "") {
 	if (!name.local && !name.latin) return name;
 	for (const [index, affix] of [prefix.trim(), suffix.trim()].entries()) {
 		if (!affix) continue;

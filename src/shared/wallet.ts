@@ -17,7 +17,7 @@ export type WalletDecision = z.infer<typeof decisionSchema>;
 const count = z.int().nonnegative();
 const named = z.object({ name: z.string(), count });
 const date = z.string().nullable();
-export const walletRowSchema = z.object({
+const walletRowSchema = z.object({
 	position,
 	draft: cardDraftSchema,
 	note: z.string(),
