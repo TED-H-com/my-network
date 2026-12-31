@@ -25,6 +25,7 @@ import {
 	useConfirm,
 	useToast,
 } from "../../ui/index.ts";
+import { sharedFailure } from "../../ui/recoveryFocus.tsx";
 import { Failure, Loaded, Save, signOutDescription, useAction, useOnline } from "./common.tsx";
 import { deviceLabel, mcpConfig } from "./logic.ts";
 
@@ -135,7 +136,7 @@ function TokenRow({ token, onEnd }: { token: ApiToken; onEnd: () => void }) {
 					</Button>
 				)}
 			</div>
-			<Failure error={[revoke.error, remove.error]} />
+			<Failure {...sharedFailure([revoke, remove])} />
 		</div>
 	);
 }
@@ -455,7 +456,7 @@ export function Calendar() {
 							</Button>
 						)}
 					</div>
-					<Failure error={[create.error, disable.error]} />
+					<Failure {...sharedFailure([create, disable])} />
 				</>
 			)}
 		</Loaded>

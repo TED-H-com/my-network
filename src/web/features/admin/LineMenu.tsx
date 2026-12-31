@@ -5,6 +5,7 @@ import { ApiError } from "../../data/client.ts";
 import { lineApi } from "../../data/line.ts";
 import { timestamp, toHtmlLang, useLanguage, useT } from "../../i18n/index.tsx";
 import { Button, SegmentedControl, useConfirm } from "../../ui/index.ts";
+import { sharedFailure } from "../../ui/recoveryFocus.tsx";
 import { Facts, Failure } from "./common.tsx";
 import { blockStyle, headingStyle, useLineAction, useLineHeading } from "./lineActions.tsx";
 
@@ -32,7 +33,8 @@ export function LineMenu({ view, language }: { view: LineView; language: UiLangu
 	const remove = useLineAction(lineApi.remove);
 	const pending = create.isPending || check.isPending || remove.isPending;
 	const heading = useLineHeading(pending);
-	const error = create.error ?? check.error ?? remove.error;
+	const failure = sharedFailure([create, check, remove]);
+	const { error } = failure;
 	const failed = error instanceof ApiError && error.details.unfinishedMenuId;
 	const cleanup = create.data?.cleanupFailedId;
 	function reset() {
@@ -130,7 +132,7 @@ export function LineMenu({ view, language }: { view: LineView; language: UiLangu
 						)}
 					</p>
 				)}
-				<Failure error={error} />
+				<Failure {...failure} />
 				{typeof failed === "string" && <p>{t("line.failedId", { id: failed })}</p>}
 			</div>
 		</div>

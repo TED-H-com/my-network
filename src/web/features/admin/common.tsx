@@ -10,7 +10,7 @@ import { unsentCount } from "../../data/uploads.ts";
 import { joinSentences, type TranslateFn, useT } from "../../i18n/index.tsx";
 import { useFocusOnChange } from "../../ui/focus.ts";
 import { Button, Card, ErrorState, Skeleton, useToast } from "../../ui/index.ts";
-import { type ActionError, firstError } from "../../ui/recoveryFocus.tsx";
+import type { ActionError } from "../../ui/recoveryFocus.tsx";
 
 function subscribe(listener: () => void) {
 	window.addEventListener("online", listener);
@@ -91,21 +91,20 @@ export function Loaded<T>({
 	);
 }
 export function Failure({
-	error: errors,
-	actionError = errors,
+	error,
+	actionError = error,
 	reload,
 	description,
 	messages,
 }: {
 	actionError?: ActionError;
-	error: ActionError;
+	error: Error | null;
 	reload?: () => void;
 	description?: string;
 	messages?: ErrorMessages;
 }) {
 	const t = useT();
 	const online = useOnline();
-	const error = firstError(errors);
 	if (!error) return null;
 	return (
 		<ErrorState

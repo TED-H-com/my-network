@@ -18,7 +18,7 @@ import {
 	Skeleton,
 	useConfirm,
 } from "../../ui/index.ts";
-import { type ActionError, firstError } from "../../ui/recoveryFocus.tsx";
+import type { ActionError } from "../../ui/recoveryFocus.tsx";
 import type { Answer } from "./answer.ts";
 
 export function DismissQuestion({ answer }: { answer: Answer }) {
@@ -81,19 +81,18 @@ export function More({
 }
 export function Problem({
 	messages,
-	error: errors,
-	actionError = errors,
+	error,
+	actionError = error,
 	reload,
 }: {
 	actionError?: ActionError;
 	messages?: ErrorMessages | undefined;
-	error: ActionError;
+	error: Error | null;
 	reload?: (() => unknown) | undefined;
 }) {
 	const t = useT();
 	const confirm = useConfirm();
 	const online = useOnline();
-	const error = firstError(errors);
 	if (!error) return null;
 	const canReload = online && reload && error instanceof ApiError && error.code === "conflict";
 	return (
