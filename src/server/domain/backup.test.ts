@@ -10,6 +10,7 @@ import { appVersion } from "../version.ts";
 import { restoreInstallationBackup, schemaVersion, writeInstallationBackup } from "./backup.ts";
 import { createCard } from "./cards.ts";
 import { deleteCard, sweepUnreferencedBlobs } from "./lifecycle.ts";
+import { createCardWork } from "./pipeline.ts";
 import { readSetting, resolveLlmSettings, saveAiSettings } from "./settings.ts";
 import { createTag, deleteTag, listTags, seedDefaultTags } from "./tags.ts";
 
@@ -72,6 +73,17 @@ it("preserves consumed capture keys across deletion, blob cleanup and installati
 		expect(await ctx.db.selectFrom("blob").selectAll().execute()).toEqual([]);
 	}
 	await writeInstallationBackup(source.ctx, createWriteStream(path));
+	// Deletion leaves preparation queued. Its attempt should find no card.
+	await expect(restoreInstallationBackup(target.ctx, path)).rejects.toMatchObject({
+		code: "conflict",
+		details: { reason: "restore_busy", work: "card.prepare" },
+	});
+	const worker = createCardWork(target.ctx);
+	try {
+		await worker.idle();
+	} finally {
+		await worker.stop();
+	}
 	const report = await restoreInstallationBackup(target.ctx, path);
 	expect(report.rows.capture_key).toBe(1);
 	for (const clientKey of ["source-key", "local-key"]) {

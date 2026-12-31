@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { AppError, badRequest, notFound } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import type { ApiTokenTable, Queryable } from "../db/schema.ts";
+import { restoreInProgress } from "../jobs/maintenance.ts";
 import { hashToken } from "./sessions.ts";
 
 /**
@@ -112,7 +113,13 @@ export async function findApiToken(
 		row.last_used_at === null ||
 		Date.parse(at) - Date.parse(row.last_used_at) >= TOUCH_EVERY_MS
 	) {
-		await db.updateTable("api_token").set({ last_used_at: at }).where("id", "=", row.id).execute();
+		const saved = await db
+			.updateTable("api_token")
+			.set({ last_used_at: at })
+			.where("id", "=", row.id)
+			.where((eb) => eb.not(eb.exists(restoreInProgress(db))))
+			.executeTakeFirst();
+		if (!saved.numUpdatedRows) return toView(row);
 		return toView({ ...row, last_used_at: at });
 	}
 	return toView(row);

@@ -551,6 +551,7 @@ picture or manifest limit returns 413 `payload_too_large`.
 **Requests**
 
 - GET accepts `photos?` (default `1`, use `0` to omit pictures). Inspect and restore require an installation with no people, organizations, cards, person photos or faces (otherwise 409).
+- Restore returns 409 `conflict` with `error.details.reason` set to `restore_busy` and `error.details.work` naming the queued or running work. Wait for it to finish or cancel it if possible, then retry. This refusal leaves the inspection ID available until expiry. During restore, requests to start a job, upload a card, apply a 名片快手 import or start a backup return the same conflict with `work` set to `restore`. Scheduled checks resume afterwards.
 - For either POST, send `application/zip` or a multipart `backup` file. The request limit is `MYNETWORK_MAX_RESTORE_MB` (default 4,096 MiB).
 - Inspect returns manifest fields, `uploadId`, `expiresAt` and optional `upgradeTo`. Concurrent inspection gives 409 with reason `backup_inspection_busy`.
 - To reuse the latest successful inspection, restore with `application/json` and `{uploadId}` (4,096 bytes maximum). The ID lasts up to 30 minutes. Claiming it consumes it even if restore fails.

@@ -1,6 +1,7 @@
 import { PERSON_LIMITS, ROLE_LIMITS } from "../../shared/edit.ts";
 import { parseFailure } from "../../shared/failure.ts";
 import { type MergeLimit, mergeLimits } from "../../shared/merge-preview.ts";
+import { canCancelWork, workName } from "../../shared/restore-work.ts";
 import { FACE_STATES } from "../../shared/vocab.ts";
 import { errorsZh } from "../i18n/areas/errors.ts";
 import { bytes } from "../i18n/format.ts";
@@ -179,6 +180,12 @@ export function errorText(
 			return t("admin.scheduledOff");
 		case "scheduled_backup_failed":
 			return t("admin.scheduledError");
+		case "restore_busy": {
+			const key = workName(details.work);
+			return t(canCancelWork(key) ? "errors.restoreCancel" : "errors.restoreWait", {
+				work: t(`errors.restoreWork.${key}`),
+			});
+		}
 		case "backup_replaced":
 			return t("admin.backupReplaced");
 		case "backup_inspection_busy":

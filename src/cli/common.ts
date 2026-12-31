@@ -29,8 +29,12 @@ export function appUrl(config: AppConfig) {
 	return config.publicUrl ?? `http://127.0.0.1:${config.port}`;
 }
 
-export async function withRuntime(options: Installation, work: (ctx: AppContext) => Promise<void>) {
-	const runtime = await createRuntime(config(options));
+export async function withRuntime(
+	options: Installation,
+	work: (ctx: AppContext) => Promise<void>,
+	overrides: { inspectSearchKeys?: boolean } = {},
+) {
+	const runtime = await createRuntime(config(options), overrides);
 	try {
 		await work(runtime.ctx);
 	} finally {

@@ -616,9 +616,13 @@ it("does not start a job it was still claiming when it was told to stop", async 
 
 it("never runs more jobs at once than its concurrency", async () => {
 	const { ctx } = runtime;
-	// The worker prunes after its first claim loop. Keep every slot occupied until
-	// then so even an extra claim would start a handler before any can finish.
+	// A claim can still be verifying ownership when the first prune starts.
+	// Keep both slots occupied until we have seen the claims and the handlers.
 	const pruning = new Hold(DeleteQueryNode.is);
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
 	let active = 0;
 	let peak = 0;
 	const worker = createJobWorker(
@@ -627,7 +631,7 @@ it("never runs more jobs at once than its concurrency", async () => {
 			work: async () => {
 				active += 1;
 				peak = Math.max(peak, active);
-				await pruning.reached;
+				await held;
 				active -= 1;
 			},
 		},
@@ -639,9 +643,15 @@ it("never runs more jobs at once than its concurrency", async () => {
 	}
 	const done = worker.idle();
 	await pruning.reached;
-	pruning.release();
-	await done;
+	try {
+		expect(await countJobs(ctx.db)).toEqual({ queued: 5, running: 2, done: 0, failed: 0 });
+		await vi.waitFor(() => expect(active).toBe(2));
+	} finally {
+		release();
+		pruning.release();
+		await done;
+		await worker.stop();
+	}
 	expect(peak).toBe(2);
 	expect(await countJobs(ctx.db)).toEqual({ queued: 0, running: 0, done: 7, failed: 0 });
-	await worker.stop();
 });

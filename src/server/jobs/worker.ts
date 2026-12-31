@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { AppError } from "../../shared/errors.ts";
 import type { AppContext } from "../context.ts";
+import { reserveWork, withWork } from "./maintenance.ts";
 import {
 	claimJob,
 	completeJob,
@@ -141,8 +142,22 @@ function startHeartbeat(
 async function runJob(worker: WorkerState, job: Job, abort: AbortController): Promise<void> {
 	const { ctx, workerId, now, delayFor } = worker;
 	const handler = worker.handlers[job.kind];
+	const release = await reserveWork(ctx.db, job.kind);
 	const heartbeat = startHeartbeat(worker, job, abort);
 	try {
+		abort.signal.throwIfAborted();
+		// A stopped or erased attempt could have disappeared while the claim was
+		// in transit, even across an entire restore.
+		const current = await ctx.db
+			.selectFrom("job")
+			.select("id")
+			.where("id", "=", job.id)
+			.where("status", "=", "running")
+			.where("locked_by", "=", workerId)
+			.where("attempts", "=", job.attempts)
+			.executeTakeFirst();
+		if (!current) return;
+		abort.signal.throwIfAborted();
 		if (handler === undefined) {
 			throw new AppError("bad_request", `No handler for job kind "${job.kind}"`);
 		}
@@ -177,6 +192,7 @@ async function runJob(worker: WorkerState, job: Job, abort: AbortController): Pr
 		});
 	} finally {
 		clearInterval(heartbeat);
+		await release();
 	}
 }
 
@@ -211,7 +227,9 @@ async function pumpOnce(worker: WorkerState, pump: () => Promise<void>): Promise
 	if (due && !worker.stopping) {
 		worker.lastPrune = Date.now();
 		// Finished jobs are kept for a week, for the settings screen and for diagnosis.
-		await pruneJobs(ctx.db, new Date(ctx.now().getTime() - 7 * 86_400_000).toISOString());
+		await withWork(ctx.db, "prune", () =>
+			pruneJobs(ctx.db, new Date(ctx.now().getTime() - 7 * 86_400_000).toISOString()),
+		);
 	}
 }
 

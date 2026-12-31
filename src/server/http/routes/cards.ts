@@ -64,6 +64,7 @@ import { getComparison, queueComparison } from "../../domain/reading-compare.ts"
 import { acceptResearch, listResearch, queueResearch } from "../../domain/research.ts";
 import { checkOrganizationId, requireId } from "../../entity-ids.ts";
 import { enhanceCrop } from "../../imaging/normalize.ts";
+import { withWork } from "../../jobs/maintenance.ts";
 import { type AppEnv, ownerOnly, rejectCrossSite, sessionId } from "../auth.ts";
 
 export async function multipartBody(c: Context<AppEnv>): Promise<unknown> {
@@ -106,51 +107,54 @@ export function registerCardRoutes(app: Hono<AppEnv>, ctx: AppContext): void {
 	const detail = async (id: string) =>
 		cardDetailSchema.parse(await readTransaction(ctx.db, (tx) => getCardDetail(tx, id)));
 
-	app.post("/api/cards", async (c) => {
-		const parsed = cardCaptureSchema.safeParse(await multipartBody(c));
-		if (!parsed.success) {
-			const issue = parsed.error.issues[0];
-			const part = issue?.path.join(".") || (issue?.code === "unrecognized_keys" && issue.keys[0]);
-			throw badRequest(`Invalid ${part || "multipart form"}: ${issue?.message}`);
-		}
-		const {
-			front,
-			back,
-			portrait,
-			relationship,
-			clientKey,
-			draft,
-			corners,
-			frontCropped,
-			backCropped,
-		} = parsed.data;
-		checkIntroducer(relationship);
-		const input = {
-			front: await front.bytes(),
-			...(back === undefined ? {} : { back: await back.bytes() }),
-			...(portrait === undefined ? {} : { portrait: await portrait.bytes() }),
-			...(relationship === undefined ? {} : { relationship }),
-			...(clientKey === undefined ? {} : { clientKey }),
-		};
-		const actor = c.get("principal").actor;
-		const card =
-			draft === undefined
-				? await createCard(ctx, input, actor)
-				: await createCardWithDraft(
-						ctx,
-						{
-							...input,
-							draft,
-							...(corners && { corners }),
-							cropped: {
-								...(frontCropped && { front: await frontCropped.bytes() }),
-								...(backCropped && { back: await backCropped.bytes() }),
+	app.post("/api/cards", (c) =>
+		withWork(ctx.db, "capture", async () => {
+			const parsed = cardCaptureSchema.safeParse(await multipartBody(c));
+			if (!parsed.success) {
+				const issue = parsed.error.issues[0];
+				const part =
+					issue?.path.join(".") || (issue?.code === "unrecognized_keys" && issue.keys[0]);
+				throw badRequest(`Invalid ${part || "multipart form"}: ${issue?.message}`);
+			}
+			const {
+				front,
+				back,
+				portrait,
+				relationship,
+				clientKey,
+				draft,
+				corners,
+				frontCropped,
+				backCropped,
+			} = parsed.data;
+			checkIntroducer(relationship);
+			const input = {
+				front: await front.bytes(),
+				...(back === undefined ? {} : { back: await back.bytes() }),
+				...(portrait === undefined ? {} : { portrait: await portrait.bytes() }),
+				...(relationship === undefined ? {} : { relationship }),
+				...(clientKey === undefined ? {} : { clientKey }),
+			};
+			const actor = c.get("principal").actor;
+			const card =
+				draft === undefined
+					? await createCard(ctx, input, actor)
+					: await createCardWithDraft(
+							ctx,
+							{
+								...input,
+								draft,
+								...(corners && { corners }),
+								cropped: {
+									...(frontCropped && { front: await frontCropped.bytes() }),
+									...(backCropped && { back: await backCropped.bytes() }),
+								},
 							},
-						},
-						actor,
-					);
-		return c.json(cardCaptureResultSchema.parse(card), card.created ? 201 : 200);
-	});
+							actor,
+						);
+			return c.json(cardCaptureResultSchema.parse(card), card.created ? 201 : 200);
+		}),
+	);
 
 	app.get("/api/cards", async (c) => {
 		const query = cardsQuerySchema.parse(c.req.query());

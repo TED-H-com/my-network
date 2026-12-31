@@ -3,6 +3,7 @@ import { AppError } from "../../shared/errors.ts";
 import { newId } from "../../shared/ids.ts";
 import type { AppContext } from "../context.ts";
 import type { Database, JobTable, Queryable } from "../db/schema.ts";
+import { requireNoRestore, restoreInProgress } from "./maintenance.ts";
 
 /**
  * A small persistent job queue in the application's own database.
@@ -79,6 +80,7 @@ export async function enqueueJob(
 	at: string,
 	job: NewJob,
 ): Promise<{ id: string; created: boolean }> {
+	await requireNoRestore(db);
 	const id = newId();
 	const inserted = await db
 		.insertInto("job")
@@ -191,10 +193,12 @@ export async function claimJob(
 	// in one read, without sorting or locking any candidates.
 	const work = await db
 		.selectNoFrom((eb) => [
+			eb.exists(restoreInProgress(db)).as("restoring"),
 			eb.exists(db.selectFrom("job").select("id").where(deadJob(at))).as("sweep"),
 			eb.exists(dueJobs(db, at, options.kinds, "check")).as("claim"),
 		])
 		.executeTakeFirstOrThrow();
+	if (work.restoring) return null;
 	if (work.sweep) {
 		const expired = await db
 			.updateTable("job")

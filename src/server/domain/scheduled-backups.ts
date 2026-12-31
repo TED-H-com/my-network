@@ -7,6 +7,7 @@ import {
 	scheduledFailure,
 } from "../../shared/scheduled-backups.ts";
 import type { AppContext } from "../context.ts";
+import { withWork } from "../jobs/maintenance.ts";
 import {
 	directory,
 	diskFull,
@@ -148,7 +149,7 @@ function createSchedule(ctx: AppContext) {
 	}
 
 	function run(manual = false) {
-		return exclusive(() => attempt(manual), manual);
+		return exclusive(() => withWork(ctx.db, "scheduled", () => attempt(manual)), manual);
 	}
 
 	function remove(name: string) {

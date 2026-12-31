@@ -1,4 +1,10 @@
-import { sql, UpdateQueryBuilder, type UpdateResult } from "kysely";
+import {
+	DeleteQueryBuilder,
+	type DeleteResult,
+	sql,
+	UpdateQueryBuilder,
+	type UpdateResult,
+} from "kysely";
 import { afterEach, expect, it, vi } from "vitest";
 import { googleFixture } from "../../../test/helpers/google.ts";
 import { identity, person } from "../../../test/helpers/people.ts";
@@ -250,10 +256,12 @@ it("counts a renewal from when it was sent", async () => {
 });
 
 function failRelease() {
-	const { ctx } = google();
-	const remove = ctx.db.deleteFrom.bind(ctx.db);
-	const release = vi.spyOn(ctx.db, "deleteFrom").mockImplementation((table) => {
-		if (table !== "auth_secret") return remove(table);
+	const execute = DeleteQueryBuilder.prototype.execute;
+	// The worker also releases its own maintenance reservations in auth_secret.
+	const release = vi.spyOn(DeleteQueryBuilder.prototype, "execute").mockImplementation(function (
+		this: DeleteQueryBuilder<Database, "auth_secret", DeleteResult>,
+	) {
+		if (!this.compile().parameters.includes("google_busy")) return execute.call(this);
 		release.mockRestore();
 		throw new Error("Writer unavailable");
 	});

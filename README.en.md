@@ -415,6 +415,10 @@ the private calendar link and the master key. It includes API token hashes. Afte
 check Settings → API tokens and revoke any you no longer use.
 
 **Restore.** Use Export & backup or `mynetwork restore <file>` to move between SQLite and Supabase.
+If background work is queued or running, wait for it to finish or cancel it where available before restoring.
+After an interruption, restart the server to clear work it can verify has stopped. On Supabase, a crash
+on another host or in a previous container can leave a reservation that blocks restore or startup.
+Ask the database administrator to verify the work has stopped before clearing that reservation.
 The target must have no people, organizations, cards, person photos or faces. For a SQLite CLI restore,
 stop the server first. Both `serve` and `restore` need exclusive access to `mynetwork.lock`. Supabase skips this lock.
 With Compose, put the archive in the project directory as `backup.zip` and run these commands there.
