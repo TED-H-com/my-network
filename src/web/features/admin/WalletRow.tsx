@@ -126,12 +126,14 @@ function Choice({
 	suggested,
 	incoming,
 	value,
+	unsaved,
 	choose,
 }: {
 	row: WalletRow;
 	suggested: NonNullable<WalletRow["suggested"]>;
 	incoming: string;
 	value: string;
+	unsaved: boolean;
 	choose: (value: string) => void;
 }) {
 	const t = useT();
@@ -146,7 +148,7 @@ function Choice({
 					: undefined
 			}
 			options={[
-				{ value: "", label: t(`wallet.suggest.${suggested}`) },
+				{ value: "", label: unsaved ? t("admin.skip") : t(`wallet.suggest.${suggested}`) },
 				...(!row.contactOnly ? [{ value: "draft", label: t("wallet.draft") }] : []),
 				...(row.hasSubstance ? [{ value: "new", label: t("wallet.create") }] : []),
 				...(row.contactOnly
@@ -155,7 +157,7 @@ function Choice({
 							label: t("wallet.merge", { name: c.displayName }),
 						}))
 					: []),
-				{ value: "skip", label: t("admin.skip") },
+				...(!unsaved ? [{ value: "skip", label: t("admin.skip") }] : []),
 			]}
 		/>
 	);
@@ -165,12 +167,14 @@ export function RecordRow({
 	row,
 	preview,
 	value,
+	unsaved,
 	choose,
 	missing,
 }: {
 	row: WalletRow;
 	preview: WalletPreview;
 	value: string;
+	unsaved: boolean;
 	choose: (value: string) => void;
 	missing: () => void;
 }) {
@@ -229,6 +233,7 @@ export function RecordRow({
 						))}
 						<Choice
 							row={row}
+							unsaved={unsaved}
 							suggested={suggested}
 							incoming={incoming}
 							value={value}

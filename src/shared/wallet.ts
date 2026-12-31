@@ -109,7 +109,21 @@ export const walletPreviewSchema = walletPageSchema.extend({
 });
 export type WalletPreview = z.infer<typeof walletPreviewSchema>;
 
+export const WALLET_EXAMPLES = 200;
+const failure = z.object({
+	position,
+	step: z.enum(["unsaved", "draft", "confirmed"]),
+	reason: z.string(),
+	message: z.string(),
+	cardId: entityId.optional(),
+});
+export type WalletFailure = z.infer<typeof failure>;
+
 export const walletStatusSchema = z.object({
+	run: count,
+	unsaved: count,
+	failureOffset: count,
+	nextFailureCursor: z.string().nullable(),
 	state: z.enum(["idle", "running", "cancelling", "done", "cancelled"]),
 	total: count,
 	processed: count,
@@ -130,8 +144,6 @@ export const walletStatusSchema = z.object({
 	}),
 	waiting: z.array(z.object({ position, cardId: z.string() })),
 	undecided: z.array(z.object({ position })),
-	failed: z.array(
-		z.object({ position, reason: z.string(), message: z.string(), cardId: z.string().optional() }),
-	),
+	failed: z.array(failure).max(WALLET_EXAMPLES),
 });
 export type WalletStatus = z.infer<typeof walletStatusSchema>;

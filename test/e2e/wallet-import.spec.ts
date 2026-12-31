@@ -6,7 +6,12 @@ import { cardDetailSchema, cardListSchema, personListSchema } from "../../src/sh
 import { personDetailSchema } from "../../src/shared/model.ts";
 import { walletPreviewSchema } from "../../src/shared/wallet.ts";
 import { identity, person } from "../helpers/people.ts";
-import { refuseWalletContacts, walletZip } from "../helpers/wallet.ts";
+import {
+	allowWalletInserts,
+	mixedWalletFailures,
+	refuseWalletContacts,
+	walletZip,
+} from "../helpers/wallet.ts";
 import { LANGUAGES, setUiLanguage } from "./support/a11y.ts";
 import { addPerson } from "./support/a11y-seed.ts";
 import { expect, test } from "./support/fixtures.ts";
@@ -1218,7 +1223,7 @@ test("a vanished merge target fails separately and the report counts unlisted ma
 	await apply(page);
 	await fact(page, "匯入失敗", 1);
 	await fact(page, "等你決定", 201);
-	await expect(text(page, "第 1 筆 · 這筆資料匯入失敗，請檢查後再試。")).toBeVisible();
+	await expect(text(page, "第 1 筆 · 未儲存。請檢視未儲存的紀錄，再決定是否重試。")).toBeVisible();
 	await expect(button(page, "第 201 筆")).toBeVisible();
 	await expect(button(page, "第 202 筆")).toHaveCount(0);
 	await expect(text(page, "另有 1 筆未列出。")).toBeVisible();
@@ -1405,8 +1410,10 @@ test("a failed confirmation leaves the card waiting and the report links to it",
 	const list = await cards(api);
 	expect(list).toHaveLength(1);
 	const failure = page.locator("main p").filter({ hasText: "第 1 筆" });
-	await expect(failure).toHaveText("第 1 筆 · 這筆資料匯入失敗，請檢查後再試。 查看名片");
-	await expect(failure.getByRole("link", { name: "查看名片", exact: true })).toHaveAttribute(
+	await expect(failure).toHaveText(
+		"第 1 筆 · 已儲存名片草稿，未能確認聯絡人。請開啟草稿完成確認。",
+	);
+	await expect(page.getByRole("link", { name: "開啟第 1 筆的草稿", exact: true })).toHaveAttribute(
 		"href",
 		`/cards/${list[0]?.id}`,
 	);
@@ -1428,8 +1435,147 @@ test("a staged backup that changed on disk fails its record and says why", async
 	await writeFile(file, bytes);
 	await apply(page);
 	await fact(page, "匯入失敗", 1);
-	const failure = page.locator("main p").filter({ hasText: "第 1 筆" });
-	await expect(failure).toHaveText("第 1 筆 · 暫存的圖片已變更，請重新上傳檔案。");
+	const failure = page.locator("main ol li").filter({ hasText: "第 1 筆" });
+	await expect(failure).toContainText("暫存的圖片已變更，請重新上傳檔案。");
 	await expect(failure.getByRole("link")).toHaveCount(0);
 	expect(await cards(api)).toHaveLength(0);
+});
+
+for (const language of LANGUAGES)
+	test(`pages mixed failures and retries only unsaved rows in ${language}`, async ({
+		page,
+		installation: { api, dataDir },
+	}) => {
+		const en = language === "en";
+		await setUiLanguage(page, language);
+		await page.goto(path);
+		await pick(page).setInputFiles(await zip(mixedWalletFailures(dataDir)));
+		await enter(page, button(page, en ? "Preview" : "預覽"));
+		const submit = button(page, en ? "Start import" : "開始匯入");
+		const approve = button(page.getByRole("dialog"), en ? "Confirm" : "確認");
+		await enter(page, submit);
+		await enter(page, approve);
+		const first = heading(
+			page,
+			en ? "Failed records 1–200 of 202" : "匯入失敗第 1–200 筆，共 202 筆",
+		);
+		await expect(first).toBeVisible();
+		const failures = page.locator("main ol li");
+		expect(await failures.count()).toBe(200);
+		expect(await failures.getByRole("link").count()).toBe(0);
+		await expect(failures.last()).toContainText(
+			en ? "Record 200 · Nothing saved" : "第 200 筆 · 未儲存",
+		);
+		await expectNoHorizontalOverflow(page);
+		const next = button(page, en ? "Next failed records" : "下一頁失敗紀錄");
+		await enter(page, next);
+		await expect(
+			heading(page, en ? "Failed records 201–202 of 202" : "匯入失敗第 201–202 筆，共 202 筆"),
+		).toBeFocused();
+		expect(await failures.count()).toBe(2);
+		expect(await next.count()).toBe(0);
+		await expect(failures.first()).toContainText(en ? "Draft saved" : "已儲存名片草稿");
+		await expect(failures.last()).toContainText(en ? "Contact confirmed" : "已確認聯絡人");
+		await expect(failures.last()).toContainText(en ? "card note" : "名片備註");
+		const saved = await cards(api);
+		for (const card of saved)
+			await expect(
+				(card.status === "draft" ? failures.first() : failures.last()).getByRole("link"),
+			).toHaveAttribute("href", `/cards/${card.id}`);
+		expect(saved).toHaveLength(2);
+		await expectNoHorizontalOverflow(page);
+		await enter(page, button(page, en ? "Previous failed records" : "上一頁失敗紀錄"));
+		await expect(first).toBeFocused();
+		const contacts = async () =>
+			personListSchema.parse(await (await api.get("/api/people")).json()).items;
+		const before = await contacts();
+		expect(before).toHaveLength(2);
+		allowWalletInserts(dataDir);
+		await enter(page, button(page, en ? "Review unsaved records (200)" : "檢視未儲存的 200 筆"));
+		await expect(page.getByRole("article")).toHaveCount(100);
+		expect(await submit.isDisabled()).toBe(true);
+		expect(await select(page, 1).locator("option:checked").innerText()).toBe(en ? "Skip" : "略過");
+		expect(await page.getByRole("main").getByRole("radio").count()).toBe(0);
+		await select(page, 1).selectOption("new");
+		await enter(page, button(page, en ? "Load more" : "載入更多"));
+		await expect(page.getByRole("article")).toHaveCount(200);
+		await select(page, 200).selectOption("new");
+		await enter(page, submit);
+		await expect(page.getByRole("dialog")).toContainText(
+			en ? "replace the previous report" : "取代上次的結果清單",
+		);
+		expect(await contacts()).toEqual(before);
+		const request = page.waitForRequest(
+			(r) => r.method() === "POST" && r.url().includes("/apply?"),
+		);
+		await enter(page, approve);
+		expect((await request).postDataJSON()).toEqual({
+			rest: "skip",
+			retryRun: 1,
+			decisions: [
+				{ position: 1, action: "new" },
+				{ position: 200, action: "new" },
+			],
+		});
+		await fact(page, en ? "Failed" : "匯入失敗", 0);
+		expect(await failures.count()).toBe(0);
+		const after = await contacts();
+		expect(after).toHaveLength(4);
+		expect(after.map((c) => c.id)).toEqual(expect.arrayContaining(before.map((c) => c.id)));
+		expect(await cards(api)).toHaveLength(2);
+		await enter(page, button(page, en ? "Finish and remove the preview file" : "完成並移除預覽檔"));
+		await expect(heading(page, en ? "Choose a backup file" : "選擇備份檔")).toBeVisible();
+		expect(await current(api)).toBeNull();
+	});
+
+test("keeps other choices out of retry and rejects a retry already completed elsewhere", async ({
+	page,
+	installation: { api, dataDir },
+}) => {
+	const inputs = mixedWalletFailures(dataDir);
+	await stage(page, [inputs.at(-1), inputs[0]]);
+	await apply(page);
+	await fact(page, "匯入失敗", 1);
+	await button(page, "繼續檢視這份預覽").click();
+	await select(page, 1).selectOption("new");
+	await button(page, "回到匯入結果").click();
+	await button(page, "檢視未儲存的 1 筆").click();
+	await expect(page.getByRole("dialog").or(row(page, 1))).toBeVisible();
+	expect(await page.getByRole("dialog").count()).toBe(1);
+	await confirm(page);
+	await expect(row(page, 1)).toBeVisible();
+	expect(await page.getByRole("article").count()).toBe(1);
+	expect(await start(page).isDisabled()).toBe(true);
+	expect(await page.getByRole("switch").count()).toBe(0);
+	expect(await page.getByRole("spinbutton").count()).toBe(0);
+	expect(await page.getByRole("main").getByRole("radio").count()).toBe(0);
+	expect(await select(page, 1).locator("option:checked").innerText()).toBe("略過");
+	expect(await select(page, 1).locator("option[value=skip]").count()).toBe(0);
+	expect(await page.getByRole("main").innerText()).toContain("未選擇的紀錄都會略過");
+	await select(page, 1).selectOption("new");
+	await start(page).click();
+	await expect(page.getByRole("dialog")).toBeVisible();
+	expect(await page.getByRole("dialog").innerText()).toContain("取代上次的結果清單");
+
+	allowWalletInserts(dataDir);
+	const file = await current(api);
+	expect(file).not.toBeNull();
+	const url = `/api/import/wallet/${file?.token}/apply?digest=${file?.digest}`;
+	const other = await api.post(url, {
+		data: { rest: "skip", retryRun: 1, decisions: [{ position: 2, action: "new" }] },
+	});
+	expect(other.status()).toBe(202);
+	await expect.poll(async () => (await (await api.get(url)).json()).state).toBe("done");
+	const reply = page.waitForResponse(
+		(r) => r.request().method() === "POST" && r.url().endsWith(url),
+	);
+	await confirm(page);
+	expect((await reply).status()).toBe(409);
+	await expect(text(page, "匯入結果已更新，請重新檢視並選擇要重試的紀錄。")).toBeVisible();
+	await fact(page, "匯入失敗", 0);
+	expect(await page.getByRole("article").count()).toBe(0);
+	expect(personListSchema.parse(await (await api.get("/api/people")).json()).items).toHaveLength(2);
+	await button(page, "繼續檢視這份預覽").click();
+	await expect(page.getByRole("article")).toHaveCount(2);
+	expect(await select(page, 2).inputValue()).toBe("");
 });

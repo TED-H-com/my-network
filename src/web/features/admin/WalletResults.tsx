@@ -1,10 +1,10 @@
 import { Link } from "wouter";
-import type { WalletStatus } from "../../../shared/wallet.ts";
-import { errorsZh } from "../../i18n/areas/errors.ts";
+import { WALLET_EXAMPLES, type WalletStatus } from "../../../shared/wallet.ts";
+
 import { useT } from "../../i18n/index.tsx";
 import { Button } from "../../ui/index.ts";
 import { wallCardUrl, wallUrl } from "../cards/model.ts";
-import { Facts, Save } from "./common.tsx";
+import { Facts, Save, useResultHeading } from "./common.tsx";
 
 function More({ count }: { count: number }) {
 	const t = useT();
@@ -13,16 +13,18 @@ function More({ count }: { count: number }) {
 export function WalletResults({
 	status,
 	review,
+	page,
 	finish,
 	busy,
 }: {
 	status: WalletStatus;
-	review: (position: number) => void;
+	review: (position: number, unsaved?: boolean) => void;
+	page: (cursor: string) => void;
 	finish: () => void;
 	busy: boolean;
 }) {
 	const t = useT();
-	const { counts, waiting, failed, undecided } = status;
+	const { counts, waiting, undecided } = status;
 	const link = "text-brand-700 underline py-3";
 	return (
 		<>
@@ -72,22 +74,13 @@ export function WalletResults({
 				</div>
 			)}
 			{counts.failed > 0 && (
-				<div>
-					{failed.map(({ position, reason, cardId }) => (
-						<p key={position} className="text-danger-700">
-							{t("wallet.row", { position })} ·{" "}
-							{Object.hasOwn(errorsZh.wallet, reason)
-								? t(`errors.wallet.${reason as keyof typeof errorsZh.wallet}`)
-								: t("wallet.failure")}{" "}
-							{cardId && (
-								<Link className={link} href={`/cards/${cardId}`}>
-									{t("wallet.open")}
-								</Link>
-							)}
-						</p>
-					))}
-					<More count={counts.failed - failed.length} />
-				</div>
+				<WalletFailures
+					total={counts.failed}
+					status={status}
+					page={page}
+					review={() => review(1, true)}
+					busy={busy}
+				/>
 			)}
 			<div className="flex flex-wrap gap-3">
 				<Save label={t("wallet.finish")} pending={busy} onClick={finish} />
@@ -96,5 +89,79 @@ export function WalletResults({
 				</Button>
 			</div>
 		</>
+	);
+}
+
+export function WalletFailures({
+	status,
+	total,
+	page,
+	review,
+	busy,
+}: {
+	status: Pick<WalletStatus, "failed" | "failureOffset" | "nextFailureCursor" | "unsaved">;
+	total: number;
+	page: (cursor: string) => void;
+	review: () => void;
+	busy: boolean;
+}) {
+	const t = useT();
+	const { failed, failureOffset, nextFailureCursor, unsaved } = status;
+	const heading = useResultHeading(failureOffset);
+	return (
+		<section className="grid gap-3">
+			<h4 ref={heading} tabIndex={-1} className="scroll-mt-20 font-semibold" aria-live="polite">
+				{t("wallet.failurePage", {
+					first: failureOffset + 1,
+					last: failureOffset + failed.length,
+					count: total,
+				})}
+			</h4>
+			<div className="flex flex-wrap gap-2">
+				{failureOffset > 0 && (
+					<Button
+						variant="secondary"
+						disabled={busy}
+						onClick={() => page(String(Math.max(0, failureOffset - WALLET_EXAMPLES)))}
+					>
+						{t("wallet.previousFailures")}
+					</Button>
+				)}
+				{nextFailureCursor !== null && (
+					<Button variant="secondary" disabled={busy} onClick={() => page(nextFailureCursor)}>
+						{t("wallet.nextFailures")}
+					</Button>
+				)}
+				{unsaved > 0 && (
+					<Button disabled={busy} onClick={review}>
+						{t("wallet.reviewUnsaved", { count: unsaved })}
+					</Button>
+				)}
+			</div>
+			<ol className="divide-y divide-border">
+				{failed.map(({ position, reason, cardId, step }) => (
+					<li key={position} className="py-2">
+						<p className="text-danger-700">
+							{t("wallet.row", { position })} · {t(`wallet.step.${step}`)}
+						</p>
+						{reason === "wallet_picture_changed" && (
+							<p>{t("errors.wallet.wallet_picture_changed")}</p>
+						)}
+						{reason === "not_found" && <p>{t("errors.notFound")}</p>}
+						{reason === "organization_missing" && <p>{t("wallet.missingOrganization")}</p>}
+						{cardId && (
+							<Link
+								className="inline-block py-3 text-brand-700 underline"
+								href={`/cards/${cardId}`}
+							>
+								{t(step === "draft" ? "wallet.openDraft" : "wallet.openConfirmed", {
+									position,
+								})}
+							</Link>
+						)}
+					</li>
+				))}
+			</ol>
+		</section>
 	);
 }
