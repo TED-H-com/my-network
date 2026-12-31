@@ -27,8 +27,20 @@ it("selects exact benchmark tuples without relying on ordering", () => {
 	expect(tables.map((group) => group.rows.length)).toEqual([4, 9, 6]);
 	const cells = tables.flatMap((group) => group.rows.flatMap((row) => row.cells));
 	expect(cells).toHaveLength(30);
-	expect(cells[0]).toBe("13.7 / 14.0 ms");
-	expect(cells.at(-1)).toBe("3.826 / 3.833 s");
+	const samples = report.rows.map((row) => {
+		if (row.size !== (row.suite === "import" ? "5000 contacts" : "5000 people")) return row;
+		if (row.suite === "api" && row.name === "GET /api/people" && row.dialect === "sqlite")
+			return { ...row, median: 13.7, p95: 14 };
+		if (row.suite === "import" && row.name === "vCard 3.0 preview" && row.dialect === "sqlite")
+			return { ...row, median: 411, p95: 433 };
+		if (row.suite === "import" && row.name === "vCard 3.0 apply" && row.dialect === "postgres")
+			return { ...row, median: 5432, p95: 5540 };
+		return row;
+	});
+	const measured = selectBench(samples.toReversed());
+	expect(measured[0]?.rows[0]?.cells[0]).toBe("13.7 / 14.0 ms");
+	expect(measured.at(-1)?.rows.at(-2)?.cells[0]).toBe("411 / 433 ms");
+	expect(measured.at(-1)?.rows.at(-1)?.cells[1]).toBe("5.4 / 5.5 s");
 	expect(timing({ median: 995, p95: 1000 })).toBe("995 ms / 1.0 s");
 	expect(() =>
 		selectBench(
@@ -63,7 +75,7 @@ for (const language of UI_LANGUAGES) {
 		expect(tools.map(([name, scope]) => [name, scope]).sort()).toEqual(documented.sort());
 	});
 
-	it(`shows only timings reported in ${file}, including the batch import rerun`, () => {
+	it(`shows only timings reported in ${file}, including the import preview and apply steps`, () => {
 		for (const group of selectBench(report.rows))
 			for (const { cells } of group.rows) for (const cell of cells) expect(readme).toContain(cell);
 	});

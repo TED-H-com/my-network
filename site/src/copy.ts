@@ -140,8 +140,8 @@ export const copy = {
 		"Reimport My Network CSV or one owner vCard 4.0 per person as new contacts to keep bilingual names, readings, nicknames, roles, title order, contact details and their history, tag categories, notes and follow-ups. Both formats keep each detail with its person or role. CSV omits photos. To move the installation with source cards and all photos, use a ZIP backup with pictures.",
 	),
 	optionalInputs: pair(
-		"也可匯入名片快手的 ZIP 或 JSON 備份檔。預覽 CSV、vCard、Google 或名片快手資料時，可只看需要你決定的項目，依序核對候選人和相符原因。命令列匯入 CSV 或 vCard 時，--roles 會列出各身分。預設會略過檔案中每組重複資料的所有項目，包括第一筆。你也可透過 LINE 傳送照片建立草稿。LINE 預設關閉，目前只用本機模擬器測試過。",
-		"You can also import a 名片快手 backup (ZIP or JSON). In CSV, vCard, Google or 名片快手 previews, show only rows needing a decision and compare ranked matches and their reasons. For CSV or vCard imports, the CLI shows roles with --roles and by default skips every row in a duplicate group in the file, including the first. You can send photos through LINE to create drafts. LINE is off by default and has been tested only with a local emulator.",
+		"也可匯入名片快手的 ZIP 或 JSON 備份檔。若匯入途中斷線，重新查看同一份預覽即可確認進度，並只重試尚未儲存的項目。預覽 CSV、vCard、Google 或名片快手資料時，可只看需要你決定的項目，依序核對候選人和相符原因。命令列匯入 CSV 或 vCard 時，--roles 會列出各身分。預設會略過檔案中每組重複資料的所有項目，包括第一筆。你也可透過 LINE 傳送照片建立草稿。LINE 預設關閉，目前只用本機模擬器測試過。",
+		"You can also import a 名片快手 backup (ZIP or JSON). If the connection drops, reopen the same preview to check progress and retry only unsaved rows. In CSV, vCard, Google or 名片快手 previews, show only rows needing a decision and compare ranked matches and their reasons. For CSV or vCard imports, the CLI shows roles with --roles and by default skips every row in a duplicate group in the file, including the first. You can send photos through LINE to create drafts. LINE is off by default and has been tested only with a local emulator.",
 	),
 	inputsReference: pair("匯入步驟與 LINE 設定", "Import steps and LINE setup"),
 	inputsPath: pair(
@@ -163,8 +163,8 @@ export const copy = {
 	failed: pair("請選取文字並手動複製", "Select the text to copy it manually"),
 	performance: pair("實測效能", "Measured performance"),
 	environment: pair(
-		"Intel Xeon Gold 6132（56 個邏輯核心）· 499 GiB · Linux x64 · Node 24.22.1 · 本機 Postgres 17",
-		"Intel Xeon Gold 6132 (56 logical CPUs) · 499 GiB · Linux x64 · Node 24.22.1 · local Postgres 17",
+		"Intel Xeon Gold 6132（56 個邏輯核心）· 499.3 GiB · Linux x64 · Node 24.22.1 · 本機 Postgres",
+		"Intel Xeon Gold 6132 (56 logical CPUs) · 499.3 GiB · Linux x64 · Node 24.22.1 · local Postgres",
 	),
 	measurement: pair("量測項目", "Measurement"),
 	median: pair("中位數 / p95", "Median / p95"),
@@ -174,12 +174,28 @@ export const copy = {
 	),
 	notes: [
 		pair(
-			"使用合成資料，先暖機 2 次，再計時 10 次（匯入與備份為 3 次）。",
-			"Synthetic data, 2 warm-ups and 10 timed runs (3 for imports and backups).",
+			"候選版本 c36a583。表格採用合成聯絡人與名片，人臉效能另用一張公有領域肖像。每項暖機 2 次，再計時 10 次（匯入與備份為 3 次）。人臉比對準確度沿用先前結果。",
+			"Release candidate c36a583. The tables use synthetic contacts and cards and one public-domain portrait. Each test had two warm-ups and ten timed runs (three for imports and backups). Face matching accuracy comes from earlier tests.",
 		),
 		pair(
-			"原始測試使用 c7f6ccb 版。加入批次寫入後重測匯入，預覽時通訊錄為空，套用時在全新安裝中新增所有聯絡人，不含照片。專案儲存庫只保留原始基準測試的逐次量測資料。後來的匯入、舊版備份還原、事件迴圈比較與現代人像結果為歷次測試摘要。",
-			"The original run used c7f6ccb. We retested imports after adding batch writes. Previews used an empty address book. Each import created new contacts without photos on a fresh installation. The repository includes raw samples only for the original benchmark. The later imports, fixture restore, event-loop comparison and modern portrait results are historical summaries.",
+			"匯入預覽使用空白通訊錄。每次套用都從全新安裝開始，所有聯絡人都選擇新增，且不含照片。數位名片與 PDF 使用 SQLite。",
+			"Import previews used an empty address book. Each apply added all contacts as new, without photos, on a fresh installation. Digital card and PDF timings use SQLite.",
+		),
+		pair(
+			"另外量測了還原 v0.1.0 備份範例（93 張圖片）的時間。各暖機 1 次後測 3 次，中位數為 SQLite 226 毫秒、Postgres 921 毫秒。",
+			"Restoring the v0.1.0 backup fixture with 93 images took 226 ms on SQLite and 921 ms on Postgres. These are medians of three runs after one warm-up.",
+		),
+		pair(
+			"另以 5,000 位合成聯絡人和 10,000 筆名片資料測試。暖機 1 次後測 5 次，以下為 API 回應時間中位數（SQLite / Postgres）。總覽 21.92 / 84.54 ms，聯絡人清單首頁 14.99 / 35.48 ms，讀取一張名片的公開背景資料（50 個版本） 2.39 / 7.34 ms。共用主機的負載會影響結果。",
+			"With 5,000 synthetic contacts and 10,000 card records, median API times (SQLite / Postgres) were 21.92 / 84.54 ms for the overview, 14.99 / 35.48 ms for the first page of contacts and 2.39 / 7.34 ms for 50 versions of one card’s research history. Each test had one warm-up and five timed requests. Shared host load can affect results.",
+		),
+		pair(
+			"同一組資料中，安排 2,000 張草稿辨識耗時 75.09 / 671.74 ms，10,000 張耗時 364.09 / 1878.60 ms（中位數，SQLite / Postgres）。只計算排入佇列的時間，未執行背景工作，也未呼叫 AI 服務。",
+			"On that dataset, median times to queue 2,000 and 10,000 drafts for reading were 75.09 / 671.74 ms and 364.09 / 1878.60 ms, respectively (SQLite / Postgres). No background jobs ran and no AI provider was called.",
+		),
+		pair(
+			"另啟動 5 個新行程，使用工作執行緒處理 3000×2250 JPEG。第一張的事件迴圈最大延遲中位數為 37.7 毫秒，接下來 10 張為 37.2 毫秒，這 10 張的總耗時中位數為 6.14 秒。",
+			"Across five fresh processes with OpenCV in a worker, median peak event-loop delay was 37.7 ms for the first 3000×2250 JPEG and 37.2 ms for the next ten. Those ten took a median of 6.14 s in total.",
 		),
 	],
 	install: pair("三步驟開始使用", "Quick start"),
@@ -374,8 +390,8 @@ export const privacy = [
 	[
 		pair("資料夾與備份", "Data folder and backups"),
 		pair(
-			"安裝程式預設使用 ~/my-network-data，容器內為 /data，其他情況為 ./data。ZIP 檔本身未加密，請妥善保管。請另存用來加密 AI 金鑰、Google 憑證與 LINE 頻道密鑰的 master.key。ZIP 備份不含此金鑰、通行密語、登入工作階段、Google 匯入預覽或私人日曆連結。備份含 API 權杖雜湊值，還原舊備份後請撤銷不用的權杖。",
-			"The installer uses ~/my-network-data, the container uses /data and the default otherwise is ./data. Keep the ZIP private. The archive itself is unencrypted. Save master.key separately to decrypt AI keys, Google credentials and the LINE channel secret. The ZIP excludes this key, the passphrase, sessions, Google import previews and private calendar link. It includes API token hashes. Revoke unused tokens after restoring an older backup.",
+			"安裝程式預設使用 ~/my-network-data，容器內為 /data，其他情況為 ./data。ZIP 檔本身未加密，請妥善保管。請另存用來加密 AI 金鑰、Google 憑證與 LINE 頻道密鑰的 master.key。ZIP 備份不含此金鑰、通行密語、登入工作階段、Google 匯入預覽或私人日曆連結。備份含 API 權杖雜湊值，還原舊備份後請撤銷不用的權杖。還原前請等背景工作完成。若本機已無先前的辨識紀錄，還原後等待辨識的名片可能再次送出並產生費用。",
+			"The installer uses ~/my-network-data, the container uses /data and the default otherwise is ./data. Keep the ZIP private. The archive itself is unencrypted. Save master.key separately to decrypt AI keys, Google credentials and the LINE channel secret. The ZIP excludes this key, the passphrase, sessions, Google import previews and private calendar link. It includes API token hashes. Revoke unused tokens after restoring an older backup. Wait for background work to finish before restoring. If local job history has expired, a pending card reading may run again and incur another charge.",
 		),
 	],
 	[
@@ -409,8 +425,8 @@ export const privacy = [
 	[
 		pair("LINE 照片與登入", "LINE photos and sign-in"),
 		pair(
-			"開啟後，把照片傳給自己的 LINE 官方帳號就能建立名片草稿，並依平常的設定進行 AI 辨識。個人圖文選單可在瀏覽器或 LINE 內開啟。選用 LINE 登入時，只有登出狀態下的入口頁會向 LINE 載入程式。連結完成前，在相同頻道和 LIFF 應用程式以同一帳號再次登入，會取代舊請求，重新計算 10 分鐘。",
-			"When enabled, photos sent to your LINE Official Account become drafts under your usual AI reading settings. A personal rich menu can open the app in a browser or inside LINE. With LINE sign-in enabled, only the signed-out entry page loads LINE’s script. Signing in again with the same account, channel and LIFF app replaces any pending link request and restarts its ten minutes.",
+			"開啟後，把照片傳給自己的 LINE 官方帳號就能建立名片草稿，並依平常的設定進行 AI 辨識。個人圖文選單可在瀏覽器或 LINE 內開啟。LINE 入口網址可含子路徑，主程式仍需使用同一網站的根目錄。選用 LINE 登入時，只有登出狀態下的入口頁會向 LINE 載入程式。連結完成前，在相同頻道和 LIFF 應用程式以同一帳號再次登入，會取代舊請求，重新計算 10 分鐘。",
+			"When enabled, photos sent to your LINE Official Account become drafts under your usual AI reading settings. A personal rich menu can open the app in a browser or inside LINE. LINE entry URLs can use a path prefix. The app still needs the root of the same site. With LINE sign-in enabled, only the signed-out entry page loads LINE’s script. Signing in again with the same account, channel and LIFF app replaces any pending link request and restarts its ten minutes.",
 		),
 	],
 	[
