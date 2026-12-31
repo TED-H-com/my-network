@@ -95,10 +95,11 @@ function form(data: CardDraft) {
 it("upgrades populated 0009 in place and restores its native backup", async () => {
 	const { ctx } = runtime;
 	await ctx.withStaging(async (stage) => {
-		await migrateTo(stage, "0009_google_import");
+		await migrateToLatest(stage);
 		const old = { ...ctx, db: stage.db, withSnapshot: stage.withSnapshot };
 		const { id } = await createCard(old, { front });
 		await saveCardDraft(old, id, fields);
+		await migrateTo(stage, "0009_google_import");
 		const before = await loadCardRow(stage.db, id);
 		expect(before).not.toHaveProperty("import_draft_json");
 		const path = join(runtime.dataDir, "old.zip");
@@ -108,9 +109,10 @@ it("upgrades populated 0009 in place and restores its native backup", async () =
 			schemaVersion: "0009_google_import",
 			createdAt: ctx.now(),
 		});
-		expect(await migrateToLatest(stage)).toEqual(["0010_card_import"]);
+		expect(await migrateToLatest(stage)).toEqual(["0010_card_import", "0011_card_search"]);
 		expect(await loadCardRow(stage.db, id)).toEqual({
 			...before,
+			search_text: "",
 			import_draft_json: null,
 			import_destination_json: null,
 			replace_draft_hash: null,
@@ -118,6 +120,7 @@ it("upgrades populated 0009 in place and restores its native backup", async () =
 		await restoreInstallationBackup(ctx, path);
 		expect(await loadCardRow(ctx.db, id)).toEqual({
 			...before,
+			search_text: "quartzexample",
 			import_draft_json: null,
 			import_destination_json: null,
 			replace_draft_hash: null,
@@ -741,14 +744,13 @@ it("keeps a newer edit when a replacement is already being read", async () => {
 });
 
 it.runIf(TEST_DIALECT === "sqlite")(
-	"takes the SQLite writer before rechecking an introducer in a second runtime",
+	"takes the SQLite writer before checking an introducer in a second runtime",
 	async () => {
 		const { ctx } = runtime;
 		const { id } = await createCard(ctx, { front });
 		const { personId } = await confirm(id, fields);
 		const second = await createTestRuntime({}, { faces: null }, runtime.dataDir);
-		let reads = 0;
-		const hold = new Hold((node) => readsTable("person")(node) && ++reads === 2);
+		const hold = new Hold(readsTable("person"));
 		const capture = createCardWithDraft(
 			{ ...ctx, db: ctx.db.withPlugin(hold) },
 			{ front, draft: fields, relationship: relationship({ introducerPersonId: personId }) },

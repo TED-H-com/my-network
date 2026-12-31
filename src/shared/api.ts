@@ -25,6 +25,7 @@ import {
 	tagWithCountSchema,
 } from "./model.ts";
 import { personCandidateSchema } from "./review.ts";
+import { parseUrl } from "./url.ts";
 import {
 	AI_PROVIDERS,
 	AI_PURPOSES,
@@ -225,6 +226,12 @@ export const cardSummarySchema = z.object({
 });
 export type CardSummary = z.infer<typeof cardSummarySchema>;
 
+export const cardCaptureResultSchema = cardSummarySchema.extend({
+	/** A missing contact was unlinked while saving this capture. */
+	introducerCleared: z.literal(true).optional(),
+});
+export type CardCaptureResult = z.infer<typeof cardCaptureResultSchema>;
+
 export const cardListSchema = z.object({
 	items: z.array(cardSummarySchema),
 	/** Pass as `cursor` to get the next page. Null on the last page. */
@@ -241,6 +248,7 @@ const pageQuerySchema = z.object({
 export const CARD_FILTERS = ["active", "draft", "confirmed", "archived"] as const;
 
 export const cardFiltersSchema = z.object({
+	q: z.string().trim().max(200).optional(),
 	status: z.enum(CARD_FILTERS).default("active"),
 	personId: z.string().min(1).optional(),
 });
@@ -335,7 +343,7 @@ export const readDestinationSchema = z.strictObject({
 		.url({ protocol: /^https?$/ })
 		.max(2048)
 		.refine((value) => {
-			const url = URL.parse(value);
+			const url = parseUrl(value);
 			return url !== null && !url.username && !url.password && !url.search && !url.hash;
 		}, "Use a provider endpoint without credentials, query or fragment")
 		.nullable(),
@@ -1112,7 +1120,27 @@ export const aiModelsResultSchema = z.object({
 	models: z.array(z.string()),
 });
 
+const releaseCheckBase = z.object({
+	current: z.string(),
+	checkedAt: z.iso.datetime(),
+});
+export const releaseCheckSchema = z.discriminatedUnion("result", [
+	releaseCheckBase.extend({ result: z.enum(["none", "unknown"]) }),
+	releaseCheckBase.extend({
+		result: z.enum(["newer", "same", "ahead"]),
+		latest: z.object({
+			tag: z.string(),
+			version: z.string(),
+			publishedAt: z.iso.datetime({ offset: true }),
+			url: z.url(),
+		}),
+	}),
+]);
+export type ReleaseCheck = z.infer<typeof releaseCheckSchema>;
+
 export const settingsSchema = z.object({
+	version: z.string(),
+	timeZone: z.string(),
 	line: lineViewSchema,
 	preferences: preferencesSchema,
 	ai: aiSettingsViewSchema,
@@ -1219,6 +1247,9 @@ export type CardSheetQuery = z.infer<typeof cardSheetQuerySchema>;
 export const cardPngQuerySchema = cardSvgQuerySchema.extend({
 	dpi: z.coerce.number().int().min(72).max(1200).default(300),
 });
+
+export const qrSvgQuerySchema = cardSvgQuerySchema.pick({ size: true, script: true });
+export const qrPixelsSchema = z.coerce.number().int().min(240).max(2048).default(1024);
 
 export const selfCardsSchema = z.object({
 	person: z
@@ -1405,11 +1436,21 @@ export const importReportSchema = z.object({
 });
 export type ImportReport = z.infer<typeof importReportSchema>;
 
-export const googleImportJobSchema = z.object({
+const googleImportJob = z.object({
 	error: z.enum(ERROR_CODES).optional(),
 	reason: z.string().nullable().optional(),
 	count: z.int().nonnegative().optional(),
-	status: z.enum(["queued", "running", "failed", "done"]),
 	report: importReportSchema.optional(),
-	cancelled: z.boolean().optional(),
 });
+export const googleImportJobSchema = z.discriminatedUnion("status", [
+	googleImportJob.extend({
+		status: z.enum(["queued", "running", "failed"]),
+		cancelled: z.never().optional(),
+		saved: z.never().optional(),
+	}),
+	googleImportJob.extend({
+		status: z.literal("done"),
+		cancelled: z.boolean(),
+		saved: z.int().nonnegative().optional(),
+	}),
+]);

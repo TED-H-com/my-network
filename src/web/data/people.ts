@@ -167,11 +167,19 @@ export function digitalUrls(
 ) {
 	const base = rolePath(id, role);
 	const svg = api.cardSvgQuerySchema.parse(options);
+	const qr = queryString(api.qrSvgQuerySchema.parse(svg));
 	return {
+		qrSvg: `${base}/qr.svg${qr}`,
+		qrPng: `${base}/qr.png${qr}`,
 		svg: `${base}/card.svg${queryString(svg)}`,
 		png: `${base}/card.png${queryString(api.cardPngQuerySchema.parse({ ...svg, dpi }))}`,
 		sheet: `${base}/card-sheet.pdf${queryString({ ...svg, paper, cropMarks })}`,
 	};
+}
+
+export async function roleVCard(id: string, role: string, signal: AbortSignal) {
+	const response = await requestResponse(peopleApi.vcard(id, role), { signal });
+	return response.text();
 }
 
 export async function cardWarnings(url: string, signal: AbortSignal) {

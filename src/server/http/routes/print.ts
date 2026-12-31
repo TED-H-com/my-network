@@ -3,10 +3,13 @@ import {
 	cardPngQuerySchema,
 	cardSheetQuerySchema,
 	cardSvgQuerySchema,
+	qrPixelsSchema,
+	qrSvgQuerySchema,
 	scanSheetQuerySchema,
 	selfCardsSchema,
 } from "../../../shared/api.ts";
-import { notFound } from "../../../shared/errors.ts";
+import { renderQrSvg } from "../../../shared/cardsvg.ts";
+import { AppError, notFound } from "../../../shared/errors.ts";
 import { isId } from "../../../shared/ids.ts";
 import type { AppContext } from "../../context.ts";
 import { identityCardSheet, renderIdentityCard, scanSheet, selfCards } from "../../domain/print.ts";
@@ -45,6 +48,33 @@ export function registerPrintRoutes(app: Hono<AppEnv>, ctx: AppContext) {
 		const png = await cardSvgToPng(svg, query.dpi);
 		return c.body(new Uint8Array(png), 200, cardHeaders("image/png", overflow, qr));
 	});
+	for (const format of ["svg", "png"] as const) {
+		app.get(`${role}/qr.${format}`, rejectCrossSite, async (c) => {
+			const { id, identityId } = identityParams(c.req.param());
+			const query = qrSvgQuerySchema.parse(c.req.query());
+			const px = qrPixelsSchema.parse(format === "png" ? c.req.query("px") : undefined);
+			// Only size and script affect QR selection. Never load a portrait for these routes.
+			const { qr, qrMatrix } = await renderIdentityCard(
+				ctx,
+				id,
+				identityId,
+				cardSvgQuerySchema.parse(query),
+			);
+			c.header("X-Card-Qr", qr);
+			if (!qrMatrix) {
+				throw new AppError("conflict", "The public details do not fit in a QR code", {
+					details: { reason: "qr_unavailable" },
+				});
+			}
+			const svg = renderQrSvg(qrMatrix, px);
+			if (format === "svg") {
+				c.header("Content-Security-Policy", CARD_SVG_POLICY);
+				return c.body(svg, 200, { "Content-Type": "image/svg+xml" });
+			}
+			const png = await cardSvgToPng(svg, 72);
+			return c.body(new Uint8Array(png), 200, { "Content-Type": "image/png" });
+		});
+	}
 	app.get(`${role}/card-sheet.pdf`, rejectCrossSite, async (c) => {
 		const { id, identityId } = identityParams(c.req.param());
 		const { pdf, qr } = await identityCardSheet(

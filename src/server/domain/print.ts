@@ -80,12 +80,12 @@ export async function renderIdentityCard(
 	const { language } = await readSetting(ctx.db, "preferences");
 	const portrait =
 		query.photo === "1" && person.avatarSha ? await portraitJpeg(ctx, person.avatarSha, 256) : null;
-	const { svg, overflow, qr } = renderDigitalCard(person, identityId, {
+	const { svg, overflow, qr, qrMatrix } = renderDigitalCard(person, identityId, {
 		...query,
 		...exportLabelsFor(language),
 		...(portrait ? { portrait } : {}),
 	});
-	return { svg, overflow, qr };
+	return { svg, overflow, qr, qrMatrix };
 }
 
 export async function identityCardSheet(

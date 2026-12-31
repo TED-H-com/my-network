@@ -16,6 +16,7 @@ import {
 	relationshipSchema,
 } from "../../../shared/confirm.ts";
 import { localDate } from "../../../shared/ids.ts";
+import type { PersonSummary } from "../../../shared/model.ts";
 import { ActiveCapture } from "../../app/ActiveCapture.ts";
 import { useLeaveGuard } from "../../app/NavigationGuard.tsx";
 import { usePageHeader } from "../../app/PageHeader.tsx";
@@ -172,6 +173,7 @@ function useCapture() {
 	const [index, setIndex] = useState(0);
 	const [files, setFiles] = useState<Partial<Record<Picture, File>>>({});
 	const [relationship, setRelationship] = useState<Relationship>(initialDetails);
+	const [introducer, setIntroducer] = useState<PersonSummary | null>(null);
 	const [saved, setSaved] = useState<Relationship>();
 	const [carried, setCarried] = useState(false);
 	const [receipt, setReceipt] = useState<UploadReceipt>();
@@ -251,6 +253,7 @@ function useCapture() {
 		setBatch(undefined);
 		setCarried(!!(saved?.occasion || saved?.receivedDate));
 		setRelationship(saved ?? initialDetails());
+		setIntroducer(null);
 	}
 	async function select(selection: File[], multiple = false) {
 		const first = selection[0];
@@ -321,6 +324,8 @@ function useCapture() {
 		setFiles,
 		relationship,
 		setRelationship,
+		introducer,
+		setIntroducer,
 		saving,
 		receipt,
 		step,
@@ -521,6 +526,8 @@ function CaptureStep({ capture }: { capture: CaptureState }) {
 			{step === "relationship" ? (
 				<fieldset disabled={saving} className="min-w-0 space-y-3">
 					<RelationshipFields
+						introducer={capture.introducer}
+						onPick={capture.setIntroducer}
 						value={relationship}
 						onChange={(value) => {
 							setRelationship(value);

@@ -9,6 +9,7 @@ import { dataOption, type Installation, out, withRuntime } from "../common.ts";
 type Options = Installation & {
 	encoding?: ImportEncoding;
 	apply?: boolean;
+	roles?: boolean;
 	duplicates: "skip" | "new";
 };
 
@@ -16,18 +17,40 @@ function both(value: { local: string; latin: string }) {
 	return [value.local, value.latin].filter(Boolean).join(" / ");
 }
 
-export function formatPreview(preview: ImportPreview) {
+function hasMatch(contact: ImportPreview["contacts"][number]) {
+	return contact.candidates.length > 0 || contact.duplicatePosition !== null;
+}
+
+export function formatPreview(preview: ImportPreview, showAllRoles = false) {
+	let skippedItems = 0;
+	let existingRoles = 0;
+	let newRoles = 0;
+	for (const contact of preview.contacts) {
+		skippedItems += contact.skipped.length;
+		for (const role of contact.summary.roles) {
+			if (role.organizationMatch) existingRoles++;
+			else newRoles++;
+		}
+	}
 	const rows = [
 		`Format: ${preview.format}`,
 		`Encoding: ${preview.encoding}`,
 		`Contacts: ${preview.contacts.length}`,
 		`Unmapped columns: ${preview.unmappedColumns.join(", ") || "none"}`,
-		`Skipped items: ${preview.contacts.reduce((sum, c) => sum + c.skipped.length, 0)}`,
+		`Skipped items: ${skippedItems}`,
+		`Roles: ${existingRoles} with existing organizations, ${newRoles} with new organizations`,
 	];
 	for (const contact of preview.contacts) {
 		const { position, summary, candidates, duplicatePosition, skipped } = contact;
-		if (!candidates.length && duplicatePosition === null && !skipped.length) continue;
+		if (!showAllRoles && !hasMatch(contact) && !skipped.length) continue;
 		rows.push(`#${position} ${both(summary.name) || summary.email || summary.phone}`);
+		for (const { title, organization, organizationMatch } of summary.roles) {
+			const source = [both(title), both(organization)].filter(Boolean).join(" — ");
+			const destination = organizationMatch
+				? `existing organization: ${both(organizationMatch.name)}`
+				: "new organization";
+			rows.push(`  ${source} → ${destination}`);
+		}
 		for (const item of skipped) rows.push(`  Skipped: ${item}`);
 		if (duplicatePosition !== null)
 			rows.push(`  Possible duplicate of #${duplicatePosition} in this file`);
@@ -50,10 +73,11 @@ export function importCommand(program: Command) {
 			new Option("--encoding <label>", "override automatic decoding").choices(IMPORT_ENCODINGS),
 		)
 		.option("--apply", "save new contacts after preview")
+		.option("--roles", "show every contact and its roles in the preview")
 		.addOption(
 			new Option(
 				"--duplicates <action>",
-				"skip matches in the address book or create separate people",
+				"skip address book matches and duplicates within the file or create separate people",
 			)
 				.choices(["skip", "new"])
 				.default("skip"),
@@ -63,7 +87,7 @@ export function importCommand(program: Command) {
 			await withRuntime(options, async (ctx) => {
 				const { encoding } = options;
 				const preview = await previewImport(ctx, bytes, { encoding });
-				out(formatPreview(preview));
+				out(formatPreview(preview, options.roles));
 				if (!options.apply) {
 					out("Preview only. Use --apply to save contacts.");
 					return;
@@ -77,7 +101,7 @@ export function importCommand(program: Command) {
 						fileSha256: preview.fileSha256,
 						decisions: preview.contacts.map((c) => ({
 							position: c.position,
-							action: c.candidates.length ? options.duplicates : "new",
+							action: hasMatch(c) ? options.duplicates : "new",
 						})),
 					},
 					"owner",

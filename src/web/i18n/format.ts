@@ -45,6 +45,16 @@ function parseUtcDate(input: string): UtcCalendarDate {
 	return { date: new Date(dayMs), epochDay: Math.floor(dayMs / MS_PER_DAY) };
 }
 
+export function formatMonth(period: string, language: UiLanguage): string {
+	const date = new Date(`${period}-01T00:00:00Z`);
+	if (language === "zh-TW") return `${date.getUTCFullYear()} 年 ${date.getUTCMonth() + 1} 月`;
+	return new Intl.DateTimeFormat(intlLocaleFor(language), {
+		month: "long",
+		year: "numeric",
+		timeZone: "UTC",
+	}).format(date);
+}
+
 export function formatDate(isoDate: string, language: UiLanguage): string {
 	const { date } = parseUtcDate(isoDate);
 	return new Intl.DateTimeFormat(intlLocaleFor(language), {

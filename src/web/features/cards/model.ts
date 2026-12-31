@@ -22,17 +22,26 @@ import {
 	taxIdContact,
 } from "../../../shared/tax-id.ts";
 
-export function wallStatus(search: string) {
-	const status = new URLSearchParams(search).get("status");
-	return CARD_FILTERS.find((value) => value === status);
+export function wallFilters(search: string) {
+	const params = new URLSearchParams(search);
+	const q = params.get("q")?.trim() ?? "";
+	const status = CARD_FILTERS.find((value) => value === params.get("status"));
+	return { status: status ?? (q ? ("active" as const) : undefined), q };
 }
 
-export function wallUrl(status: CardsQuery["status"] | undefined) {
-	return status && status !== "active" ? `/cards?status=${status}` : "/cards";
+function wallQuery(status: CardsQuery["status"] | undefined, q: string) {
+	const params = new URLSearchParams();
+	if (status) params.set("status", status);
+	if (q) params.set("q", q);
+	return params.size ? `?${params}` : "";
 }
 
-export function wallCardUrl(id: string, status: CardsQuery["status"]) {
-	return `/cards/${id}?status=${status}`;
+export function wallUrl(status: CardsQuery["status"] | undefined, q = "") {
+	return `/cards${wallQuery(status === "active" ? undefined : status, q)}`;
+}
+
+export function wallCardUrl(id: string, status: CardsQuery["status"], q = "") {
+	return `/cards/${id}${wallQuery(status, q)}`;
 }
 
 export function cardStatus(

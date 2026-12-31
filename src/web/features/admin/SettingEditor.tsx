@@ -9,6 +9,8 @@ import { editSettings, reconcileSettings, type SettingsDraft, settingConflict } 
 
 export const generalSettingsKey = [...queryKeys.settings, "general"] as const;
 
+export const scheduledSettingsKey = [...queryKeys.settings, "scheduled-backups"] as const;
+
 export function useSettingEditor<
 	Fields extends object,
 	Base extends object,
@@ -23,7 +25,7 @@ export function useSettingEditor<
 	send,
 	refresh,
 }: {
-	section: "ai" | "face" | "preferences" | "options" | "line";
+	section: "ai" | "face" | "preferences" | "options" | "line" | "scheduledBackups";
 	snapshot: Result;
 	fields: Fields;
 	reason: string;
@@ -37,7 +39,12 @@ export function useSettingEditor<
 	const [refused, setRefused] = useState<Fields>();
 	const { value, changed } = reconcileSettings(fields, draft, refused);
 	const save = useAction(send, refresh, true);
-	const queryKey = section === "options" ? queryKeys.googleStatus : generalSettingsKey;
+	const queryKey =
+		section === "scheduledBackups"
+			? scheduledSettingsKey
+			: section === "options"
+				? queryKeys.googleStatus
+				: generalSettingsKey;
 	const conflict = (error: Error | null) => settingConflict(error, reason, schema);
 	function change(patch: Partial<Fields>, pin?: (keyof Fields)[]) {
 		setDraft((current) => editSettings(current, fields, patch, pin));

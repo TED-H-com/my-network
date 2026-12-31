@@ -29,6 +29,7 @@ async function pixels(image: Uint8Array) {
 		return {
 			width: info.width,
 			height: info.height,
+			colorSpace: "srgb" as const,
 			data: new Uint8ClampedArray(data.buffer, data.byteOffset, data.length),
 		};
 	} catch (cause) {

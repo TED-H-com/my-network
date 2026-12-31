@@ -29,7 +29,7 @@ Use JSON unless stated otherwise. `?` marks optional fields. Send `{}` for an al
 - Use lowercase UUIDv7 record IDs. Malformed IDs in ordinary lookups give 404. Browser session IDs use 64 lowercase hexadecimal characters.
 - Malformed IDs in contact edits, saved drafts, Google tag selections, import decisions and ID cursors give 400. A blank entry in an export or print ID list also gives 400.
 - After validation, invalid `tagIds` or `organizationId` on people and `personId` on cards yield empty pages. Exports skip malformed selections. A malformed or missing scan-sheet card gives 404.
-- Expect 409 for stale role IDs during merge or undo, an invalid nonblank `mergeId` (`stale_merge`), an invalid `base.introducerPersonId` or an obsolete unmatched face. An invalid new introducer gives 400.
+- Expect 409 for stale role IDs during merge or undo, an invalid nonblank `mergeId` (`stale_merge`), an invalid `base.introducerPersonId` or an obsolete unmatched face. A malformed introducer ID gives 400.
 - People, organizations, cards and Review accept `limit?` (1–200, default 50) and `cursor?`. Pass `nextCursor` until null. People and organizations use decimal offsets (1–9 digits), cards and Review use UUIDv7.
 
 **Responses**
@@ -165,8 +165,8 @@ Omitting the key creates a separate contact on each request. See the [request sc
 | Method | Path | Access | What it does |
 |---|---|---|---|
 | POST | `/api/cards` | write | Upload `front` as multipart form data. You can include a complete `draft` and prepared pictures. |
-| GET | `/api/cards` | read | Page through cards by status or contact. |
-| GET | `/api/cards/:id/neighbours` | read | Get the previous and next card IDs in the filtered list. |
+| GET | `/api/cards` | read | Page through cards by keyword, status or contact. |
+| GET | `/api/cards/:id/neighbours` | read | Get the previous and next card IDs with the same keyword, status and contact filters. |
 | GET | `/api/cards/:id` | read | Get images, draft, extraction, codes, photos and possible matches. |
 | PUT | `/api/cards/:id/draft` | write | Save the working draft. |
 | DELETE | `/api/cards/:id/draft` | owner | Restore imported fields, the AI reading, QR data or a blank draft, in that order. `?to=reading` uses only the stored AI reading (409 `no_reading` if absent). Neither sends data to a provider. |
@@ -187,6 +187,7 @@ Omitting the key creates a separate contact on each request. See the [request sc
 **Requests**
 
 - Capture uses multipart `front`, `back?`, `portrait?` (nonempty files), `relationship?` (JSON string) and `clientKey?` (trimmed, 8–100 characters). A new card returns its summary with 201.
+- On capture only, if a well-formed `introducerPersonId` matches no person when the upload arrives, the server saves the card with `introducerText` intact, sets `introducerPersonId` to null and includes `introducerCleared: true` in the response. A malformed ID still gives 400. A relationship edit also returns 400 if the person is missing or is the cardholder.
 - To supply fields, add a `draft` JSON string containing the complete draft described below. Without it the usual automatic reading applies. The server checks [editor limits](../README.en.md#where-your-data-lives) and rejects oversized values without shortening them.
 - With `draft`, you can add a `corners` JSON string with `front`, `back` or both. Each side takes four `{x,y}` points in any order. Use fractions from 0 to 1 of the upright original after EXIF orientation, measured from the top left. The outline must be convex and cover at least 400 square pixels after normalization.
 - Optional `frontCropped` and `backCropped` files require `draft` and the corresponding original. The server normalizes these files, strips metadata and uses them for thumbnails, QR codes and face detection. The outline editor starts at the supplied corners or the full frame. Editing the outline, turning or replacing that side generates a fresh crop from the original.
@@ -197,7 +198,8 @@ Omitting the key creates a separate contact on each request. See the [request sc
 - Without `to`, DELETE restores the supplied fields if present, otherwise the reading, QR data or a blank draft. Both forms require an owner session and a draft card, cancel pending permission to replace the draft and return card details. Neither sends anything to a provider or incurs a charge.
 - Retrying with the same key returns the existing summary (200) without comparing images. A deleted capture returns 409 with reason `capture_deleted`.
 - List by `personId?` and `status?` (default `active` for all unarchived cards, or `draft`, `confirmed`, `archived`). Candidates come in `items`.
-- `neighbours` uses the same `status` and `personId` filters without pagination. In descending ID order (newest first), `{previous, next}` gives the closest matching ID on each side, or `null` on a side with no match. The current card can fall outside the filter. An unknown or permanently deleted card gives 404 `not_found`.
+- `GET /api/cards` also accepts `q` (optional, trimmed, up to 200 characters). Blank means no keyword filter. Every whitespace-separated term must match somewhere on the same card. Search covers names, organizations, departments, titles, contact details and labels, other printed text, note, occasion and introducer text, including unlinked drafts. Case, width and Traditional or Simplified Chinese are folded. Type `%`, `_` and `\` literally. Encode a phone’s leading plus as `%2B`.
+- `neighbours` uses the same `q`, `status` and `personId` filters without pagination. In descending ID order (newest first), `{previous, next}` gives the closest matching ID on each side, or `null` on a side with no match. The current card can fall outside the filter. An unknown or permanently deleted card gives 404 `not_found`.
 - PUT `draft` takes `{draft, base?}`. A [draft](../src/shared/extraction.ts) contains `person:{name,reading,nickname}`, `identities`, `sharedContacts`, `tags`, `uncertain` and `otherText`.
 - Draft roles need `organization`, `organizationKind`, `department`, `titles`, `contacts`, `isPrimary`, and nullable `identityId`, `organizationId` and `historyDecision`.
 - PUT `relationship` takes these fields at the top level plus `base?`. Send `receivedDate` (YYYY-MM-DD or null), `occasion` (up to 500 characters), `introducerText` (200), `introducerPersonId` (ID or null) and `note` (4,000).
@@ -471,6 +473,8 @@ computed before streaming, the download fails. Retry the request to get an updat
 | GET | `/api/print/scan-sheet.pdf` | read | Lay out scanned cards on A4 or Letter PDF sheets. |
 | GET | `/api/people/:id/identities/:identityId/card.svg` | read | Render a role’s business card as SVG. |
 | GET | `/api/people/:id/identities/:identityId/card.png` | read | Render a role’s business card as PNG at the requested resolution. |
+| GET | `/api/people/:id/identities/:identityId/qr.svg` | read | Download only the role’s QR code as SVG. |
+| GET | `/api/people/:id/identities/:identityId/qr.png` | read | Download only the role’s QR code as PNG. |
 | GET | `/api/people/:id/identities/:identityId/card-sheet.pdf` | read | Lay out copies of one role’s card on a printable PDF sheet. |
 | GET | `/api/self/cards` | read | List the owner’s roles and their SVG, PNG and vCard links. |
 
@@ -479,8 +483,10 @@ computed before streaming, the download fails. Retry the request to get an updat
 - All renderings accept `size?` (default `90x54`, or `91x55`, `88.9x50.8`, `85x55`, `85.6x54`). Both PDF sheets accept `paper?` (`A4` or `Letter`, default `A4`) and `cropMarks?` (`1` or `0`, default `1`).
 - Scan sheets require `cards` (1–200 comma-separated card IDs). Set `backs?` (default `none`, or `beside`, `duplex`) and `copies?` (1–20, default 1).
 - Role cards accept `template?` (classic, modern, minimal), `script?` (both, local, latin) and `photo?` (0, 1), defaulting to the first choice. Use `accent?` in `#RRGGBB` format (default `#1e3a8a`, encode `#` as `%23`).
-- Role PDF `count?` is 1–100. Omit it to fill one sheet. PNG `dpi?` is 72–1,200 (default 300).
-- Role outputs include `X-Card-Qr` (`full`, `none` or `reduced:` followed by omitted groups). SVG and PNG also return percent-encoded JSON in `X-Card-Overflow`.
+- Role PDF `count?` is 1–100. Omit it to fill one sheet. Card PNG `dpi?` is 72–1,200 (default 300).
+- Role outputs include `X-Card-Qr` (`full`, `none` or `reduced:` followed by omitted groups). Card SVG and PNG also return percent-encoded JSON in `X-Card-Overflow`.
+- Both QR images use the same `size` and `script` settings, public vCard, reductions and `X-Card-Qr` as the card. They are black on white with a four-module border and `Cache-Control: no-store`. SVG uses the same `Content-Security-Policy` as the card. If the card reports `none`, both routes return 409 `conflict` with reason `qr_unavailable` and `X-Card-Qr: none`.
+- For `qr.png`, `?px=` sets the maximum side in pixels (integer 240–2048, default 1024, invalid values return 400). The actual side rounds down to a whole number of pixels per module.
 - `GET /api/self/cards` returns roles in `person.roles`, or `{"person":null}` without an active profile.
 
 ## Backup
@@ -502,11 +508,30 @@ are exceeded. The reason is `backup_expanded_size` (with `maxBytes`) or `backup_
 - To reuse the latest successful inspection, restore with `application/json` and `{uploadId}` (4,096 bytes maximum). The ID lasts up to 30 minutes. Claiming it consumes it even if restore fails.
 - Unknown, used or expired IDs give 404. Only a successful inspection replaces the previous upload. Until the old ID expires, using it returns 404 with reason `backup_replaced`. Restore returns row and file counts and credential clearing flags.
 
+### Scheduled backups
+
+| Method | Path | Access | What it does |
+|---|---|---|---|
+| GET | `/api/settings/scheduled-backups` | owner | Return settings, list and status (200). |
+| PUT | `/api/settings/scheduled-backups` | owner | Save settings and return status (200). Disabling keeps files. |
+| POST | `/api/settings/scheduled-backups/run` | owner | Back up now, replace this month after verification and return status (200). |
+| GET | `/api/backup/scheduled/:name` | owner | Download the ZIP attachment (200, no-store). |
+| DELETE | `/api/backup/scheduled/:name` | owner | Delete the ZIP and checksum (204). |
+
+- Owner session required. Missing credentials give 401 `unauthorized`. Tokens and cross-site reads give 403 `forbidden`.
+- PUT accepts `{enabled, includePhotos, retentionAccepted, base}`. Defaults are off with photos included. Enabling requires explicit consent to one backup per month, keeping the newest three months once a fourth is checked. Without `retentionAccepted: true`, enabling gives 400 `bad_request` (`scheduled_backup_consent`).
+- After checking consent, the server compares `base` (the `{enabled, includePhotos}` loaded by the form) with the saved values. A mismatch gives 409 `conflict` with `details.reason` set to `scheduled_backups_changed` and the current values in `details.stored`. Nothing is saved. Send `base: null` to skip the comparison.
+- Status contains `enabled`, `includePhotos`, `backups` (each with `period, name, bytes, sha256, createdAt`), optional `nextCheckAt` and optional `lastAttempt` (`at, outcome, code?, message?, reason?, removed`). Outcome is `ok` or `failed`. The `removed` array lists deleted months. Restoring settings leaves the file list intact.
+- A failed attempt has `code` of `internal`, a fixed English `message` and a `reason` of `no_space` (disk full or quota exhausted), `stopped` (server shutdown) or `failed` (other errors, including older records without a reason).
+- After an automatic failure other than `stopped`, automatic retries wait 24 hours. `nextCheckAt` still gives the next hourly check. Back up now bypasses the wait.
+- Checks start ten minutes after startup and repeat hourly for the current month in the installation time zone. Missed months are skipped. Running while off gives 409 `not_configured` (`scheduled_backup_off`). A busy run or delete gives 409 `conflict` (`scheduled_backup_busy`). Backup failure gives 500 `internal` (`scheduled_backup_failed`).
+- Use the exact name `my-network-YYYY-MM.zip`. Invalid names and incomplete or missing pairs give 404 `not_found`. Download first, then use the existing restore flow.
+
 ## Google
 
 | Method | Path | Access | What it does |
 |---|---|---|---|
-| GET | `/api/google/status` | read | Check the account, selection, last send and receive (`lastReceive`), conflicts and `stopped` count. A pending `importPreview` for the connected account has `count` and `at`. Owner sessions also receive `stoppedContacts`. |
+| GET | `/api/google/status` | read | Check the account, selection, last send and receive (`lastReceive`), conflicts and `stopped` count. The connected account’s `importPreview` includes `count` and the check time `at`. A zero count means there is no preview to open. Owner sessions also receive `stoppedContacts`. |
 | POST | `/api/google/start` | owner | Start Google OAuth with new or saved client credentials. |
 | GET | `/api/google/authorize` | owner | Redirect the current session to Google for consent. |
 | GET | `/api/google/callback` | owner | Complete Google authorization and redirect to settings. A running send redirects the browser with `authorization=busy`. |
@@ -516,7 +541,7 @@ are exceeded. The reason is `backup_expanded_size` (with `maxBytes`) or `backup_
 | POST | `/api/google/import/preview` | owner | Queue a full read of unlinked contacts. Returns a job `id` (202). |
 | GET | `/api/google/import/preview` | owner | Read the current `previewId` and file-import style `contacts` with active duplicate candidates and organization matches. |
 | POST | `/api/google/import/apply` | owner | Queue `{previewId, decisions}` using file import decisions. Omitted positions are skipped. Returns a job `id` (202). |
-| GET | `/api/google/import/jobs/:id` | owner | Read import job `status` and the completed apply `report`. Its `notices` identify changed and already linked rows by position. `person_stopped` means the merge preserved a stopped link. |
+| GET | `/api/google/import/jobs/:id` | owner | Read import job `status`. For `done`, check `cancelled` first. A completed preview returns `count`, including zero. An apply can stop before producing a `report`. When present, the report includes partial results and the job returns `saved` (created plus merged). The report’s `notices` identify changed and already linked rows by position. `person_stopped` means the merge preserved a stopped link. |
 | POST | `/api/google/receive` | owner | Queue a receive for linked contacts. Changes wait in Review. |
 | POST | `/api/google/send` | owner | Queue a send to Google Contacts. |
 | POST | `/api/google/send-again` | owner | Resume sending for `personId` and `resourceName`. The `outcome` is `resume` for an existing Google contact or `create` for a new one next send. Use `preview: true` to check without changing the link, then pass the outcome as `expected` to reject changes with 409. |
@@ -578,7 +603,8 @@ and copy its values for any fields you did not edit.
 
 | Method | Path | Access | What it does |
 |---|---|---|---|
-| GET | `/api/settings` | read | Get preferences, LINE and AI configuration, model choices and face recognition settings and status. |
+| GET | `/api/settings` | read | Get server `version` and `timeZone`, preferences, LINE and AI configuration, model choices and face recognition settings and status. |
+| POST | `/api/settings/release-check` | owner | Check for a newer release on GitHub. No body. |
 | GET | `/api/settings/storage` | read | Check database and file locations, usage, free space and the upload limit. |
 | PUT | `/api/settings/preferences` | owner | Set the export and calendar language, default phone region and local number display. |
 | GET | `/api/settings/ai/usage` | read | Get monthly usage by purpose and model, limits and recent totals. |
@@ -603,6 +629,12 @@ and copy its values for any fields you did not edit.
 | POST | `/api/settings/face-models/calibration` | owner | Queue a local measurement of matching thresholds on confirmed faces. |
 | GET | `/api/settings/face-models/calibration/:id` | read | Get measurement progress and the report when ready. |
 | DELETE | `/api/settings/face-models/calibration/:id` | owner | Cancel a measurement job. |
+
+The release check is never automatic. It makes one unauthenticated `GET https://api.github.com/repos/TED-H-com/my-network/releases/latest`
+with `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2022-11-28` and `User-Agent: release-check/1.0` (no cookies or redirects, 10 seconds, 1 MiB).
+A 200 response includes `current`, `checkedAt` and `result`. For `newer`, `same` or `ahead` it also includes `latest` with `tag`, `version`, `publishedAt` and `url`.
+A GitHub 404 gives `none`. An invalid local version gives `unknown` without a request. Errors are 429 `rate_limited`, 504 `upstream_timeout` and 502 `upstream_failed`.
+Nothing is saved. Tests use a local emulator only. `MYNETWORK_TEST_RELEASES_ORIGIN` accepts only `http://127.0.0.1:<digits>`.
 
 **Requests**
 

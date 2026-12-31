@@ -6,23 +6,10 @@ import { planRoleMoves } from "../../../shared/review.ts";
 import { ApiError } from "../../data/client.ts";
 import { errorText } from "../../data/errors.ts";
 import { peopleApi } from "../../data/people.ts";
-import { type TranslateFn, useT } from "../../i18n/index.tsx";
+import { useT } from "../../i18n/index.tsx";
 import { Button, Card, Dialog, Select, useConfirm } from "../../ui/index.ts";
+import { roleLabel } from "./model.ts";
 import { Problem, useChange, useOnline } from "./shared.tsx";
-
-function label(t: TranslateFn, role: Identity, index: number) {
-	return [
-		t("people.role", { n: index + 1 }),
-		role.organization && joinBilingual(role.organization.name),
-		joinBilingual(role.department),
-		...role.titles.map((row) => joinBilingual(row.title)),
-		t(role.isCurrent ? "people.current" : "people.past"),
-		role.startDate,
-		role.endDate,
-	]
-		.filter(Boolean)
-		.join(" · ");
-}
 
 export function PersonMergePreview({
 	kept,
@@ -41,7 +28,7 @@ export function PersonMergePreview({
 				const move = moves.find((row) => row.id === role.id);
 				return (
 					<p key={role.id}>
-						<strong>{label(t, role, i)}</strong>
+						<strong>{roleLabel(t, role, i)}</strong>
 						{" · "}
 						{move?.combineWith
 							? t("people.combineRole", {
@@ -73,7 +60,7 @@ export function ReviewRoles({
 		<div className="space-y-3 wrap-anywhere">
 			{[first, second].map((role) => (
 				<div key={role.id} className="rounded-xl bg-surface-subtle p-3">
-					<p>{label(t, role, person.identities.indexOf(role))}</p>
+					<p>{roleLabel(t, role, person.identities.indexOf(role))}</p>
 					{role.contacts.map((row) => (
 						<p className="text-sm" key={row.id}>
 							{[row.value, row.valueLatin, row.extension].filter(Boolean).join(" · ")}
@@ -214,7 +201,7 @@ export function MergeRole({
 			<div className="space-y-4 [overflow-wrap:anywhere]">
 				<div>
 					<p className="text-sm font-medium text-ink-secondary">{t("people.movingRole")}</p>
-					<p>{label(t, role, person.identities.indexOf(role))}</p>
+					<p>{roleLabel(t, role, person.identities.indexOf(role))}</p>
 				</div>
 				<Select
 					label={t("people.keepRole")}
@@ -232,7 +219,7 @@ export function MergeRole({
 								: row.id === source.id
 						)
 							? []
-							: [{ value: row.id, label: label(t, row, i) }],
+							: [{ value: row.id, label: roleLabel(t, row, i) }],
 					)}
 				/>
 				{kept && <Preview person={person} role={role} kept={kept} />}

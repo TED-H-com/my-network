@@ -1,14 +1,14 @@
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useState } from "react";
-import { Link, useSearch } from "wouter";
+import { Link, useRouter } from "wouter";
 import {
 	blobUrl,
 	type CardDetail,
 	type ReadDestination,
 	readDestinationSchema,
 } from "../../../shared/api.ts";
-import { hasMatchableText, isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
+import { hasMatchableText, isEmptyBilingual } from "../../../shared/bilingual.ts";
 import { type Relationship, relationshipSchema } from "../../../shared/confirm.ts";
 import type { CardDraft } from "../../../shared/extraction.ts";
 import { parseFailure } from "../../../shared/failure.ts";
@@ -41,7 +41,7 @@ import {
 } from "../../ui/index.ts";
 import { DraftEditor } from "./DraftEditor.tsx";
 import { Match } from "./Match.tsx";
-import { canPreview, editChanged, wallCardUrl, wallStatus, wallUrl } from "./model.ts";
+import { canPreview, editChanged, wallCardUrl, wallFilters, wallUrl } from "./model.ts";
 import { Pictures } from "./Pictures.tsx";
 import { ManualNote, QueryError, RelationshipFields, useInvalidate, useOnline } from "./shared.tsx";
 import { UploadBridge, UploadStatus } from "./Uploads.tsx";
@@ -71,12 +71,14 @@ function CardStep({ href, previous = false }: { href: string | undefined; previo
 export default function CardDetailPage({ params }: RoutePageProps) {
 	const id = params?.id ?? "";
 	const t = useT();
-	const status = wallStatus(useSearch());
-	const back = wallUrl(status);
+	const router = useRouter();
+	const { status, q } = wallFilters(router.searchHook(router));
+	const back = wallUrl(status, q);
 	usePageHeader({ title: t("nav.cardDetail"), back });
 	const neighbours = useQuery({
-		queryKey: [...queryKeys.cards, "neighbours", id, status],
-		queryFn: status ? () => cardsApi.neighbours(id, status) : skipToken,
+		queryKey: [...queryKeys.cards, "neighbours", id, status, q],
+		...(q && { gcTime: 0 }),
+		queryFn: status ? () => cardsApi.neighbours(id, status, q) : skipToken,
 		staleTime: 0,
 		refetchOnWindowFocus: false,
 	});
@@ -87,8 +89,8 @@ export default function CardDetailPage({ params }: RoutePageProps) {
 			{status && (
 				<>
 					<div className="flex flex-wrap justify-between gap-1">
-						<CardStep previous href={previous ? wallCardUrl(previous, status) : undefined} />
-						<CardStep href={next ? wallCardUrl(next, status) : undefined} />
+						<CardStep previous href={previous ? wallCardUrl(previous, status, q) : undefined} />
+						<CardStep href={next ? wallCardUrl(next, status, q) : undefined} />
 					</div>
 					<QueryError query={neighbours} />
 				</>
@@ -654,6 +656,7 @@ function RelationshipPanel({ review }: { review: ReviewState }) {
 	const t = useT();
 	const toast = useToast();
 	const { card, busy, operation, relationshipReason } = review;
+	const [picked, setPicked] = useState<CardDetail["introducer"]>(null);
 	const { relationship, values, setRelationship, saveRelationship } = review.edits;
 	return (
 		<Card className="space-y-3">
@@ -675,21 +678,9 @@ function RelationshipPanel({ review }: { review: ReviewState }) {
 							</div>
 						))}
 				<RelationshipFields
-					introducerLink={
-						card.introducer && (
-							<Link
-								className="inline-flex items-center min-h-11 text-brand-700 underline"
-								href={`/people/${card.introducer.id}`}
-							>
-								{t("cards.viewContact", {
-									name:
-										joinBilingual(card.introducer.name) ||
-										card.introducer.nickname ||
-										t("cards.unnamed"),
-								})}
-							</Link>
-						)
-					}
+					holderId={card.personId}
+					introducer={card.introducer?.id === values.introducerPersonId ? card.introducer : picked}
+					onPick={setPicked}
 					value={values}
 					onChange={(value) => setRelationship({ base: relationship?.base ?? card, value })}
 				/>
@@ -829,6 +820,14 @@ function Review(props: ReviewProps) {
 			<div className="min-w-0 grid gap-4">
 				<ReviewErrors review={review} />
 				{card.personId && <LinkedPerson card={card} />}
+				{card.status === "confirmed" && card.personId && (
+					<Link
+						className="inline-flex min-h-11 items-center text-brand-700 underline"
+						href={`/people/${card.personId}?share=${card.id}`}
+					>
+						{t("cards.shareContact")}
+					</Link>
+				)}
 				{showDraft && <DraftPanel review={review} />}
 				<RelationshipPanel review={review} />
 				{canEdit && !previewValid && (

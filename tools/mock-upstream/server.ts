@@ -19,6 +19,7 @@ import {
 } from "./dialects.ts";
 import { GoogleMock } from "./google.ts";
 import { LineMock, wireContent } from "./line.ts";
+import { type ReleaseReply, sendRelease } from "./releases.ts";
 import { MOCK_BODIES, type MockStep } from "./steps.ts";
 import { asRecord, minimalValue } from "./values.ts";
 
@@ -37,8 +38,15 @@ export { MOCK_BODIES, type MockBody, type MockStep } from "./steps.ts";
 
 /** What the mock saw of one upstream call. Keys and authorization headers are never recorded. */
 export interface RecordedRequest {
-	provider: MockProvider | "google" | "line";
-	operation: "line" | "google" | "generate" | "list-models" | "unknown";
+	provider: MockProvider | "google" | "line" | "releases";
+	releaseHeaders?: {
+		names: string[];
+		accept: string | undefined;
+		version: string | string[] | undefined;
+		agent: string | undefined;
+		hasQuery: boolean;
+	};
+	operation: "releases" | "line" | "google" | "generate" | "list-models" | "unknown";
 	method: string;
 	/** Path without the query string, which can carry a key. */
 	path: string;
@@ -75,6 +83,7 @@ export interface RecordedRequest {
 export interface MockControl {
 	readonly google: GoogleMock;
 	readonly line: LineMock;
+	releases: ReleaseReply;
 	/** Appends steps to the script. */
 	enqueue(...steps: MockStep[]): void;
 	/** Release the oldest request held under this name, or remember a release for its next use. */
@@ -280,6 +289,7 @@ export async function startMockUpstream(
 	const google = new GoogleMock();
 	const line = new LineMock();
 	const control: MockControl = {
+		releases: {},
 		line,
 		google,
 		enqueue(...steps) {
@@ -309,6 +319,7 @@ export async function startMockUpstream(
 			earlyReleases.length = 0;
 			google.reset();
 			line.reset();
+			control.releases = {};
 			script.length = 0;
 			requests.length = 0;
 			defaultValue = undefined;
@@ -469,6 +480,22 @@ export async function startMockUpstream(
 			if (send(response, { ...reply, headers })) record.responseStatus = reply.status;
 		};
 
+		if (url.pathname === "/repos/TED-H-com/my-network/releases/latest") {
+			record.provider = record.operation = "releases";
+			const headers = request.headers;
+			record.releaseHeaders = {
+				names: Object.keys(headers),
+				accept: headers.accept,
+				version: headers["x-github-api-version"],
+				agent: headers["user-agent"],
+				hasQuery: !!url.search,
+			};
+			requests.push(record);
+			sendRelease(response, control.releases, (status) => {
+				record.responseStatus = status;
+			});
+			return;
+		}
 		if (/^\/(v2\/bot|oauth2|liff)\//.test(url.pathname)) {
 			record.provider = "line";
 			record.operation = "line";

@@ -30,6 +30,7 @@ export interface AppConfig {
 	publicUrl: string | null;
 	googleTestOrigin: string | null;
 	lineTestOrigin: string | null;
+	releasesTestOrigin: string | null;
 	backend: "local" | "supabase";
 	supabase: SupabaseConfig | null;
 	/** 32-byte key (base64) that encrypts stored provider secrets. Generated on first start if unset. */
@@ -90,6 +91,7 @@ const envSchema = z.object({
 	),
 	MYNETWORK_TEST_GOOGLE_ORIGIN: testOrigin,
 	MYNETWORK_TEST_LINE_ORIGIN: testOrigin,
+	MYNETWORK_TEST_RELEASES_ORIGIN: testOrigin,
 	MYNETWORK_PUBLIC_URL: z.preprocess(emptyToUndefined, z.url().optional()),
 	MYNETWORK_BACKEND: z.preprocess(emptyToUndefined, z.enum(["local", "supabase"]).optional()),
 	MYNETWORK_SUPABASE_URL: z.preprocess(emptyToUndefined, z.url().optional()),
@@ -252,6 +254,7 @@ export function loadConfig(
 		host: overrides.host ?? e.MYNETWORK_HOST ?? "127.0.0.1",
 		port: overrides.port ?? e.MYNETWORK_PORT ?? 8787,
 		lineTestOrigin: e.MYNETWORK_TEST_LINE_ORIGIN ?? null,
+		releasesTestOrigin: e.MYNETWORK_TEST_RELEASES_ORIGIN ?? null,
 		googleTestOrigin: e.MYNETWORK_TEST_GOOGLE_ORIGIN ?? null,
 		publicUrl: (overrides.publicUrl ?? e.MYNETWORK_PUBLIC_URL ?? null)?.replace(/\/+$/, "") ?? null,
 		backend,

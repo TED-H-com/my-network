@@ -70,6 +70,10 @@ export const storedLineSchema = z.object({
 export type StoredLine = z.infer<typeof storedLineSchema>;
 
 const SCHEMAS = {
+	scheduledBackups: z.object({
+		enabled: z.boolean().default(false),
+		includePhotos: z.boolean().default(true),
+	}),
 	line: storedLineSchema,
 	googleAuth: z.object({
 		clientEncrypted: z.string().nullable().default(null),
@@ -84,6 +88,7 @@ const SCHEMAS = {
 		pending: z.number().default(0),
 		last: googleResultSchema.nullable().default(null),
 		lastReceive: googleReceiveSchema.optional(),
+		importRead: z.object({ email: z.email(), emptyAt: z.string().optional() }).optional(),
 		unlinkedRead: googleReceiveSchema
 			.pick({ unlinked: true, fullReadAt: true })
 			.required()
@@ -140,6 +145,7 @@ export async function writeSetting<K extends SettingKey>(
 }
 
 const forms = {
+	scheduledBackups: ["scheduled_backups_changed", "Scheduled backups"],
 	aiLimits: ["limits_changed", "AI limits"],
 	ai: ["ai_changed", "AI settings"],
 	face: ["face_changed", "Face thresholds"],

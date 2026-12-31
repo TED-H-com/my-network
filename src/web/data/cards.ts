@@ -30,8 +30,8 @@ const detail = (id: string, suffix = "", init?: RequestInit) =>
 	request(path(id) + suffix, cardDetailSchema, init);
 
 export const cardsApi = {
-	list: (status: CardsQuery["status"], cursor: string | null) =>
-		request(`/api/cards${queryString({ status, cursor })}`, cardListSchema),
+	list: (status: CardsQuery["status"], cursor: string | null, q = "") =>
+		request(`/api/cards${queryString({ status, cursor, q })}`, cardListSchema),
 	dashboard: () => request("/api/dashboard", dashboardSchema),
 	settings: () => request("/api/settings", settingsSchema),
 	readWaiting: (includeFailed: boolean) =>
@@ -41,8 +41,8 @@ export const cardsApi = {
 			jsonBody("POST", { includeFailed }),
 		),
 	get: (id: string) => detail(id),
-	neighbours: (id: string, status: CardsQuery["status"]) =>
-		request(`${path(id)}/neighbours${queryString({ status })}`, cardNeighboursSchema),
+	neighbours: (id: string, status: CardsQuery["status"], q = "") =>
+		request(`${path(id)}/neighbours${queryString({ status, q })}`, cardNeighboursSchema),
 	save: (id: string, draft: CardDraft, base: CardDraft) =>
 		detail(id, "/draft", jsonBody("PUT", { draft, base })),
 	reset: (id: string, to?: "reading") =>

@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import { AppError } from "../../shared/errors.ts";
 import { connectionFault, faultError, httpFault, timeoutFault } from "../ai/errors.ts";
+import { boundedBody } from "../bounded-body.ts";
 import type { AppConfig } from "../config.ts";
 
 // Observed SDK 2.x resources. Confirm these origins on a real client.
@@ -34,25 +35,6 @@ export function malformed(): never {
 	});
 }
 
-// Limit the decoded stream, even with compression or no Content-Length.
-async function boundedBody(response: Response, limit: number, picture: boolean) {
-	const reader = response.body?.getReader();
-	if (!reader) return Buffer.alloc(0);
-	const chunks: Uint8Array[] = [];
-	let used = 0;
-	for (;;) {
-		const { value, done } = await reader.read();
-		if (done) return Buffer.concat(chunks, used);
-		if (used + value.length > limit) {
-			await reader.cancel().catch(() => {});
-			if (picture) throw new AppError("payload_too_large", "LINE picture is too large");
-			return malformed();
-		}
-		chunks.push(value);
-		used += value.length;
-	}
-}
-
 async function request(
 	url: string,
 	init: RequestInit,
@@ -79,7 +61,10 @@ async function request(
 				context,
 			);
 		}
-		return await boundedBody(response, limit, kind === "picture");
+		return await boundedBody(response, limit, () => {
+			if (kind === "picture") throw new AppError("payload_too_large", "LINE picture is too large");
+			return malformed();
+		});
 	} catch (error) {
 		if (error instanceof AppError) throw error;
 		throw faultError(scope, signal.aborted ? timeoutFault() : connectionFault(), context);

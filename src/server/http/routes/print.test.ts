@@ -25,6 +25,7 @@ import { savePerson } from "../../domain/people.ts";
 import { writeSetting } from "../../domain/settings.ts";
 import { parseVCards } from "../../export/vcard.ts";
 import { decodeCodes } from "../../qr/decode.ts";
+import { CARD_SVG_POLICY } from "./print.ts";
 
 let runtime: TestRuntime;
 let client: TestClient;
@@ -208,9 +209,13 @@ it("rejects unknown roles, invalid resolutions, colours and templates", async ()
 	}
 });
 
-async function cardPath(edit: ReturnType<typeof person>) {
+async function rolePath(edit: ReturnType<typeof person>) {
 	const saved = await savePerson(runtime.ctx, null, { edit, baseUpdatedAt: null }, "owner");
-	return `/api/people/${saved.id}/identities/${saved.identities[0]?.id}/card`;
+	return `/api/people/${saved.id}/identities/${saved.identities[0]?.id}/`;
+}
+
+async function cardPath(edit: ReturnType<typeof person>) {
+	return `${await rolePath(edit)}card`;
 }
 
 function detailedRole() {
@@ -417,4 +422,106 @@ it("offers self sheets to readers and checks the person, role and sheet options"
 	expect((await read(path.replace(self.id, other.id))).status).toBe(404);
 	for (const bad of ["count=0", "count=101", "count=1.5", "paper=A3", "cropMarks=yes", "script=x"])
 		expect((await read(`${path}?${bad}`)).status).toBe(400);
+});
+
+it.each(["full", "reduced:department,second-script"])(
+	"decodes both standalone images to the same public role as the %s card",
+	async (expected) => {
+		const role = identity({ local: "試驗所", latin: "Test Lab" }, [], {
+			note: "private-role",
+			contacts: [
+				contact("email", "work@example.test"),
+				contact("email", "private-retired@example.test", { status: "retired" }),
+			],
+			department: { local: expected === "full" ? "" : "研".repeat(400), latin: "" },
+		});
+		const edit = person(
+			{ local: "測試員", latin: "Test Pilot" },
+			{
+				note: "private-person",
+				nickname: "private-alias",
+				contacts: [contact("email", "private-personal@example.test")],
+				identities: [role, identity({ latin: "private-other" }, [])],
+			},
+		);
+		const base = await rolePath(edit);
+		const query = "?size=88.9x50.8&script=latin";
+		const card = await read(`${base}card.png${query}&dpi=600`);
+		const codes = await decodeCodes(new Uint8Array(await card.arrayBuffer()));
+		const vcf = await (await read(`${base}contact.vcf`)).text();
+		expect(vcf).not.toContain("private");
+		expect(card.headers.get("X-Card-Qr")).toBe(expected);
+		expect(codes).toHaveLength(1);
+		expect(codes[0]?.text).toContain("work@example.test");
+		expect(codes[0]?.text).not.toContain("private");
+		if (expected === "full") expect(codes[0]?.text).toBe(vcf);
+		else {
+			expect(vcf).toContain("研");
+			expect(codes[0]?.text).toContain("Test Pilot");
+			expect(codes[0]?.text).not.toContain("測試員");
+		}
+		for (const format of ["svg", "png"]) {
+			const image = await read(`${base}qr.${format}${query}&audience=owner`);
+			expect(image.status).toBe(200);
+			expect(image.headers.get("X-Card-Qr")).toBe(card.headers.get("X-Card-Qr"));
+			expect(image.headers.get("Cache-Control")).toBe("no-store");
+			expect(image.headers.get("Content-Type")).toBe(
+				format === "svg" ? "image/svg+xml" : "image/png",
+			);
+			if (format === "svg")
+				expect(image.headers.get("Content-Security-Policy")).toBe(CARD_SVG_POLICY);
+			const bytes = new Uint8Array(await image.arrayBuffer());
+			expect(await decodeCodes(bytes)).toEqual(codes);
+			if (format === "svg")
+				expect(Buffer.from(bytes).toString()).not.toMatch(/<text|<image|private/);
+		}
+	},
+);
+
+it("keeps four white modules and crisp whole pixels at the default and both QR size limits", async () => {
+	const base = await rolePath(person(name, { identities: [identity({ latin: "Test Lab" }, [])] }));
+	for (const px of ["239", "2049", "bad", "241.5"])
+		expect((await read(`${base}qr.png?px=${px}`)).status).toBe(400);
+	for (const px of [undefined, 240, 2048]) {
+		const image = await read(`${base}qr.png${px ? `?px=${px}` : ""}`);
+		expect(image.status).toBe(200);
+		const bytes = Buffer.from(await image.arrayBuffer());
+		const { data, info } = await sharp(bytes)
+			.removeAlpha()
+			.raw()
+			.toBuffer({ resolveWithObject: true });
+		expect(info.height).toBe(info.width);
+		expect(new Set(data)).toEqual(new Set([0, 255]));
+		// The first black run is the seven-module top edge of the upper left finder.
+		const start = data.indexOf(0) / info.channels;
+		const pitch = (data.indexOf(255, start * info.channels) / info.channels - start) / 7;
+		expect(Number.isInteger(pitch)).toBe(true);
+		expect(start).toBe(4 * pitch * (info.width + 1));
+		const modules = info.width / pitch;
+		expect(Number.isInteger(modules)).toBe(true);
+		expect(Math.floor((px ?? 1024) / modules)).toBe(pitch);
+		expect(await decodeCodes(bytes)).toHaveLength(1);
+	}
+});
+
+it("protects both QR routes like the card and reports unavailable QR codes", async () => {
+	const base = await rolePath(
+		person(name, { identities: [identity({ local: "大".repeat(400) }, [])] }),
+	);
+	expect((await read(`${base}card.svg`)).headers.get("X-Card-Qr")).toBe("none");
+	for (const format of ["svg", "png"]) {
+		const path = `${base}qr.${format}`;
+		expect((await client.anonymous(path)).status).toBe(401);
+		for (const site of ["same-site", "cross-site"])
+			expect((await client.request(path, { headers: { "Sec-Fetch-Site": site } })).status).toBe(
+				403,
+			);
+		const result = await read(path);
+		expect(result.status).toBe(409);
+		expect(result.headers.get("X-Card-Qr")).toBe("none");
+		expect(result.headers.get("Cache-Control")).toBe("no-store");
+		expect(await result.json()).toMatchObject({
+			error: { code: "conflict", details: { reason: "qr_unavailable" } },
+		});
+	}
 });

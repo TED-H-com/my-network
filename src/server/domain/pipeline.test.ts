@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { sql, UpdateQueryNode } from "kysely";
+import { SelectQueryNode, sql, UpdateQueryNode } from "kysely";
 import QRCode from "qrcode";
 import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -261,6 +261,33 @@ describe("the work on a captured card", () => {
 		);
 	});
 
+	it("stops waiting for the queue once the work is stopped, with a card job still due", async () => {
+		runtime = await createTestRuntime({}, { faces: new ScriptedFaceEngine() });
+		ctx = runtime.ctx;
+		// On SQLite every query of a wait that kept checking the queue would answer through promises
+		// alone, so not even the test's time limit could end it. Fail it after many checks instead.
+		let reads = 0;
+		const db = ctx.db.withPlugin({
+			transformQuery({ node }) {
+				if (SelectQueryNode.is(node) && ++reads > 1000) {
+					throw new Error("still checking the queue after stop()");
+				}
+				return node;
+			},
+			async transformResult({ result }) {
+				return result;
+			},
+		});
+		work = createCardWork({ ...ctx, db }, { pollMs: 60_000 });
+		await createCard(ctx, { front: await deskPhoto() });
+		await work.stop();
+		await expect(work.idle()).resolves.toBeUndefined();
+		// The card's job waits for the next start, as it was.
+		expect(await jobs()).toEqual([
+			expect.objectContaining({ kind: CARD_JOBS.prepare, status: "queued", attempts: 0 }),
+		]);
+	});
+
 	it("processes a card without loading OpenCV on the main thread", async () => {
 		const running = await open({}, false);
 		const require = createRequire(import.meta.url);
@@ -421,6 +448,9 @@ describe("the work on a captured card", () => {
 			name: { local: "林雅婷", latin: "" },
 			organization: { local: "範例科技股份有限公司", latin: "" },
 		});
+		const qrKey = (await cards.loadCardRow(ctx.db, card.id)).search_text;
+		expect(qrKey).toContain("yatinglinexamplecom");
+		expect(qrKey).not.toContain("beginvcard");
 		const contacts = detail.draft.identities.flatMap((entry) => entry.contacts);
 		expect([...contacts, ...detail.draft.sharedContacts].map((entry) => entry.value)).toEqual(
 			expect.arrayContaining(["yating.lin@example.com", "+886912345678"]),
@@ -445,6 +475,9 @@ describe("the work on a captured card", () => {
 		const read = await getCardDetail(ctx.db, card.id);
 		expect(read).toMatchObject({ extractionStatus: "done", draftSource: "ai" });
 		expect(read.draft.identities[0]?.titles[0]?.latin).toBe("Associate Vice President");
+		expect((await cards.loadCardRow(ctx.db, card.id)).search_text).toContain(
+			"associatevicepresident",
+		);
 		expect(await countUnreadCards(ctx.db)).toEqual({ skipped: 0, failed: 0 });
 		expect(await readWaitingCards(ctx, { includeFailed: true })).toBe(0);
 	});
@@ -544,6 +577,9 @@ describe("the work on a captured card", () => {
 		expect(detail).toMatchObject({ extractionStatus: "done", draftSource: "owner" });
 		expect(detail.draft).toEqual(typed);
 		expect(detail.organization.local).toBe("我記得的公司");
+		expect((await cards.loadCardRow(ctx.db, card.id)).search_text).not.toContain(
+			"associatevicepresident",
+		);
 		expect(detail.extraction?.identities[0]?.organization.local).toBe("範例科技股份有限公司");
 		expect((await jobs())[1]).toMatchObject({ result: { draft: "draft_kept" } });
 
@@ -1481,6 +1517,36 @@ describe("the work on a captured card", () => {
 					await expectStored(id);
 				},
 			);
+
+			it("runs a reading and the duplicate check it deferred in one wait for the work", async () => {
+				const id = await prepared();
+				const lin = await add(
+					person(
+						{ local: "林雅婷" },
+						{
+							identities: [
+								identity({ local: "舊公司" }, [], {
+									contacts: [contact("email", "yating.lin@example.com")],
+								}),
+							],
+						},
+					),
+				);
+				mock().control.enqueue({ value: reading({ otherText: ["paid"] }) });
+				using refresh = vi.spyOn(cards, "refreshCardCandidates");
+				refresh.mockRejectedValueOnce(new AppError("busy", "Cannot refresh candidates"));
+				// The reading runs after the pictures; its deferred check goes back to the pictures.
+				await work?.idle();
+				expect(refresh).toHaveBeenCalledTimes(2);
+				expect(await questions()).toMatchObject([
+					{
+						kind: "duplicate_person",
+						cardId: id,
+						payload: { candidates: [{ personId: lin }] },
+					},
+				]);
+				await expectStored(id);
+			});
 
 			it.each([true, false])(
 				"keeps the reading when queueing fails and the inline retry succeeds=%s",

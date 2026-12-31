@@ -299,6 +299,7 @@ it("compares only the creation record after editing, confirming and adjusting a 
 	const row = file.rows[0];
 	const other = file.rows[1];
 	expect.assert(id && row && other);
+	expect((await cards.loadCardRow(ctx.db, id)).search_text).toContain("foxtrotfictional");
 	const draft = structuredClone(row.draft);
 	draft.person.name.latin = "Owner Edit Example";
 	await cards.saveCardDraft(ctx, id, draft);

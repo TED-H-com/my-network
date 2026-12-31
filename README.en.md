@@ -132,7 +132,8 @@ and OpenAI require an API key. For an OpenAI-compatible server, enter its base U
 The key is optional if the server allows it. For environment setup, set `MYNETWORK_AI_PROVIDER`,
 `MYNETWORK_AI_MODEL` and the required key or URL. Setting the provider makes the app use only the
 AI connection settings from the environment. They appear read-only in Settings. Without AI, you can
-still store, crop and search cards, read QR codes and enter details yourself.
+still store and crop cards, read QR codes and enter details yourself. Card search works on saved
+fields, including unlinked drafts. It does not read text from photos.
 
 **Editing settings on two devices.** The export and calendar language, default phone region, local number display, AI connection,
 face thresholds (including suggestions) and Google Contacts selection and schedule follow changes on other
@@ -172,6 +173,11 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   confirming the last card of the list opens the contact’s page.
   Unlink confirmed faces on the back before deleting that side. When matching roles, choose **Card is newer**,
   **Card is older** or **Keep all**. Detaching a card returns it to drafts and can remove a contact created solely from it.
+- **Search cards.** In **Cards**, search by name, organization, department, title, contact details or labels,
+  other printed text, note, occasion or introducer text. This includes drafts without a contact.
+  Combine a status with up to 200 characters of keywords. Separate terms with spaces to require all of them.
+  Previous, Next and Back keep the filters. The query stays in the URL and goes only to your server.
+  The app keeps no recent searches for cards.
 - **People and roles.** In **Contacts**, change the sort order, filter archived contacts or your own profile
   and select up to 5,000 people for export. You can also merge contacts manually, archive them or restore them.
   Enter a reading and nickname, choose a primary role and record current and former roles with dates.
@@ -210,7 +216,10 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   On the Tags screen, a rename or category change elsewhere leaves your draft beside the saved version.
   Load that version or overwrite it with your draft. If the tag disappears, you can save the draft as a new tag.
 - **Relationship.** Record the date you received a card, occasion, introducer (text or a linked person), personal notes,
-  last contact and next follow-up with a note. **Overview** shows reminders overdue or due today, those coming up
+  last contact and next follow-up with a note. When adding a card or viewing its details, you can link the introducer
+  to a contact or unlink them without changing the text. If the contact no longer exists when the upload arrives,
+  the server saves the card with the introducer text and no link.
+  **Overview** shows reminders overdue or due today, those coming up
   in the next 14 days, recent contacts and drafts. Each list shows up to six items. **Contacted today** logs
   the contact and completes the reminder if its date and note still match.
   In **Settings → Follow-up calendar**, copy the private ICS link when it appears. You can replace or disable it.
@@ -256,9 +265,10 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   even if it later returned to the same organization. It also stops if the organization you kept would
   have no name in either script, or if an older merge lacks the history needed to verify moved roles.
   Merging or undoing refreshes search for all members. Saved card drafts follow the chain to the active organization.
-- **Search.** Keywords across both scripts, phones, e-mails and notes; filters by tag, organization kind, dates,
-  follow-up and face; an optional question in plain language that the AI turns into those same filters; find a
-  person from a photo of their face. Search and duplicate checks match Traditional and Simplified Chinese
+- **Contact search.** Search saved contacts and text from their linked, unarchived cards, including
+  other printed text. Use **Cards** for standalone drafts. Keywords match both scripts, phones, e-mails and notes.
+  Filter by tag, organization kind, dates, follow-up and face. You can ask AI to turn a question into
+  those filters. You can also find someone by a photo of their face. Search and duplicate checks match Traditional and Simplified Chinese
   in either direction and preserve the original text. Search keys are rebuilt automatically after an
   upgrade that changes how they are generated and after every restore.
   On **Search**, this browser remembers up to eight distinct keyword searches and questions.
@@ -266,6 +276,8 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   If AI identifies neither a search nor a useful filter, the first 200 characters become keywords.
 - **Output.** Choose a template (classic, modern, minimal) and show the local script, Latin script or both.
   The installed app exports each role’s digital card as SVG, PNG (300 or 600 dpi) or a print sheet with crop marks.
+  You can copy the vCard, share it as a file where the browser supports sharing, or download the QR code alone
+  as PNG or SVG. Each carries public fields only.
   If the vCard is too large for the QR code, it drops social accounts, “Other” entries and fax,
   then websites and addresses, then the department and
   the second script of the name, organization and titles. The smallest version keeps the name, organization
@@ -279,10 +291,15 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   It uses the cropped card photos, or the originals when there is no crop. Select 1–200 scans and 1–20 copies
   each. Print fronts alone, backs beside fronts or on both sides. A scan PDF holds up to 500 printed sides,
   counting copies and backs. For digital cards, choose an accent color, an optional photo and 1–100 copies. Both sheet types default to A4 with crop marks.
+- **Scheduled backups.** In Settings → Storage, turn on monthly server backups, choose whether to include photos,
+  back up now, download or delete a backup.
 - **Exports and backup.** See [Exports](#exports-and-interoperability). Backups are ZIP files that restore into an
   empty installation on either backend.
 - **API and MCP.** A REST API with read or write tokens, and an MCP server (HTTP and stdio) so AI assistants can
   share the same address book.
+- **Version check.** **Settings → About** shows the server version. Pressing **Check for a newer version** asks
+  GitHub for the latest release, and a newer release links to its notes. Nothing is checked unless you press it, and
+  nothing is installed automatically.
 - **Private by default.** One owner, passphrase sign-in by default, no telemetry. Face matching runs locally.
   Docker includes the models. Other installations fetch missing or damaged models by default.
   Optional AI, Google authorization and sync, and Supabase storage use the services you configure.
@@ -316,7 +333,11 @@ Sharp decodes and encodes images asynchronously.
 
 At startup and periodically, the server checks for missing jobs. It rechecks each card before
 queuing work so a photo or reading that just finished is left alone. If a job ended but the card
-is still waiting, the server marks that step as failed so you can retry it.
+is still waiting, the server marks that step as failed. **Read again** requires a draft and an AI
+provider. **Read waiting cards** only queues prepared drafts. If preparation failed, the reprocess API
+can retry it. Without AI, you can change the picture or outline to start preparation again.
+Card detail in the API returns the stored reading and draft source. The editor offers a reset
+without a side-by-side comparison.
 
 **Upload queue.** Select the unsent count to see each photo and its state. Each page shows up to 50 rows and thumbnails.
 Captures appear in the order they entered the queue, oldest first, with the capture key breaking ties.
@@ -361,6 +382,15 @@ import timings and the [original benchmark report](site/src/data/bench.json) for
 
 **Settings → Storage** shows the backend, database and file locations, file count, space used, free space
 when available and the current upload limit.
+
+**Scheduled backups.** Off by default. The owner must accept the retention rule before enabling them.
+Once per calendar month in the installation time zone, the server stores `my-network-YYYY-MM.zip` and its
+whole-file checksum `my-network-YYYY-MM.zip.sha256` in `<data>/backups/scheduled/`. Once a fourth backup is
+complete and checked, only the newest three months are kept. A month the server was off for is skipped.
+If an automatic backup fails for a reason other than server shutdown, the server waits 24 hours before
+retrying, but you can use **Back up now** at any time.
+Turning this off keeps existing backups. Manual downloads are unaffected. To restore, download a backup,
+then use Restore under Export & backup.
 
 **Backups.** Use Export & backup or `mynetwork backup [--no-photos]`. The ZIP includes contacts, cards,
 settings and other records, with the pictures they reference unless you omit them. It excludes sessions,
@@ -556,6 +586,8 @@ The sync token expires seven days after a full read. My Network then reads all c
 open questions.
 
 To bring in existing Google contacts, choose **Preview import** in **Settings → Google Contacts**.
+Settings shows the check time when there is nothing to import and tells you when a preview stopped. A stopped import
+shows how many contacts were saved.
 Check the connected account, then open the preview and check the organization and action for each contact. Possible matches
 and duplicates start as **Skip**. Confirm the import to create people or merge into selected matches.
 Each saved person links to the original Google contact so later sends update it. A merge into someone
@@ -793,6 +825,7 @@ Face detection and recognition run on your server with two models from
 both files (38.9 MB). Outside Docker, `MYNETWORK_FACE_MODELS=auto` checks SHA-256 by default, downloads missing
 or damaged files from a pinned GitHub commit and retries failed downloads. With `manual`, supply the files or run
 `mynetwork models fetch`. Check them with `mynetwork models status`. Use `off` to disable faces.
+The release check contacts `api.github.com` only when the owner asks through About or the command line.
 
 On a contact’s page, add or remove portraits, assign or reject face matches and set or clear an avatar.
 Choose **Not {name}** to undo a face confirmation and stop suggesting that person for that face.
@@ -933,12 +966,13 @@ container, use `docker compose exec my-network mynetwork doctor`. For SQLite res
 | `google send` | Prints JSON directly. |
 | `export <format>`, `backup [--no-photos]` | Export as `vcf`, `csv`, `google-csv` or `json`. Default files are `contacts.<extension>` and `my-network-backup.zip` (mode 0600). Both accept `--out <file>`, `--out -` for stdout and `--force` to replace a file. |
 | `restore <file> [--yes]` | Inspect a ZIP and restore into an empty installation. `--yes` skips confirmation. |
-| `import <file>` | Preview by default. Use `--encoding <label>` (e.g. `big5`) to override detection and `--apply` to save. `--duplicates skip` (default) skips matches. Use `--duplicates new` for separate contacts. A photo can fail after the contact is saved. |
+| `import <file>` | Preview by default. Use `--encoding <label>` (e.g. `big5`) to override detection and `--apply` to save. `--duplicates skip` (default) skips address book matches and every row in each group of duplicates within the file. `--duplicates new` saves each as a separate contact. A photo can fail after the contact is saved. |
 | `scan-duplicates` | Waits for the scan to finish. |
 | `ai usage [--month YYYY-MM] [--json]` | Defaults to the current month. |
 | `ai limits [--json]` | View limits or change them. `--calls` and `--tokens` each accept a nonnegative integer or `clear` to remove that limit. Set `--warning` to an integer from 1 to 100. Use `--clear` alone to remove both limits and reset the warning. |
 | `eval <folder> [--concurrency <n>] [--json] [--per-case]` | Runs two cases at a time by default. `--per-case` adds details to the text report. |
 | `models status`, `models fetch`, `models calibrate [--json]` | Only calibration supports JSON. |
+| `release-check` | Check the latest GitHub release without a running server. Prints one line and exits with 0, or writes an error to stderr and exits with 1. |
 | `doctor [--json] [--check-ai]` | The optional AI check may incur charges. |
 
 **Export options.** Filter with `--query`, `--any`, repeatable `--tag`, `--tag-ids`, `--organization`,
@@ -948,6 +982,12 @@ With `--ids` (comma-separated, in order), only `--status` and `--self` still fil
 Exports include all pages even with `--limit` (1–200) or `--cursor`.
 For vCard, use `--vcard` (3.0/4.0), `--photos`, `--audience` (owner/public), `--layout` (person/identity)
 and `--extension` (label/pause/android). Both vCard and Google CSV accept `--prefer` (local/latin).
+
+**Import preview.** `mynetwork import <file>` counts roles across the whole file, grouped by whether they match
+an existing organization by name or need a new one. By default, it lists only rows with possible duplicates or
+skipped items. Each role gets a line with the title and organization from the file (both scripts when available),
+followed by `→ existing organization: <name>` or `→ new organization`. Use `--roles` to list every row. To merge
+contacts or choose a different organization, use the web app.
 
 With SQLite, saving in the web app while `mynetwork import <file> --apply` is running may show a message that the database is busy and ask you to try again shortly.
 
@@ -988,6 +1028,7 @@ For Node, set variables in your shell or load a separate file with `node --env-f
 | `MYNETWORK_TRUSTED_PROXIES` | `127.0.0.1,::1` plus default gateways in the official image | Comma-separated IPs or CIDRs trusted for forwarded headers. Replaces the defaults. An empty value trusts no proxies. |
 | `MYNETWORK_MASTER_KEY` | unset | 32-byte key in base64. When unset, the server uses `master.key`. |
 | `MYNETWORK_TEST_GOOGLE_ORIGIN` | unset | Google emulator tests only. Accepts only `http://127.0.0.1:<digits>`. |
+| `MYNETWORK_TEST_RELEASES_ORIGIN` | unset | Release emulator tests only. Accepts only `http://127.0.0.1:<digits>`. |
 
 Keep Compose keys in the git-ignored `.env`. Stored AI and Google credentials are encrypted
 (AES-256-GCM) with `MYNETWORK_MASTER_KEY` if set, or with `master.key` otherwise. The server and CLI check

@@ -37,6 +37,8 @@ const PAGES: Record<Language, string[]> = {
 		"/organizations",
 		"/settings?section=calendar",
 		"/settings?section=line",
+		"/settings?section=about",
+		"/settings?section=storage",
 	],
 	"zh-TW": [
 		"/export",
@@ -44,6 +46,8 @@ const PAGES: Record<Language, string[]> = {
 		"/people/new",
 		"/organizations",
 		"/settings?section=line",
+		"/settings?section=about",
+		"/settings?section=storage",
 	],
 };
 
@@ -87,6 +91,8 @@ test("screens reflow at 320 CSS px without sideways scrolling", async ({
 		"/review",
 		"/settings",
 		"/settings?section=line",
+		"/settings?section=about",
+		"/settings?section=storage",
 		"/export",
 		"/export?import=wallet",
 		"/print",

@@ -4,11 +4,13 @@ import type { Hono } from "hono";
 import {
 	backupInspectionSchema,
 	backupQuerySchema,
+	jsonTextSchema,
 	restoreReportSchema,
 	restoreRequestSchema,
 } from "../../../shared/api.ts";
 import { AppError, badRequest } from "../../../shared/errors.ts";
 import { localDate } from "../../../shared/ids.ts";
+import { scheduledInput } from "../../../shared/scheduled-backups.ts";
 import { openVerifiedBackup, requireEmpty } from "../../backup/index.ts";
 import type { AppContext } from "../../context.ts";
 import {
@@ -16,6 +18,8 @@ import {
 	schemaVersion,
 	writeInstallationBackup,
 } from "../../domain/backup.ts";
+import { configureSchedule, scheduledBackups } from "../../domain/scheduled-backups.ts";
+import { download } from "../../domain/scheduled-files.ts";
 import { type AppEnv, ownerOnly, rejectCrossSite } from "../auth.ts";
 import { allowSilentWork } from "../socket.ts";
 import { limitedBody, stageUpload } from "../upload.ts";
@@ -184,6 +188,45 @@ function inspectedUploads(ctx: AppContext) {
 const inspections = new WeakMap<AppContext, ReturnType<typeof inspectedUploads>>();
 
 export function registerBackupRoutes(app: Hono<AppEnv>, ctx: AppContext) {
+	const schedule = scheduledBackups(ctx);
+	const settings = "/api/settings/scheduled-backups";
+	app.get(settings, rejectCrossSite, ownerOnly, async (c) => {
+		c.header("Cache-Control", "no-store");
+		return c.json(await schedule.status());
+	});
+	app.put(settings, ownerOnly, async (c) => {
+		await configureSchedule(ctx, scheduledInput.parse(jsonTextSchema.parse(await c.req.text())));
+		return c.json(await schedule.status());
+	});
+	app.post(`${settings}/run`, ownerOnly, async (c) => {
+		allowSilentWork(c);
+		await schedule.run(true);
+		return c.json(await schedule.status());
+	});
+	app.get("/api/backup/scheduled/:name", rejectCrossSite, ownerOnly, async (c) => {
+		const name = c.req.param("name");
+		const file = await download(ctx, name);
+		const headers = {
+			"Content-Type": "application/zip",
+			"Content-Disposition": `attachment; filename="${name}"`,
+			"Cache-Control": "no-store",
+		};
+		if (c.req.method === "HEAD") {
+			await file.close();
+			return new Response(null, { headers });
+		}
+		const stream = file.createReadStream();
+		return new Response(
+			Readable.toWeb(stream, {
+				strategy: new ByteLengthQueuingStrategy({ highWaterMark: stream.readableHighWaterMark }),
+			}) as ReadableStream<Uint8Array>,
+			{ headers },
+		);
+	});
+	app.delete("/api/backup/scheduled/:name", ownerOnly, async (c) => {
+		await schedule.remove(c.req.param("name"));
+		return c.body(null, 204);
+	});
 	const uploads = inspections.get(ctx) ?? inspectedUploads(ctx);
 	inspections.set(ctx, uploads);
 	app.get("/api/backup", rejectCrossSite, ownerOnly, (c) => {

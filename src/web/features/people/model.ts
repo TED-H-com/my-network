@@ -1,5 +1,5 @@
 import { type PeopleQuery, peopleQueryParams, peopleQuerySchema } from "../../../shared/api.ts";
-import { bilingual, isEmptyBilingual } from "../../../shared/bilingual.ts";
+import { bilingual, isEmptyBilingual, joinBilingual } from "../../../shared/bilingual.ts";
 import {
 	type ContactEdit,
 	editFromDetail,
@@ -11,10 +11,45 @@ import {
 	personEditSchema,
 	type TitleEdit,
 } from "../../../shared/edit.ts";
-import type { Contact, PersonCard, PersonDetail, Tag } from "../../../shared/model.ts";
+import type {
+	Contact,
+	Identity,
+	PersonCard,
+	PersonDetail,
+	PersonSummary,
+	Tag,
+} from "../../../shared/model.ts";
 import { splitExtension } from "../../../shared/phone.ts";
+import { parseUrl } from "../../../shared/url.ts";
 import { PHONE_KINDS, type UiLanguage } from "../../../shared/vocab.ts";
 import { formatDate, type TranslateFn } from "../../i18n/index.tsx";
+
+export function personLabel(person: Pick<PersonSummary, "name" | "nickname">, unnamed: string) {
+	return joinBilingual(person.name) || person.nickname || unnamed;
+}
+
+// Each nonempty draft block can link a different role. Only a unique link is unambiguous.
+export function shareRoles(identities: Identity[], cardId: string) {
+	const linked = identities.filter((role) => role.cardIds.includes(cardId));
+	return {
+		roles: linked.length ? linked : identities,
+		direct: linked.length === 1 ? linked[0] : undefined,
+	};
+}
+
+export function roleLabel(t: TranslateFn, role: Identity, index: number) {
+	return [
+		t("people.role", { n: index + 1 }),
+		role.organization && joinBilingual(role.organization.name),
+		joinBilingual(role.department),
+		...role.titles.map((row) => joinBilingual(row.title)),
+		t(role.isCurrent ? "people.current" : "people.past"),
+		role.startDate,
+		role.endDate,
+	]
+		.filter(Boolean)
+		.join(" · ");
+}
 
 export const newRole = (isPrimary: boolean): IdentityEdit => ({
 	id: null,
@@ -233,12 +268,7 @@ function phoneActions(
 }
 
 function parses(href: string) {
-	// Safari 16 has no URL.canParse.
-	try {
-		return Boolean(new URL(href));
-	} catch {
-		return false;
-	}
+	return parseUrl(href) !== null;
 }
 
 export function contactActions(contact: Contact, value: string): ContactActions | null {

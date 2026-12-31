@@ -27,7 +27,7 @@
 - 紀錄 ID 請用小寫 UUIDv7。一般查詢的 ID 格式錯誤時回傳 404。瀏覽器工作階段 ID 為 64 個小寫十六進位字元。
 - 聯絡人編輯內容、儲存的草稿、Google 標籤選項、匯入決定和以 ID 分頁的游標若有格式錯誤的 ID，會回傳 400。匯出或列印的 ID 清單含空白項目也會回傳 400。
 - 通過格式驗證後，若聯絡人的 `tagIds`、`organizationId` 或名片的 `personId` 無效，會回傳空白頁面。匯出會略過格式錯誤的 ID，列印掃描名片時，ID 格式錯誤或找不到名片則回傳 404。
-- 合併或復原身分時身分 ID 已失效、非空白的 `mergeId` 無效（`stale_merge`）、`base.introducerPersonId` 無效或要移除的人臉已不在未比對清單中，都會回傳 409。新填的介紹人 ID 無效則回傳 400。
+- 合併或復原身分時身分 ID 已失效、非空白的 `mergeId` 無效（`stale_merge`）、`base.introducerPersonId` 無效或要移除的人臉已不在未比對清單中，都會回傳 409。新填的介紹人 ID 格式錯誤則回傳 400。
 - 聯絡人、組織、名片及待確認清單可帶 `limit?`（1–200，預設 50）和 `cursor?`。下一頁傳入 `nextCursor`，直到回傳 null。聯絡人與組織用 1–9 位十進位數字表示偏移量，名片與待確認清單用 UUIDv7。
 
 **回應**
@@ -157,8 +157,8 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
 | POST | `/api/cards` | write | 以 multipart 表單上傳 `front`，可附上完整的 `draft` 草稿與已裁切的照片。 |
-| GET | `/api/cards` | read | 依狀態或聯絡人分頁列出名片。 |
-| GET | `/api/cards/:id/neighbours` | read | 依篩選後的清單順序取得上一張與下一張名片的 ID。 |
+| GET | `/api/cards` | read | 依關鍵字、狀態或聯絡人分頁列出名片。 |
+| GET | `/api/cards/:id/neighbours` | read | 依相同的關鍵字、狀態和聯絡人條件取得上一張與下一張名片的 ID。 |
 | GET | `/api/cards/:id` | read | 取得名片影像、草稿、辨識結果、條碼內容、照片與可能相符的聯絡人。 |
 | PUT | `/api/cards/:id/draft` | write | 儲存名片草稿。 |
 | DELETE | `/api/cards/:id/draft` | owner | 依序採用匯入欄位、AI 辨識結果、QR 碼資料或空白草稿。加上 `?to=reading` 只採用已儲存的 AI 辨識結果（若無則回傳 409 `no_reading`）。兩者都不會傳送資料給 AI 服務。 |
@@ -179,6 +179,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 **請求**
 
 - 拍攝上傳用 multipart，傳 `front`、`back?`、`portrait?`（檔案不可為空）、`relationship?`（JSON 字串）及 `clientKey?`（去除頭尾空白後 8–100 個字元）。新名片回傳 201 及摘要。
+- 僅限新增名片時，若伺服器收到的 `introducerPersonId` 格式正確但找不到對應的聯絡人，仍會儲存名片並保留 `introducerText`，將 `introducerPersonId` 設為 null，並在回應中加入 `introducerCleared: true`。ID 格式錯誤仍回傳 400。編輯認識經過時，若介紹人不存在或是名片持有人本人，也會回傳 400。
 - 若已知欄位資料，可用 `draft` 傳送下述完整草稿的 JSON 字串。省略時沿用原有的自動辨識流程。系統會檢查[編輯欄位上限](../README.md#資料放在哪裡)，超過上限就拒絕建立名片，不會截短內容。
 - 有 `draft` 時可另傳 `corners` JSON 字串，包含 `front`、`back` 或兩者。每面提供四個 `{x,y}` 點，順序不限。以依 EXIF 轉正後的原圖左上角為原點，座標為寬、高的比例，範圍為 0 到 1。輪廓須為凸四邊形，且在正規化後的原圖上至少涵蓋 400 平方像素。
 - 選填的 `frontCropped` 和 `backCropped` 檔案須搭配 `draft` 與對應面的原圖。系統會正規化檔案、移除中繼資料，並用這些照片製作縮圖、讀取 QR 碼與偵測人臉。編輯輪廓時會顯示提供的四個角，未提供則顯示整張原圖。調整輪廓、旋轉或更換該面時會從原圖重新裁切。
@@ -189,7 +190,8 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 省略 `to` 時，DELETE 會還原為匯入時提供的欄位資料。若未提供，依序採用辨識結果、QR 碼資料或空白草稿。兩種操作都限擁有者登入後對草稿狀態的名片使用，會取消先前允許待完成的辨識取代草稿的授權，並回傳名片詳情。兩者都不會傳送資料給 AI 服務，也不會產生費用。
 - 用相同識別碼重送時，伺服器不比對影像，直接回傳原名片摘要（200）。名片已刪除時回傳 409，原因為 `capture_deleted`。
 - 清單可依 `personId?` 和 `status?` 篩選（預設 `active`，包含所有未封存名片，另可選 `draft`、`confirmed`、`archived`）。可能相符的聯絡人列在 `items`。
-- `neighbours` 沿用清單的 `status` 與 `personId` 篩選條件，不分頁。名片依 ID 由大到小排列（最新在前），回傳 `{previous, next}`，分別是前後最近且符合條件的名片 ID，該方向沒有名片時為 `null`。目前這張名片可以不符合條件，若不存在或已永久刪除則回傳 404 `not_found`。
+- `GET /api/cards` 也接受選填的 `q`，去除頭尾空白後最多 200 字，留白表示不依關鍵字篩選。用空白分隔多個詞，每個詞都要在同一張名片中出現。可搜尋姓名、組織、部門、職稱、聯絡方式與標示、其他印刷文字、備註、場合和介紹人文字，包含尚未連結聯絡人的草稿。比對時不分大小寫、全半形和繁簡中文。`%`、`_` 和 `\` 依字面比對。電話開頭的加號請編碼為 `%2B`。
+- `neighbours` 沿用清單的 `q`、`status` 與 `personId` 篩選條件，不分頁。名片依 ID 由大到小排列（最新在前），回傳 `{previous, next}`，分別是前後最近且符合條件的名片 ID，該方向沒有名片時為 `null`。目前這張名片可以不符合條件，若不存在或已永久刪除則回傳 404 `not_found`。
 - PUT `draft` 傳 `{draft, base?}`。[草稿](../src/shared/extraction.ts)包含 `person:{name,reading,nickname}`、`identities`、`sharedContacts`、`tags`、`uncertain` 和 `otherText`。
 - 草稿中的身分須含 `organization`、`organizationKind`、`department`、`titles`、`contacts`、`isPrimary`，以及可為 `null` 的 `identityId`、`organizationId` 和 `historyDecision`。
 - PUT `relationship` 在最外層傳下列欄位和 `base?`。請填 `receivedDate`（YYYY-MM-DD 或 null）、`occasion`（最多 500 個字元）、`introducerText`（200）、`introducerPersonId`（ID 或 null）和 `note`（4,000）。
@@ -460,6 +462,8 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 | GET | `/api/print/scan-sheet.pdf` | read | 將掃描的名片排成 A4 或 Letter 尺寸的 PDF。 |
 | GET | `/api/people/:id/identities/:identityId/card.svg` | read | 將指定身分的名片製成 SVG。 |
 | GET | `/api/people/:id/identities/:identityId/card.png` | read | 依指定解析度將該身分的名片製成 PNG。 |
+| GET | `/api/people/:id/identities/:identityId/qr.svg` | read | 單獨下載該身分的 QR 碼（SVG）。 |
+| GET | `/api/people/:id/identities/:identityId/qr.png` | read | 單獨下載該身分的 QR 碼（PNG）。 |
 | GET | `/api/people/:id/identities/:identityId/card-sheet.pdf` | read | 將同一身分的名片排版成可列印的 PDF。 |
 | GET | `/api/self/cards` | read | 列出擁有者的身分及各身分的 SVG、PNG 與 vCard 連結。 |
 
@@ -468,8 +472,10 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 所有列印格式都可帶 `size?`（預設 `90x54`，另可選 `91x55`、`88.9x50.8`、`85x55`、`85.6x54`）。兩種 PDF 都可帶 `paper?`（預設 `A4`，另可選 `Letter`）及 `cropMarks?`（預設 `1`，另可選 `0`）。
 - 掃描名片排版須傳 `cards`（以逗號分隔的 1–200 個名片 ID）。可帶 `backs?`（預設 `none`，另可選 `beside`、`duplex`）與 `copies?`（1–20，預設 1）。
 - 身分名片可帶 `template?`（classic、modern、minimal）、`script?`（both、local、latin）及 `photo?`（0、1），都預設為第一項。`accent?` 使用 `#RRGGBB` 格式（預設 `#1e3a8a`，請將 `#` 編碼為 `%23`）。
-- 身分名片 PDF 的 `count?` 限 1–100，省略時排滿一張紙。PNG 的 `dpi?` 限 72–1,200（預設 300）。
-- 身分名片的 `X-Card-Qr` 為 `full`、`none` 或 `reduced:` 後接省略的群組。SVG 和 PNG 另以 `X-Card-Overflow` 回傳百分比編碼的 JSON。
+- 身分名片 PDF 的 `count?` 限 1–100，省略時排滿一張紙。名片 PNG 的 `dpi?` 限 72–1,200（預設 300）。
+- 身分名片的 `X-Card-Qr` 為 `full`、`none` 或 `reduced:` 後接省略的群組。名片 SVG 和 PNG 另以 `X-Card-Overflow` 回傳百分比編碼的 JSON。
+- 兩種 QR 碼圖片皆沿用名片的 `size` 與 `script` 設定、公開版 vCard、精簡方式和 `X-Card-Qr`。圖片為白底黑碼，四周各留四個模組的空白，回傳 `Cache-Control: no-store`。SVG 的 `Content-Security-Policy` 與名片相同。若名片回報 `none`，兩個端點都回傳 409 `conflict`，原因為 `qr_unavailable`，並附上 `X-Card-Qr: none`。
+- `qr.png` 的 `?px=` 指定邊長上限（240–2048 像素的整數，預設 1024，無效值回傳 400）。邊長會向下調整，讓每個模組占整數個像素。
 - `GET /api/self/cards` 的身分清單在 `person.roles`，沒有使用中的個人檔案時回傳 `{"person":null}`。
 
 ## 備份與還原
@@ -491,11 +497,30 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - 要使用最近一次檢查成功的檔案，還原時請用 `application/json` 傳 `{uploadId}`（最多 4,096 位元組）。ID 最長有效 30 分鐘，取用後即失效，即使還原失敗也一樣。
 - ID 不存在、已用過或已過期時回傳 404。新檢查成功後才會取代前一次上傳的檔案。舊 ID 到期前，使用它會收到 404，原因為 `backup_replaced`。還原會回傳資料列及檔案數量，以及是否已清除憑證。
 
+### 定期備份
+
+| 方法 | 路徑 | 權限 | 用途 |
+|---|---|---|---|
+| GET | `/api/settings/scheduled-backups` | owner | 200，取得設定、備份清單與狀態。 |
+| PUT | `/api/settings/scheduled-backups` | owner | 儲存設定，200 回傳狀態。關閉時保留檔案。 |
+| POST | `/api/settings/scheduled-backups/run` | owner | 立即備份，檢查通過後取代本月備份，200 回傳狀態。 |
+| GET | `/api/backup/scheduled/:name` | owner | 200，下載 ZIP 附件，禁止快取。 |
+| DELETE | `/api/backup/scheduled/:name` | owner | 刪除 ZIP 及其校驗碼，回傳 204。 |
+
+- 需要擁有者登入，未登入回傳 401 `unauthorized`。使用權杖或跨網站讀取會收到 403 `forbidden`。
+- PUT 傳入 `{enabled, includePhotos, retentionAccepted, base}`。預設關閉、包含照片。開啟須明確同意每月一份，第四份通過檢查後只留最近三個月份。未傳 `retentionAccepted: true` 就開啟會收到 400 `bad_request`（`scheduled_backup_consent`）。
+- 確認同意保留規則後，伺服器會比對 `base`（表單載入時的 `{enabled, includePhotos}`）與已儲存的值。若不符，這次不會儲存，回傳 409 `conflict`，`details.reason` 為 `scheduled_backups_changed`，`details.stored` 為目前儲存的值。傳入 `base: null` 可略過比對。
+- 狀態包含 `enabled`、`includePhotos`、`backups`（每筆有 `period, name, bytes, sha256, createdAt`），以及選填的 `nextCheckAt` 和 `lastAttempt`（`at, outcome, code?, message?, reason?, removed`）。結果為 `ok` 或 `failed`，`removed` 列出已刪除的月份。還原設定不會改變檔案清單。
+- 失敗時，`code` 為 `internal`，`message` 為固定的英文訊息，`reason` 為 `no_space`（磁碟空間不足或配額用盡）、`stopped`（伺服器關閉）或 `failed`（其他錯誤，含沒有記錄原因的舊資料）。
+- 自動備份失敗後，除非原因為 `stopped`，否則會等 24 小時再自動重試。`nextCheckAt` 仍表示下一次每小時檢查的時間。「立即備份」不受等待時間限制。
+- 啟動十分鐘後首次檢查，之後每小時依安裝時區檢查當月，不補做。關閉時執行會收到 409 `not_configured`（`scheduled_backup_off`）。忙碌時執行或刪除會收到 409 `conflict`（`scheduled_backup_busy`）。備份失敗回傳 500 `internal`（`scheduled_backup_failed`）。
+- 檔名須為 `my-network-YYYY-MM.zip`。名稱不符或檔案不成對時回傳 404 `not_found`。要還原時，先下載再使用原有還原流程。
+
 ## Google 聯絡人
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
-| GET | `/api/google/status` | read | 查詢連結的帳戶、傳送範圍、上次傳送與接收（`lastReceive`）的結果、衝突筆數與停止傳送人數（`stopped`）。目前帳戶待確認的匯入預覽 `importPreview` 提供筆數 `count` 及時間 `at`。擁有者另可查看 `stoppedContacts` 清單。 |
+| GET | `/api/google/status` | read | 查詢連結的帳戶、傳送範圍、上次傳送與接收（`lastReceive`）的結果、衝突筆數與停止傳送人數（`stopped`）。目前帳戶的匯入預覽 `importPreview` 提供筆數 `count` 及檢查時間 `at`。筆數為 0 時，沒有可開啟的預覽。擁有者另可查看 `stoppedContacts` 清單。 |
 | POST | `/api/google/start` | owner | 使用新的或已儲存的用戶端憑證啟動 Google OAuth 授權。 |
 | GET | `/api/google/authorize` | owner | 將目前的瀏覽器工作階段重新導向 Google 授權頁面。 |
 | GET | `/api/google/callback` | owner | 完成 Google 授權並重新導向設定頁面。若正在傳送，瀏覽器重新導向時會帶入 `authorization=busy`。 |
@@ -505,7 +530,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 | POST | `/api/google/import/preview` | owner | 將完整讀取未連結聯絡人的作業排入佇列，回傳作業 `id`（202）。 |
 | GET | `/api/google/import/preview` | owner | 讀取目前的 `previewId` 與 `contacts`，格式同檔案匯入，包含仍在使用中且可能重複的人選與組織比對結果。 |
 | POST | `/api/google/import/apply` | owner | 傳入 `{previewId, decisions}`，選項同檔案匯入，未指定的項目略過。回傳作業 `id`（202）。 |
-| GET | `/api/google/import/jobs/:id` | owner | 讀取匯入作業的 `status` 及完成後的 `report`，其中 `notices` 列出資料已變更或已有連結的項次。`person_stopped` 表示合併後仍維持停止傳送。 |
+| GET | `/api/google/import/jobs/:id` | owner | 讀取匯入作業的 `status`。若為 `done`，請先檢查 `cancelled`。預覽完成時會回傳 `count`，包括 0。匯入可能在產生 `report` 前就停止。若有報告，會列出截至停止時的結果，作業也會回傳 `saved`（新增與合併的總筆數）。報告中的 `notices` 列出資料已變更或已有連結的項次。`person_stopped` 表示合併後仍維持停止傳送。 |
 | POST | `/api/google/receive` | owner | 接收已連結聯絡人的變更，交由擁有者確認。 |
 | POST | `/api/google/send` | owner | 將傳送至 Google 聯絡人的作業排入佇列。 |
 | POST | `/api/google/send-again` | owner | 以 `personId` 和 `resourceName` 恢復傳送。若 Google 仍有聯絡人則保留連結（`resume`），否則下次傳送時新增（`create`）。可先傳 `preview: true` 查看 `outcome`，確認時傳 `expected`，若結果改變則回傳 409。 |
@@ -564,7 +589,8 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
-| GET | `/api/settings` | read | 取得偏好設定、LINE 與 AI 設定、可選模型與人臉辨識設定及狀態。 |
+| GET | `/api/settings` | read | 取得伺服器的 `version` 與 `timeZone`、偏好設定、LINE 與 AI 設定、可選模型與人臉辨識設定及狀態。 |
+| POST | `/api/settings/release-check` | owner | 查詢 GitHub 上是否有新版本，不需本文。 |
 | GET | `/api/settings/storage` | read | 查詢資料庫與檔案位置、使用量、可用空間及上傳限制。 |
 | PUT | `/api/settings/preferences` | owner | 設定匯出與日曆語言、預設電話地區和電話號碼顯示格式。 |
 | GET | `/api/settings/ai/usage` | read | 查詢每月各用途與模型的 AI 用量、額度及近期總數。 |
@@ -589,6 +615,12 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 | POST | `/api/settings/face-models/calibration` | owner | 將使用已確認人臉在本機量測比對門檻的作業排入佇列。 |
 | GET | `/api/settings/face-models/calibration/:id` | read | 查詢量測進度，完成後可取得報表。 |
 | DELETE | `/api/settings/face-models/calibration/:id` | owner | 取消量測作業。 |
+
+系統不會自動檢查新版本。每次只送出一次未登入的 `GET https://api.github.com/repos/TED-H-com/my-network/releases/latest`，
+標頭為 `Accept: application/vnd.github+json`、`X-GitHub-Api-Version: 2022-11-28` 和 `User-Agent: release-check/1.0`，不含 Cookie、不跟隨重新導向，限時 10 秒，回覆上限 1 MiB。
+200 回應包含 `current`、`checkedAt` 和 `result`。結果為 `newer`、`same` 或 `ahead` 時，另有 `latest`，內含 `tag`、`version`、`publishedAt` 和 `url`。
+GitHub 回傳 404 時結果為 `none`。本機版本號無效時回傳 `unknown`，不送出請求。錯誤為 429 `rate_limited`、504 `upstream_timeout` 或 502 `upstream_failed`。
+不儲存查詢結果。測試僅使用本機模擬服務，`MYNETWORK_TEST_RELEASES_ORIGIN` 只接受 `http://127.0.0.1:<數字>`。
 
 **請求**
 

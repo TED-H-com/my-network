@@ -381,11 +381,9 @@ describe("SupabaseBlobStore, when Storage does not answer as it should", () => {
 	];
 
 	it("reports an address where nothing listens as upstream_failed, with the reason attached", async () => {
-		const url = await listen(() => {});
-		const running = server;
-		server = null;
-		await new Promise((resolve) => running?.close(resolve));
-
+		// Binding TCP port zero asks the kernel to assign a different, nonzero port.
+		// No process can listen on the actual destination of these requests.
+		const url = "http://127.0.0.1:0";
 		const store = new SupabaseBlobStore({ url, serviceKey: SECRET, bucket: "cards" });
 		for (const call of everyCall(store)) {
 			const failure: unknown = await call().catch((error: unknown) => error);
