@@ -176,7 +176,6 @@ export const adminZh = {
 	searchModels: "搜尋模型 ID",
 	noModels: "供應商未列出任何模型",
 	noModelMatches: "找不到符合的模型",
-	modelTooLong: "模型 ID 不可超過 200 個字元。",
 	base: "服務網址",
 	addressWarning: "儲存新網址會移除原有的 API 金鑰。若新伺服器需要金鑰，請在儲存前輸入。",
 	invalidUrl: "請輸入完整的 HTTP 或 HTTPS 網址。",
@@ -732,7 +731,6 @@ export const adminEn = {
 	searchModels: "Search model IDs",
 	noModels: "The provider listed no models",
 	noModelMatches: "No matching models",
-	modelTooLong: "Model IDs must be 200 characters or fewer.",
 	base: "Base URL",
 	addressWarning:
 		"Saving a new server address removes the saved API key. If the new server needs a key, enter it before saving.",

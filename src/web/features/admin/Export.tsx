@@ -89,6 +89,7 @@ function Contacts() {
 						<TextField
 							label={t("admin.query")}
 							maxLength={200}
+							trimForLimit
 							value={query}
 							onValueChange={setQuery}
 						/>

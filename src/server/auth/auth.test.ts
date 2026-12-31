@@ -408,6 +408,14 @@ describe("stored login state", () => {
 		expect(await pruneSessions(db, at())).toBe(1);
 	});
 
+	it("counts API token names in UTF-16 units after trimming", async () => {
+		const name = "𠮷".repeat(40);
+		const create = (input: string) =>
+			createApiToken(runtime.ctx.db, at(), { name: input, scope: "read" });
+		expect((await create(` ${name} `)).view.name).toBe(name);
+		await expect(create(`${name}x`)).rejects.toMatchObject({ code: "bad_request" });
+	});
+
 	it("issues API tokens that are shown once and stored only as a hash", async () => {
 		const { db } = runtime.ctx;
 		const { token, view } = await createApiToken(db, at(), {

@@ -163,8 +163,8 @@ function useQuestionSearch(
 		retry: false,
 	});
 	async function run(value: string) {
-		if (!value.trim() || value.length > MAX_QUESTION_LENGTH || !online || pending || ask.isPending)
-			return;
+		const length = value.trim().length;
+		if (!length || length > MAX_QUESTION_LENGTH || !online || pending || ask.isPending) return;
 		if (disclosed !== provider) {
 			const ok = await confirm({
 				title: t("people.ask"),
@@ -327,6 +327,7 @@ function SearchForm({ search }: { search: SearchState }) {
 					value={text}
 					disabled={ask.isPending}
 					maxLength={ai ? MAX_QUESTION_LENGTH : 200}
+					lengthUnit={ai ? "utf16" : "codePoint"}
 					label={t(ai ? "people.ask" : "nav.search")}
 					placeholder={t(ai ? "people.example" : "common.searchPlaceholder")}
 					onValueChange={(value) => {

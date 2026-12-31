@@ -203,6 +203,7 @@ function TagFields({ editor }: { editor: TagEditor }) {
 				required
 				label={t("overview.tagName")}
 				maxLength={60}
+				trimForLimit
 				value={form.name}
 				onValueChange={(name) => set({ ...form, name })}
 				error={form.name && invalid ? t("overview.badValue") : undefined}

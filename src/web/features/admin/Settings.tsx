@@ -478,12 +478,8 @@ function ProviderModels({ form, models }: { form: ProviderForm; models: Provider
 						label={t("admin.model")}
 						value={value.model}
 						maxLength={200}
-						error={
-							!locked &&
-							(!value.model.trim()
-								? t("common.required")
-								: value.model.trim().length > 200 && t("admin.modelTooLong"))
-						}
+						trimForLimit
+						error={!locked && !value.model.trim() && t("common.required")}
 						onValueChange={(model) => change({ model, modelTyped: true })}
 					/>
 				)}

@@ -392,10 +392,12 @@ describe("asking", () => {
 			rejection(readQuestion(llm, { question, today, tags: [] }));
 		expect(await ask("   ")).toMatchObject({ code: "bad_request" });
 		expect(await ask("問".repeat(MAX_QUESTION_LENGTH + 1))).toMatchObject({ code: "bad_request" });
+		const supplementary = "𠮷".repeat(MAX_QUESTION_LENGTH / 2);
+		expect(await ask(`${supplementary}x`)).toMatchObject({ code: "bad_request" });
 		expect(await ask("誰在台北", "26/12/2026")).toMatchObject({ code: "bad_request" });
 		expect(llm.requests).toHaveLength(0);
 		await readQuestion(llm, {
-			question: "問".repeat(MAX_QUESTION_LENGTH),
+			question: ` ${supplementary} `,
 			today: "2026-12-26",
 			tags: [],
 		});

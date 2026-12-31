@@ -79,6 +79,10 @@ export const en = {
 		viewSaved: "View saved changes",
 		textTooLong: "{length} characters entered. The limit is {max}.",
 		searchTooLong: "Search paused. {length} characters entered. The limit is {max}.",
+		textTooLongUtf16:
+			"{length} characters entered. The limit is {max}. Characters such as 𠮷 count twice here.",
+		searchTooLongUtf16:
+			"Search paused. {length} characters entered. The limit is {max}. Characters such as 𠮷 count twice here.",
 		searchPlaceholder: "Search contacts",
 		emptyTitle: "Nothing here yet",
 		errorTitle: "Unable to load data",

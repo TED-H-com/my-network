@@ -27,3 +27,13 @@ it("counts separators and headings and refuses the whole addition one over", () 
 	expect(appendNoteLines("", "a".repeat(4000), 4000).changed).toBe(true);
 	expect(appendNoteLines("", "a".repeat(4001), 4000).note).toBe("");
 });
+
+it("measures card note additions in code points without losing the original on overflow", () => {
+	const note = "𠮷".repeat(3998);
+	expect(appendNoteLines(note, "🪪", 4000)).toEqual({
+		note: `${note}\n🪪`,
+		changed: true,
+		overLimit: false,
+	});
+	expect(appendNoteLines(note, "🪪字", 4000)).toEqual({ note, changed: false, overLimit: true });
+});

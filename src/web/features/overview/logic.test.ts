@@ -266,6 +266,16 @@ describe("private search history", () => {
 		for (const value of [null, "{", "[]", '[{"mode":"other","text":"abc"}]'])
 			expect(parseRecent(value)).toEqual([]);
 	});
+	it("keeps keyword limits in code points and questions in UTF-16 units", () => {
+		for (const [mode, size] of [
+			["q", 200],
+			["ask", 250],
+		] as const) {
+			const entry = { mode, text: "𠮷".repeat(size) };
+			expect(parseRecent(JSON.stringify([entry]))).toEqual([entry]);
+			expect(parseRecent(JSON.stringify([{ mode, text: `${entry.text}x` }]))).toEqual([]);
+		}
+	});
 	it("deduplicates within a mode and limits history to eight", () => {
 		const keyword: Recent = { mode: "q", text: "example" };
 		const ask: Recent = { mode: "ask", text: "example" };
