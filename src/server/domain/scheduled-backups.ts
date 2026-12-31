@@ -77,7 +77,7 @@ function createSchedule(ctx: AppContext) {
 		return {
 			...settings,
 			currentPeriod: period(ctx.now()),
-			...(dir ? await listPairs(ctx, dir) : { backups: [], damaged: [] }),
+			...(await listPairs(ctx, dir, "status")),
 			...(lastAttempt && { lastAttempt: scheduledAttempt.parse(lastAttempt) }),
 			...(nextCheckAt && { nextCheckAt }),
 		};
@@ -106,7 +106,7 @@ function createSchedule(ctx: AppContext) {
 				if (manual) throw busy();
 				return;
 			}
-			await recoverPublications(dir, shutdown.signal);
+			await recoverPublications(ctx, dir, shutdown.signal);
 			await loadAttempt(dir);
 			const failedAt = automaticFailure(lastAttempt);
 			if (!manual && failedAt && now.getTime() - Date.parse(failedAt) < 24 * 60 * 60_000) return;
@@ -223,7 +223,7 @@ function createSchedule(ctx: AppContext) {
 			const lock = await takeLock(ctx, dir);
 			if (!lock) return;
 			try {
-				await recoverPublications(dir, shutdown.signal);
+				await recoverPublications(ctx, dir, shutdown.signal);
 			} finally {
 				await lock.release();
 			}

@@ -21,6 +21,7 @@ import { scheduledAttempt, scheduledName } from "../../shared/scheduled-backups.
 import { openVerifiedBackup, readBackupManifest } from "../backup/index.ts";
 import type { AppContext } from "../context.ts";
 import { writeInstallationBackup } from "./backup.ts";
+import { archiveKey, statusCache } from "./scheduled-status-cache.ts";
 
 const privateFile = { flag: "wx", mode: 0o600, flush: true } as const;
 const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW;
@@ -72,6 +73,8 @@ async function verified(path: string, digestPath: string, signal?: AbortSignal) 
 	const file = await open(path, readFlags).catch(missing);
 	if (!file) return;
 	try {
+		const info = await file.stat({ bigint: true });
+		const key = archiveKey(info, sha256);
 		const hash = createHash("sha256");
 		// A file handle's stream that starts with an aborted signal also throws an uncaught
 		// AbortError (Node 22 and 24), so check the signal between chunks instead.
@@ -80,19 +83,19 @@ async function verified(path: string, digestPath: string, signal?: AbortSignal) 
 			signal?.throwIfAborted();
 			hash.update(chunk);
 		}
-		if (hash.digest("hex") === sha256) return { file, sha256 };
+		if (hash.digest("hex") === sha256) return { file, sha256, info, key };
+		await file.close();
+		return { key };
 	} catch (error) {
 		await file.close();
 		throw error;
 	}
-	await file.close();
-	return;
 }
 
 async function matches(path: string, digest: string, signal: AbortSignal) {
 	const result = await verified(path, digest, signal);
-	await result?.file.close();
-	return !!result;
+	await result?.file?.close();
+	return !!result?.file;
 }
 
 async function openPair(ctx: AppContext, dir: string, name: string, signal?: AbortSignal) {
@@ -100,24 +103,31 @@ async function openPair(ctx: AppContext, dir: string, name: string, signal?: Abo
 	if (!period) return;
 	const path = join(dir, name);
 	const item = await verified(path, `${path}.sha256`, signal);
-	if (!item) return;
+	const cache = statusCache(ctx);
+	if (!item) {
+		cache.delete(name);
+		return;
+	}
+	const { key } = item;
+	if (!item.file) {
+		cache.set(name, { key, backup: undefined });
+		return;
+	}
 	try {
-		const info = await item.file.stat();
 		const manifest = await readBackupManifest(path, ctx.dialect, ctx.config.maxRestoreBytes);
 		// Do not attach a concurrent replacement's photo count to the original digest.
-		if ((await lstat(path)).ino !== info.ino)
+		if (archiveKey(await lstat(path, { bigint: true }), item.sha256) !== key)
 			throw new AppError("conflict", "Scheduled backup changed during inspection.");
-		return {
-			file: item.file,
-			backup: {
-				period,
-				name,
-				bytes: info.size,
-				sha256: item.sha256,
-				createdAt: info.mtime.toISOString(),
-				hasPhotos: manifest.blobs.count > 0,
-			},
+		const backup = {
+			period,
+			name,
+			bytes: Number(item.info.size),
+			sha256: item.sha256,
+			createdAt: item.info.mtime.toISOString(),
+			hasPhotos: manifest.blobs.count > 0,
 		};
+		cache.set(name, { key, backup });
+		return { file: item.file, backup };
 	} catch (error) {
 		await item.file.close();
 		// A smaller restore limit or a transient I/O error is not evidence of damage.
@@ -126,8 +136,10 @@ async function openPair(ctx: AppContext, dir: string, name: string, signal?: Abo
 			error.code === "bad_request" &&
 			error.details?.reason !== "backup_expanded_size" &&
 			!(error.cause as NodeJS.ErrnoException | undefined)?.code
-		)
+		) {
+			cache.set(name, { key, backup: undefined });
 			return;
+		}
 		throw error;
 	}
 }
@@ -145,7 +157,7 @@ const keptDamage = /^(.*\.zip)\.[0-9a-f-]{36}\.damaged(?:\.sha256)?$/;
 // restore its saved digest only on a byte match. For a first publication with
 // no ZIP, finish a staged ZIP matching the published digest. Leave ambiguous
 // pairs for reporting and preservation when the month is repaired.
-export async function recoverPublications(dir: string, signal: AbortSignal) {
+export async function recoverPublications(ctx: AppContext, dir: string, signal: AbortSignal) {
 	for await (const entry of await opendir(dir)) {
 		const saved = savedDigest.exec(entry.name)?.[1];
 		const name = saved ?? /^\.(.*\.zip)\.partial$/.exec(entry.name)?.[1];
@@ -158,14 +170,37 @@ export async function recoverPublications(dir: string, signal: AbortSignal) {
 			if (await matches(path, digest, signal)) await unlink(old);
 			else if (await matches(path, old, signal)) await rename(old, digest);
 			else continue;
+			statusCache(ctx).delete(name);
 			await unlink(partial).catch(missing);
 		} else if (!(await lstat(path).catch(missing)) && (await matches(partial, digest, signal))) {
 			await rename(partial, path);
+			statusCache(ctx).delete(name);
 		}
 	}
 }
 
-export async function listPairs(ctx: AppContext, dir: string, signal?: AbortSignal) {
+async function statusPair(ctx: AppContext, dir: string, name: string) {
+	const cached = statusCache(ctx).get(name);
+	if (cached) {
+		const path = join(dir, name);
+		const digest = await readDigest(`${path}.sha256`);
+		const info = await lstat(path, { bigint: true }).catch(missing);
+		if (digest && info?.isFile() && archiveKey(info, digest) === cached.key) return cached.backup;
+	}
+	return pair(ctx, dir, name);
+}
+
+export async function listPairs(
+	ctx: AppContext,
+	dir: string | undefined,
+	check: "status" | AbortSignal,
+) {
+	const cache = statusCache(ctx);
+	if (!dir) {
+		cache.clear();
+		return { backups: [], damaged: [] };
+	}
+	const unseen = new Set(cache.keys());
 	// Stream foreign entries past the filter. There are only 10,000 × 12 possible months.
 	const backups = [];
 	const damaged = new Set<string>();
@@ -178,11 +213,14 @@ export async function listPairs(ctx: AppContext, dir: string, signal?: AbortSign
 		else if (entry.name !== name) {
 			if (!(await lstat(join(dir, name)).catch(missing))?.isFile()) damaged.add(period);
 		} else {
-			const item = await pair(ctx, dir, name, signal);
+			unseen.delete(name);
+			const item =
+				check === "status" ? await statusPair(ctx, dir, name) : await pair(ctx, dir, name, check);
 			if (item) backups.push(item);
 			else damaged.add(period);
 		}
 	}
+	for (const name of unseen) cache.delete(name);
 	backups.sort((a, b) => b.period.localeCompare(a.period));
 	return { backups, damaged: [...damaged].sort().reverse() };
 }
@@ -215,6 +253,7 @@ export async function removePair(
 	if (!(await pair(ctx, dir, name))) throw notFound("Scheduled backup");
 	if (!(await owned())) throw new AppError("internal", "Backup lock expired.");
 	await unlink(join(dir, name));
+	statusCache(ctx).delete(name);
 	await unlink(join(dir, `${name}.sha256`));
 }
 
@@ -406,8 +445,12 @@ export async function writePair(
 		archive.zip.close();
 		await checkSettings();
 		if (!(await owned())) throw new AppError("internal", "Backup lock expired.");
-		if (!replacing) await keepDamaged(join(dir, name));
-		await publish(join(dir, name), partial, digest, signal);
+		try {
+			if (!replacing) await keepDamaged(join(dir, name));
+			await publish(join(dir, name), partial, digest, signal);
+		} finally {
+			statusCache(ctx).delete(name);
+		}
 	} finally {
 		if (await owned()) await unlink(partial).catch(missing);
 	}
