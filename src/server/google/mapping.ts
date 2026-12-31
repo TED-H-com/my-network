@@ -385,6 +385,7 @@ export type Agreement = z.infer<typeof agreement>;
 export type BaselineChange = {
 	// The optional value is Google's spelling after accepting a label-only edit.
 	pendingContacts?: Map<string, string | undefined>;
+	acceptedContacts?: Map<string, Fields>;
 	untouched?: { id: string; local: Fields; original: Fields; sharedWork: boolean }[];
 	sharedWorkIds?: string[];
 	resend?: Rows;
@@ -438,7 +439,14 @@ export function baseline(
 		if (pendingContacts?.size) {
 			resend = mine[key].flatMap<Fields>((row, i) => {
 				const id = mapped.contactIds[key]?.[i] ?? "";
-				if (!pendingContacts.has(id)) return row;
+				if (!pendingContacts.has(id)) {
+					const accepted = change.acceptedContacts?.get(id);
+					if (accepted) {
+						carried ??= {};
+						carried[i] = accepted;
+					}
+					return row;
+				}
 				const spelling = pendingContacts.get(id);
 				return spelling === undefined ? (carried?.[i] ?? []) : { ...row, value: spelling };
 			});
