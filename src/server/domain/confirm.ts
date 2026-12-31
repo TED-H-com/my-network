@@ -766,6 +766,8 @@ async function validateIntroducer(tx: Tx, request: ConfirmRequest) {
 	}
 }
 
+type InitialNameParts = Pick<PersonEdit, "familyName" | "givenName">;
+
 async function applyCardDraft(
 	tx: Tx,
 	at: string,
@@ -773,6 +775,7 @@ async function applyCardDraft(
 	request: ConfirmRequest,
 	actor: string,
 	{ card, base }: Awaited<ReturnType<typeof loadConfirmation>>,
+	initialNameParts?: InitialNameParts,
 ) {
 	const region = await defaultRegion(tx);
 	const outcome = mergeDraftIntoPerson(base, request.draft, {
@@ -781,6 +784,11 @@ async function applyCardDraft(
 		defaultRegion: region,
 		aiTagKeys: aiTagKeysOf(card),
 	});
+	// A second edit would make an untouched import look owner-edited on detach.
+	if (request.personId === null && initialNameParts) {
+		outcome.edit.familyName = initialNameParts.familyName;
+		outcome.edit.givenName = initialNameParts.givenName;
+	}
 	const groupId = newId();
 	const applied = await applyPersonEdit(tx, at, request.personId, outcome.edit, {
 		actor,
@@ -990,6 +998,7 @@ export async function confirmCard(
 	cardId: string,
 	request: ConfirmRequest,
 	actor: string,
+	initialNameParts?: InitialNameParts,
 ): Promise<ConfirmResult> {
 	const at = ctx.now().toISOString();
 	return ctx.db.transaction().execute(async (tx) => {
@@ -1003,6 +1012,7 @@ export async function confirmCard(
 			request,
 			actor,
 			loaded,
+			initialNameParts,
 		);
 		const { personId } = applied;
 		const confirmation = { at, cardId, personId, groupId, actor };
