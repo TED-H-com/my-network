@@ -164,10 +164,12 @@ test.describe("Google Contacts", () => {
 				const status = panel.locator('[aria-live="polite"]').filter({ hasText: summary });
 				await expect(status).toHaveCount(1);
 			}
-			await survey(page, "google-receive");
 			const review = panel.getByRole("link", {
 				name: en ? /Review Google questions/ : /查看 Google 待確認項目/,
 			});
+			await expect(review).toBeVisible();
+			expect((await review.boundingBox())?.height).toBeGreaterThanOrEqual(24);
+			await survey(page, "google-receive");
 			await review.press("Enter");
 			const article = page.getByRole("article");
 			const answer = async (title: string, choice: string, state: string) => {
