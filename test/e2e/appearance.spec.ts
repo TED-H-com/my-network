@@ -150,56 +150,62 @@ for (const language of LANGUAGES) {
 		expect(await page.evaluate(stored)).toEqual(choice);
 	});
 
-	test(`first frame uses saved appearance on reload and offline in ${language}`, async ({
-		page,
-		context,
-		installation: _installation,
-	}) => {
-		await setUiLanguage(page, language);
-		await page.goto(settings);
-		await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
-		expect(
-			await page.evaluate(async () =>
-				(await caches.open("my-network-shell-v3")).match("/appearance.js").then(Boolean),
-			),
-		).toBe(true);
-		await page.evaluate(() =>
-			localStorage.setItem(
-				"my-network.appearance",
-				JSON.stringify({ theme: "dark", textSize: "extra-large" }),
-			),
-		);
-		await holdFrames(page);
-		// Observe the parser-blocking script itself, before styles or the React module can run.
-		await page.addInitScript(() => {
-			document.addEventListener(
-				"load",
-				(event) => {
-					const script = event.target;
-					if (
-						script instanceof HTMLScriptElement &&
-						script.getAttribute("src") === "/appearance.js"
-					) {
-						const root = document.documentElement;
-						if (
-							!script.type &&
-							!script.async &&
-							!script.defer &&
-							!document.querySelector('link[rel="stylesheet"]')
-						) {
-							root.dataset.startup = `${root.dataset.theme} ${root.dataset.textSize}`;
-						}
-					}
-				},
-				true,
+	// The first frame comes from the shell cache, so this test needs the service worker that the
+	// browser tests block by default.
+	test.describe(`with the service worker in ${language}`, () => {
+		test.use({ serviceWorkers: "allow" });
+
+		test(`first frame uses saved appearance on reload and offline in ${language}`, async ({
+			page,
+			context,
+			installation: _installation,
+		}) => {
+			await setUiLanguage(page, language);
+			await page.goto(settings);
+			await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+			expect(
+				await page.evaluate(async () =>
+					(await caches.open("my-network-shell-v3")).match("/appearance.js").then(Boolean),
+				),
+			).toBe(true);
+			await page.evaluate(() =>
+				localStorage.setItem(
+					"my-network.appearance",
+					JSON.stringify({ theme: "dark", textSize: "extra-large" }),
+				),
 			);
+			await holdFrames(page);
+			// Observe the parser-blocking script itself, before styles or the React module can run.
+			await page.addInitScript(() => {
+				document.addEventListener(
+					"load",
+					(event) => {
+						const script = event.target;
+						if (
+							script instanceof HTMLScriptElement &&
+							script.getAttribute("src") === "/appearance.js"
+						) {
+							const root = document.documentElement;
+							if (
+								!script.type &&
+								!script.async &&
+								!script.defer &&
+								!document.querySelector('link[rel="stylesheet"]')
+							) {
+								root.dataset.startup = `${root.dataset.theme} ${root.dataset.textSize}`;
+							}
+						}
+					},
+					true,
+				);
+			});
+			for (const offline of [false, true]) {
+				await context.setOffline(offline);
+				await page.reload();
+				await expect(page.locator("html")).toHaveAttribute("data-startup", "dark extra-large");
+				await checkAppearance(page, "dark", "extra-large");
+			}
 		});
-		for (const offline of [false, true]) {
-			await context.setOffline(offline);
-			await page.reload();
-			await expect(page.locator("html")).toHaveAttribute("data-startup", "dark extra-large");
-			await checkAppearance(page, "dark", "extra-large");
-		}
 	});
 
 	test(`blocked storage keeps appearance until reload in ${language}`, async ({
