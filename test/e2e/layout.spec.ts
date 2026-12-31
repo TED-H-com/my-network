@@ -29,7 +29,8 @@ test("overview, directory, wall, capture, editor and admin share page gutters", 
 			.first()
 			.waitFor({ state: "detached" });
 		const bounds = await page
-			.locator("main > :visible")
+			// An empty live region can have a 1px screen-reader box before the directory.
+			.locator("main > :visible:not([role=status]:empty)")
 			.first()
 			.evaluate((content) => {
 				const { left, right } = content.getBoundingClientRect();

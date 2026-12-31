@@ -26,6 +26,7 @@ import {
 } from "../../ui/index.ts";
 import { Alert } from "../../ui/recoveryFocus.tsx";
 import { LimitButton, TextLimitScope } from "../../ui/textLimits.tsx";
+import { ContactMoves } from "./ContactMove.tsx";
 import { Contacts, FollowFields, Pair, RoleFields, useRowRemovalFocus } from "./Fields.tsx";
 import { changedFields, editorChecks, MAX_ROLES, newRole, snapshot, updateRole } from "./model.ts";
 import { NamePartsNotice } from "./NameParts.tsx";
@@ -373,8 +374,10 @@ function PersonFields({ edit, change, changeRole }: FieldProps & Pick<PersonEdit
 	return (
 		<>
 			<NameFields edit={edit} change={change} />
-			<EditorRoles roles={edit.identities} change={change} changeRole={changeRole} />
-			<PersonalContacts rows={edit.contacts} change={change} />
+			<ContactMoves edit={edit} change={change}>
+				<EditorRoles roles={edit.identities} change={change} changeRole={changeRole} />
+				<PersonalContacts rows={edit.contacts} change={change} />
+			</ContactMoves>
 			<EditorTags tags={edit.tags} change={change} />
 			<Card className="grid gap-3">
 				<TextArea

@@ -267,6 +267,8 @@ function QuestionSearch({ search }: { search: OverviewSearch }) {
 				label={t("overview.ask")}
 				rows={2}
 				maxLength={MAX_QUESTION_LENGTH}
+				lengthUnit="utf16"
+				trimForLimit
 				value={question}
 				onValueChange={ask}
 			/>

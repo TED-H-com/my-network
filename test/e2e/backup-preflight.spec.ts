@@ -18,6 +18,10 @@ for (const language of LANGUAGES) {
 			name: en ? "Include pictures" : "包含圖片",
 			exact: true,
 		});
+		const warning = page.getByText(en ? "archive itself is unencrypted" : "ZIP 本身未加密");
+		await expect(warning).toBeVisible();
+		await expect(warning).toContainText(en ? "Google credentials" : "Google 憑證");
+		await expect(warning).toContainText(en ? "LINE channel secret" : "LINE 頻道密鑰");
 		const requests: string[] = [];
 		page.on("request", (request) => {
 			const { pathname, search } = new URL(request.url());

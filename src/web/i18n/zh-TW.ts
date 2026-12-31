@@ -78,6 +78,8 @@ export const zhTW = {
 		viewSaved: "查看儲存結果",
 		textTooLong: "已輸入 {length} 個字元，最多 {max} 個字元。",
 		searchTooLong: "暫停搜尋。已輸入 {length} 個字元，最多 {max} 個字元。",
+		textTooLongUtf16: "已輸入 {length} 字，最多 {max} 字。「𠮷」等字在這裡算兩字。",
+		searchTooLongUtf16: "暫停搜尋。已輸入 {length} 字，最多 {max} 字。「𠮷」等字在這裡算兩字。",
 		searchPlaceholder: "搜尋姓名、組織、職稱或標籤…",
 		emptyTitle: "尚無資料",
 		errorTitle: "無法載入資料",

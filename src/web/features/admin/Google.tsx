@@ -392,7 +392,10 @@ export function Google() {
 						)}
 						<p>{t("admin.googleStopped", { count: state.stopped })}</p>
 						{state.conflicts > 0 && !state.accountMismatch && (
-							<Link href="/review?kind=google" className="text-brand-700 underline">
+							<Link
+								href="/review?kind=google"
+								className="inline-flex min-h-11 items-center text-brand-700 underline"
+							>
 								{t("admin.googleConflicts", { count: state.conflicts })}
 							</Link>
 						)}

@@ -9,6 +9,7 @@ import {
 	PERSON_LIMITS,
 	type PersonEdit,
 	personEditSchema,
+	ROLE_LIMITS,
 	type TitleEdit,
 } from "../../../shared/edit.ts";
 import type {
@@ -20,6 +21,7 @@ import type {
 	Tag,
 } from "../../../shared/model.ts";
 import { splitExtension } from "../../../shared/phone.ts";
+import { isTaxId } from "../../../shared/tax-id.ts";
 import { parseUrl } from "../../../shared/url.ts";
 import { PHONE_KINDS, type UiLanguage } from "../../../shared/vocab.ts";
 import { formatDate, type TranslateFn } from "../../i18n/index.tsx";
@@ -91,6 +93,42 @@ export function replaceAt<T>(values: T[], index: number, value: T | null) {
 	return values.flatMap((previous, i) =>
 		i === index ? (value === null ? [] : [value]) : [previous],
 	);
+}
+
+// A row object identifies even an unsaved detail whose ID is still null.
+// Build the replacement arrays only for the destination the owner chooses.
+export function contactMove(
+	edit: Pick<PersonEdit, "contacts" | "identities">,
+	row: ContactEdit,
+	role: IdentityEdit | null,
+) {
+	const target = role?.contacts ?? edit.contacts;
+	if (target.includes(row)) return null;
+	if (target.length >= (role ? ROLE_LIMITS : PERSON_LIMITS).contacts) return "people.moveFull";
+	for (const other of target) {
+		if (other.kind !== row.kind) continue;
+		if (isTaxId(row) && isTaxId(other)) return "people.moveTaxId";
+		if (
+			other.value.trim() === row.value.trim() &&
+			other.valueLatin.trim() === row.valueLatin.trim() &&
+			other.extension.trim() === row.extension.trim()
+		)
+			return "people.moveDuplicate";
+		if (row.isPrimary && other.isPrimary) return "people.movePrimary";
+	}
+	return () => {
+		const replace = (list: ContactEdit[]) => {
+			if (list === target) return [...list, row];
+			return list.includes(row) ? list.filter((entry) => entry !== row) : list;
+		};
+		return {
+			contacts: replace(edit.contacts),
+			identities: edit.identities.map((item) => {
+				const contacts = replace(item.contacts);
+				return contacts === item.contacts ? item : { ...item, contacts };
+			}),
+		};
+	};
 }
 
 export function updateRole(roles: IdentityEdit[], index: number, value: IdentityEdit | null) {

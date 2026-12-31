@@ -113,7 +113,7 @@ it("links only the overlong script to its count for a name or address", () => {
 		const html = renderToStaticMarkup(
 			createElement(BilingualField, {
 				id: "pair",
-				value: bilingual("字🪪", "ab🪪"),
+				value: bilingual("名字🪪", "abc🪪"),
 				onChange: vi.fn(),
 				multiline,
 				maxLength: 3,

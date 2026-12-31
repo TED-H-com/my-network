@@ -140,8 +140,8 @@ export const copy = {
 		"Reimport My Network CSV or one owner vCard 4.0 per person as new contacts to keep bilingual names, readings, nicknames, roles, title order, contact details and their history, tag categories, notes and follow-ups. Both formats keep each detail with its person or role. CSV omits photos. To move the installation with source cards and all photos, use a ZIP backup with pictures.",
 	),
 	optionalInputs: pair(
-		"你也可以匯入名片快手的 ZIP 或 JSON 備份檔，或把名片照片傳給自己的 LINE 官方帳號，存成草稿。LINE 預設關閉，目前只用本機模擬器測試過。",
-		"You can also import a backup from 名片快手 (ZIP or JSON). To create drafts from photos, you can send them to your LINE Official Account. LINE is off by default and has been tested only with a local emulator.",
+		"也可匯入名片快手的 ZIP 或 JSON 備份檔。預覽 CSV、vCard、Google 或名片快手資料時，可只看需要你決定的項目，依序核對候選人和相符原因。命令列匯入 CSV 或 vCard 時，--roles 會列出各身分。預設會略過檔案中每組重複資料的所有項目，包括第一筆。你也可透過 LINE 傳送照片建立草稿。LINE 預設關閉，目前只用本機模擬器測試過。",
+		"You can also import a 名片快手 backup (ZIP or JSON). In CSV, vCard, Google or 名片快手 previews, show only rows needing a decision and compare ranked matches and their reasons. For CSV or vCard imports, the CLI shows roles with --roles and by default skips every row in a duplicate group in the file, including the first. You can send photos through LINE to create drafts. LINE is off by default and has been tested only with a local emulator.",
 	),
 	inputsReference: pair("匯入步驟與 LINE 設定", "Import steps and LINE setup"),
 	inputsPath: pair(
@@ -245,8 +245,8 @@ export const why = [
 	[
 		pair("中文和英文只能選一種？", "Chinese or English?"),
 		pair(
-			"姓名、組織、部門、職稱與地址都能並列原文與拉丁字母。搜尋與重複聯絡人比對都能辨認繁簡寫法，原文保持不變。",
-			"Keep both scripts for names, organizations, departments, titles and addresses. Search and duplicate checks match Traditional and Simplified Chinese without changing the original text.",
+			"姓名、組織、部門、職稱與地址都能並列原文與拉丁字母。姓和名可分開填寫。搜尋與重複聯絡人比對都能辨認繁簡寫法，原文保持不變。",
+			"Keep both scripts for names, organizations, departments, titles and addresses. Enter family and given names separately if you know them. Search and duplicate checks match Traditional and Simplified Chinese without changing the original text.",
 		),
 	],
 	[
@@ -290,36 +290,36 @@ export const captions = {
 	cards: [
 		pair("名片牆", "Card wall"),
 		pair(
-			"拍攝或上傳正反面，自動裁切後仍保留原圖。",
-			"Capture both sides and keep the originals alongside automatic crops.",
+			"搜尋名片與草稿，依狀態篩選，再逐張查看。命令列也可用 mynetwork cards。",
+			"Search cards and drafts, filter by status and step through the results. The CLI also offers mynetwork cards.",
 		),
 	],
 	draft: [
 		pair("名片草稿", "Draft"),
 		pair(
-			"核對名片草稿，沒把握的欄位會標示待確認。",
-			"Check a draft against the card. Uncertain fields are marked for review.",
+			"核對標示待確認的欄位。若稍後才收到辨識結果，可選擇要填入的空白欄位。",
+			"Check uncertain fields against the card. If a reading arrives late, choose which blank fields to fill.",
 		),
 	],
 	person: [
 		pair("三個身分", "Three roles"),
 		pair(
-			"同一個人有三個身分，分別保存聯絡方式與歷任職稱。",
-			"One person with three roles, each with its own contacts and title history.",
+			"同一個人有三個身分，分別保存聯絡方式與歷任職稱。也可從名片連結介紹人。",
+			"One person with three roles, each with its own contacts and title history. You can also link an introducer from a card.",
 		),
 	],
 	"digital-card": [
 		pair("數位名片", "Digital card"),
 		pair(
-			"選擇版型與文字，為一個身分製作附 vCard QR code 的名片。",
-			"Choose a template and script for a role’s digital card with a vCard QR code.",
+			"從已確認的名片選擇身分，複製或分享公開版 vCard，也可單獨下載 QR code。",
+			"Choose a role from a confirmed card. Copy or share the public vCard or download the QR code alone.",
 		),
 	],
 	people: [
 		pair("聯絡人", "Contacts"),
 		pair(
-			"桌機上並排查看聯絡人清單與選取的聯絡人。",
-			"Browse the list and selected contact side by side on desktop.",
+			"先看最近新增的聯絡人。依姓名排序時，可用「跳到」前往各組。",
+			"See recently added contacts first. Sort by name to jump between groups.",
 		),
 	],
 	review: [
@@ -343,8 +343,8 @@ export const captions = {
 	settings: [
 		pair("設定", "Settings"),
 		pair(
-			"選擇 AI 名片辨識服務，或自己輸入資料。",
-			"Choose an AI card reader or enter details yourself.",
+			"選擇 AI 名片辨識服務，或自己輸入資料。各瀏覽器可分別調整深淺色與文字大小。",
+			"Choose an AI card reader or enter details yourself. Adjust theme and text size per browser.",
 		),
 	],
 } as const satisfies Record<Screen, readonly [Label, Label]>;
@@ -365,17 +365,31 @@ export const privacy = [
 		),
 	],
 	[
+		pair("手動檢查版本", "Manual version check"),
+		pair(
+			"「設定 → 關於」會顯示伺服器版本。只有在這裡或命令列要求檢查時，才會向 api.github.com 查詢最新版本。GitHub 會看到伺服器的 IP 位址，請求不含聯絡人、帳號、設定或目前版本。",
+			"Settings → About shows the server version. Only a check from About or the CLI asks api.github.com for the latest release. GitHub sees the server’s IP address. The request includes no contacts, account, settings or installed version.",
+		),
+	],
+	[
 		pair("資料夾與備份", "Data folder and backups"),
 		pair(
-			"安裝程式預設使用 ~/my-network-data，容器內為 /data，其他情況為 ./data。請妥善保管加密 AI 金鑰與 Google 憑證的 master.key。ZIP 備份不含此金鑰、通行密語、登入工作階段、Google 匯入預覽或私人日曆連結。備份含 API 權杖雜湊值，還原舊備份後請撤銷不用的權杖。",
-			"The installer uses ~/my-network-data, the container uses /data and the default otherwise is ./data. Keep master.key for encrypted AI and Google credentials. The ZIP excludes this key, the passphrase, sessions, Google import previews and private calendar link. It includes API token hashes. Revoke unused tokens after restoring an older backup.",
+			"安裝程式預設使用 ~/my-network-data，容器內為 /data，其他情況為 ./data。ZIP 檔本身未加密，請妥善保管。請另存用來加密 AI 金鑰、Google 憑證與 LINE 頻道密鑰的 master.key。ZIP 備份不含此金鑰、通行密語、登入工作階段、Google 匯入預覽或私人日曆連結。備份含 API 權杖雜湊值，還原舊備份後請撤銷不用的權杖。",
+			"The installer uses ~/my-network-data, the container uses /data and the default otherwise is ./data. Keep the ZIP private. The archive itself is unencrypted. Save master.key separately to decrypt AI keys, Google credentials and the LINE channel secret. The ZIP excludes this key, the passphrase, sessions, Google import previews and private calendar link. It includes API token hashes. Revoke unused tokens after restoring an older backup.",
+		),
+	],
+	[
+		pair("每月備份", "Monthly backups"),
+		pair(
+			"預設關閉。在「設定 → 儲存空間」選擇是否包含照片，並確認保留規則。伺服器依安裝時區保留最近三個通過檢查的月份，以及最新一份含照片且沒有缺漏的備份，合計最多四份。若有照片缺漏，畫面會顯示缺少的張數。損壞的檔案另行保留，當月備份損壞時會重新備份。手動取代當月已驗證的備份前會先詢問。可下載或刪除備份。",
+			"Off by default. In Settings → Storage, choose whether to include photos and accept the retention rule. The server uses the installation time zone and keeps the latest three verified months and the newest complete copy with photos, up to four backups in all. You can see how many photos are missing from an incomplete copy. It sets damaged files aside and remakes a damaged current month’s copy. Back up now asks before replacing a verified copy. Download or delete backups here.",
 		),
 	],
 	[
 		pair("照片", "Photos"),
 		pair(
-			"名片每面保存轉正後的原圖、透視校正後的裁切圖與縮圖。找不到輪廓時，裁切圖為整張照片。名片與人臉照片都會移除 GPS 等中繼資料。相同圖片只存一份。",
-			"Each side keeps an upright original, a perspective-corrected crop and a thumbnail. The crop is the whole photo if no outline is found. Card and face photos lose metadata including GPS. Identical pictures are stored once.",
+			"名片每面保存轉正後的原圖、透視校正後的裁切圖與縮圖。找不到輪廓時，裁切圖為整張照片。可以重設輪廓、復原上次調整，或預覽加強對比與銳利度的影像而不存檔。名片與人臉照片都會移除 GPS 等中繼資料。相同圖片只存一份。",
+			"Each side keeps an upright original, a perspective-corrected crop and a thumbnail. The crop is the whole photo if no outline is found. Reset the outline or undo its last change. Enhanced view adjusts contrast and sharpness without saving a new image. Card and face photos lose metadata including GPS. Identical pictures are stored once.",
 		),
 	],
 	[
@@ -393,10 +407,17 @@ export const privacy = [
 		),
 	],
 	[
+		pair("LINE 照片與登入", "LINE photos and sign-in"),
+		pair(
+			"開啟後，把照片傳給自己的 LINE 官方帳號就能建立名片草稿，並依平常的設定進行 AI 辨識。個人圖文選單可在瀏覽器或 LINE 內開啟。選用 LINE 登入時，只有登出狀態下的入口頁會向 LINE 載入程式。連結完成前，在相同頻道和 LIFF 應用程式以同一帳號再次登入，會取代舊請求，重新計算 10 分鐘。",
+			"When enabled, photos sent to your LINE Official Account become drafts under your usual AI reading settings. A personal rich menu can open the app in a browser or inside LINE. With LINE sign-in enabled, only the signed-out entry page loads LINE’s script. Signing in again with the same account, channel and LIFF app replaces any pending link request and restarts its ten minutes.",
+		),
+	],
+	[
 		pair("與 Google 聯絡人同步", "Sync with Google Contacts"),
 		pair(
-			"可傳送所有使用中的聯絡人，或只傳送符合任一所選標籤的人。內容包含備註與標籤，不含照片或名片掃描檔。使用中的聯絡人若已連結且未停止傳送，接收時會比對同步欄位。Google 端的變更若與本機資料仍有差異，就會列入「待確認」。Google 中原有的聯絡人可先預覽再匯入，可能重複的項目預設略過。每天自動同步預設關閉，開啟後會先接收再傳送。雙方修改有衝突時，請到「待確認」選擇「傳送我的版本」、「保留 Google 的版本」或「稍後決定」。傳送時會記錄寫入的變更，以及雙方已改成相同內容的項目。只在 Google 修改的內容會保留到下次接收時比對。同步期間無法復原聯絡人或身分合併，也無法永久刪除聯絡人。永久刪除後，若其他聯絡人在 Google 的副本可能含有已刪除者的資料，系統會自動停止傳送，並顯示人數。可到「設定 → Google 聯絡人」查看原因。此時選擇「恢復傳送」，下次傳送會新增一筆 Google 聯絡人。舊資料會保留到你自行在 Google 刪除為止。",
-			"Send all active contacts or those with any selected tag. Google receives notes and labels. Photos and scans stay out of the transfer. For active linked contacts still syncing, Review shows changes to synced Google fields that still differ from local values. Preview existing Google contacts before importing them. Possible duplicates start as Skip. Daily sync is off by default. When enabled, it receives before sending. If edits conflict, open Review and choose Send mine, Keep Google’s or Decide later. A send records changes it writes and edits that already match. Independent Google edits stay in Google for the next receive. During sync you cannot undo contact or role merges or permanently delete contacts. Permanent deletion automatically stops sending other contacts whose Google copies may hold the deleted person’s details. The notice shows how many. Check Settings → Google Contacts for the reason. In this case, Send again creates a new Google contact on the next send. The old copy stays until you delete it in Google Contacts.",
+			"可傳送所有使用中的聯絡人，或只傳送符合任一所選標籤的人。內容包含備註與標籤，不含照片或名片掃描檔。使用中的聯絡人若已連結且未停止傳送，接收時會比對同步欄位。Google 端的變更若與本機資料仍有差異，就會列入「待確認」。Google 中原有的聯絡人可先預覽再匯入，可能重複的項目預設略過。沒有可匯入的聯絡人時會顯示檢查時間，若匯入中斷則顯示已儲存的人數。每天自動同步預設關閉，開啟後會先接收再傳送。雙方修改有衝突時，請到「待確認」選擇「傳送我的版本」、「保留 Google 的版本」或「稍後決定」。傳送時會記錄寫入的變更，以及雙方已改成相同內容的項目。傳送時會保留只在 Google 修改的內容，並請你到「待確認」查看。同步期間無法復原聯絡人或身分合併，也無法永久刪除聯絡人。永久刪除後，若其他聯絡人在 Google 的副本可能含有已刪除者的資料，系統會自動停止傳送，並顯示人數。可到「設定 → Google 聯絡人」查看原因。此時選擇「恢復傳送」，下次傳送會新增一筆 Google 聯絡人。舊資料會保留到你自行在 Google 刪除為止。",
+			"Send all active contacts or those with any selected tag. Google receives notes and labels. Photos and scans stay out of the transfer. For active linked contacts still syncing, Review shows changes to synced Google fields that still differ from local values. Preview existing Google contacts before importing them. Possible duplicates start as Skip. An empty preview shows the check time. A stopped import shows how many contacts were saved. Daily sync is off by default. When enabled, it receives before sending. If edits conflict, open Review and choose Send mine, Keep Google’s or Decide later. A send records changes it writes and edits that already match. Sending preserves independent Google edits and asks you to check them in Review. During sync you cannot undo contact or role merges or permanently delete contacts. Permanent deletion automatically stops sending other contacts whose Google copies may hold the deleted person’s details. The notice shows how many. Check Settings → Google Contacts for the reason. In this case, Send again creates a new Google contact on the next send. The old copy stays until you delete it in Google Contacts.",
 		),
 	],
 	[
@@ -407,10 +428,31 @@ export const privacy = [
 		),
 	],
 	[
+		pair("QR code 與重新辨識", "QR codes and new readings"),
+		pair(
+			"純文字 QR code 超過約 500 字時，仍會顯示全文，但本機填寫草稿與 AI 辨識都會整段略過解碼文字。照片仍會送出，vCard 與網址不受此限。可選 1–6 張名片比對新舊辨識結果，每張計一次，結果保留 24 小時。只會套用你選擇的差異。",
+			"For plain-text QR codes with more than about 500 characters, the full text stays visible. Local draft filling and AI readings omit that decoded text. Photos still go to the provider. This limit excludes vCards and URLs. Compare new readings for 1–6 cards at one reading each. Results last 24 hours. Choose which differences to apply.",
+		),
+	],
+	[
+		pair("自備草稿與公開背景資料", "Supplied drafts and public research"),
+		pair(
+			"上傳照片時若附上完整草稿，首次 AI 辨識須由擁有者提出。之後修改照片可能會再次觸發辨識。即使未經辨識，確認後仍可要求標籤建議或查詢公開背景。查詢預設關閉，須另外同意。Claude 或 OpenAI 會收到聯絡人姓名及第一個身分的組織與現任職稱。最多 12 筆結果，每筆須有 1–5 個可核對的 HTTPS 來源。超過上限則整份不採用。只將你採用的結果和連結加入備註，移除後可自行複製回去。",
+			"With a supplied draft, only the owner can request the first AI image reading. Later picture changes can trigger another reading. After confirmation you can request tags or public research even without a reading. Research is off by default and requires separate consent. Claude or OpenAI receives the name and the first role’s organization and current titles. Up to 12 findings are allowed with 1–5 matching HTTPS sources each. Exceeding a limit rejects the whole answer. Only accepted findings and links go into notes. You can copy them again after removal.",
+		),
+	],
+	[
+		pair("追蹤信與署名", "Follow-up letters and signatures"),
+		pair(
+			"選擇見面場合才會在信中提及。「我的人脈」不寄信也不儲存信件。按下「複製內容」或「用郵件 App 開啟」時，即使操作失敗，伺服器仍可能存下署名。最近五筆署名可由唯讀權杖讀取。無法讀取舊紀錄時會暫停儲存，請在編輯信件時確認「清除署名紀錄」。追蹤信的 AI 用字建議預設關閉，每次確認後只送出目前的主旨、內容與信件語言，包含寫在文字裡的個人資料。",
+			"Letters mention a meeting only if you select one. My Network never sends or saves the letter. Copy message or Open in mail app can save a signature even if the action fails. Read tokens can see the five latest signatures. Unreadable history blocks new saves until you confirm Clear saved signatures in the editor. AI wording is off by default. Each confirmed request sends only the current subject, message and language, including any personal details in the text.",
+		),
+	],
+	[
 		pair("一句話搜尋與標籤建議", "Search and suggested tags"),
 		pair(
-			"只有在你要求時，一句話搜尋與已儲存聯絡人的標籤建議才會呼叫 AI。一句話搜尋會送出問題、標籤名稱、回覆語言、今天的日期，以及本週與上週、本月與上月、今年與去年的日期範圍，不會附上聯絡人紀錄。你可以自訂標籤名稱，分類可選產業、職能、地區、專長、關係或自訂。AI 只建議前四類，會送出這幾類中你已在用和這個人已有的標籤，以及這個人的組織、部門、職稱、地址與其他印刷文字。建議標籤時會排除姓名、電話、電子郵件與備註欄位。問題、標籤與其他文字仍可能含有個人資料。",
-			"Plain-language search and tag suggestions for saved contacts call AI only when you request them. Search sends your question, tag names, the reply language, today’s date and date ranges for the current and previous week, month and year. It does not attach contact records. Name your tags and choose industry, function, region, expertise, relationship or custom. AI suggests only the first four categories. It receives those tags from your collection and the person’s record, plus organizations, departments, titles, addresses and other printed text. Suggestions omit name, phone, email and notes fields. Questions, tags and other text can still contain personal information.",
+			"只有在你要求時，一句話搜尋與已儲存聯絡人的標籤建議才會呼叫 AI。一句話搜尋會送出問題、最多 200 個標籤名稱、回覆語言、今天的日期，以及本週與上週、本月與上月、今年與去年的日期範圍，不會附上聯絡人紀錄。你可以自訂標籤名稱，分類可選產業、職能、地區、專長、關係或自訂。AI 只建議前四類，會送出這幾類中你已在用和這個人已有的標籤，以及這個人的組織、部門、職稱、地址與其他印刷文字。建議標籤時不附上姓名、電話、電子郵件與備註欄位，也會略過標示為「尚未用 AI 辨識」的名片上的其他印刷文字。問題、標籤與其他文字仍可能含有個人資料。",
+			"Plain-language search and tag suggestions for saved contacts call AI only when you request them. Search sends your question, up to 200 tag names, the reply language, today’s date and date ranges for the current and previous week, month and year. It does not attach contact records. Name your tags and choose industry, function, region, expertise, relationship or custom. AI suggests only the first four categories. It receives those tags from your collection and the person’s record, plus organizations, departments, titles, addresses and other printed text. Suggestions omit name, phone, email and notes fields, and skip other printed text from cards marked Not read by AI. Questions, tags and other text can still contain personal information.",
 		),
 	],
 	[
@@ -457,8 +499,8 @@ export const formats = [
 	[
 		pair("Google 聯絡人 CSV", "Google Contacts CSV"),
 		pair(
-			"Google 欄位名稱、中英文姓名、組織、職稱與原樣地址。",
-			"Google headers, both scripts for name, organization and title, and verbatim addresses.",
+			"保留中英文姓名、組織、職稱與原樣地址。未拆分的姓名會整筆放入 First Name，Last Name 留白。",
+			"Both scripts for name, organization and title, and verbatim addresses. Unsplit names go in First Name with Last Name blank.",
 		),
 		pair("匯入 Google 聯絡人", "Google Contacts import"),
 	],
@@ -568,8 +610,8 @@ export const tools = [
 		"create_contact",
 		"write",
 		pair(
-			"另外新增一位聯絡人並回傳可能重複者，不會建立待確認問題",
-			"Create a separate contact and return possible duplicates without opening a Review question",
+			"另建聯絡人，可分填中英文姓與名。回傳可能重複者，不建立待確認問題",
+			"Create a contact with optional bilingual family and given names. Return possible duplicates without opening a Review question",
 		),
 	],
 ] as const;

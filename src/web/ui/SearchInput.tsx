@@ -10,10 +10,11 @@ import {
 } from "react";
 import { useT } from "../i18n/index.tsx";
 import { TextField } from "./TextField.tsx";
-import { textLimit } from "./textLimits.tsx";
+import { type TextLimitOptions, textLimit } from "./textLimits.tsx";
 
 export interface SearchInputProps
-	extends Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "value" | "defaultValue"> {
+	extends Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "value" | "defaultValue">,
+		TextLimitOptions {
 	readonly value?: string | undefined;
 	readonly defaultValue?: string | undefined;
 	readonly onValueChange?: ((value: string) => void) | undefined;
@@ -35,6 +36,8 @@ export function SearchInput({
 	className,
 	onKeyDown,
 	maxLength,
+	lengthUnit,
+	trimForLimit = true,
 	onCompositionStart,
 	onCompositionEnd,
 	...rest
@@ -48,7 +51,8 @@ export function SearchInput({
 	const [internalValue, setInternalValue] = useState(defaultValue);
 	const currentValue = isControlled ? value : internalValue;
 	const [composing, setComposing] = useState(false);
-	const paused = composing || !!textLimit(currentValue.length, maxLength, composing);
+	const limits = { maxLength, lengthUnit, trimForLimit };
+	const paused = composing || !!textLimit(currentValue, limits, composing);
 
 	const onSearchRef = useRef(onSearch);
 	onSearchRef.current = onSearch;
@@ -118,7 +122,7 @@ export function SearchInput({
 			type="search"
 			value={currentValue}
 			disabled={disabled}
-			maxLength={maxLength}
+			{...limits}
 			placeholder={resolvedPlaceholder}
 			aria-label={resolvedAriaLabel}
 			onValueChange={(next) => updateValue(next)}

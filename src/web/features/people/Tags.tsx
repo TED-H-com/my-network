@@ -122,6 +122,7 @@ function TagPicker({
 								label={t("people.tagName")}
 								error={name && invalid && t("people.tagText")}
 								maxLength={60}
+								trimForLimit
 								required
 								value={name}
 								onValueChange={setName}

@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 /** Compare whole lines, preserving the original note and the spelling of new lines. */
 export function appendNoteLines(note: string, text: string, limit: number, heading = "") {
 	const lines = /\r\n?|\n/;
@@ -10,6 +12,7 @@ export function appendNoteLines(note: string, text: string, limit: number, headi
 	});
 	if (!added.length) return { note, changed: false, overLimit: false };
 	const next = [note, heading, ...added].filter(Boolean).join("\n");
-	if (next.length > limit) return { note, changed: false, overLimit: true };
+	if (next.length > limit && z.util.codePointLength(next) > limit)
+		return { note, changed: false, overLimit: true };
 	return { note: next, changed: true, overLimit: false };
 }

@@ -183,6 +183,8 @@ export function Tokens() {
 							ref={nameInput}
 							label={t("admin.tokenName")}
 							maxLength={80}
+							lengthUnit="utf16"
+							trimForLimit
 							value={name}
 							onValueChange={setName}
 							error={name && !name.trim() && t("common.required")}

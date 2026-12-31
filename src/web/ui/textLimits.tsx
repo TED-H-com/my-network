@@ -11,6 +11,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { z } from "zod";
 import { useT } from "../i18n/index.tsx";
 import { Button, type ButtonProps } from "./Button.tsx";
 
@@ -58,23 +59,36 @@ export function LimitButton(props: ButtonProps) {
 	);
 }
 
-export function textLimit(length: number, max: number | undefined, composing: boolean) {
-	return !composing && max !== undefined && length > max ? { length, max } : null;
+export interface TextLimitOptions {
+	maxLength?: number | undefined;
+	/** Zod string maxima count code points. Some endpoints also check String.length. */
+	readonly lengthUnit?: "codePoint" | "utf16" | undefined;
+	/** Measure the schema's trimmed value without changing the control or its callbacks. */
+	readonly trimForLimit?: boolean | undefined;
 }
 
-interface TextProps<T extends Field> {
+export function textLimit(
+	value: string,
+	{ maxLength: max, lengthUnit, trimForLimit }: TextLimitOptions,
+	composing: boolean,
+) {
+	if (composing || max === undefined || value.length <= max) return null;
+	const text = trimForLimit ? value.trim() : value;
+	const length = lengthUnit === "utf16" ? text.length : z.util.codePointLength(text);
+	return length > max ? { length, max } : null;
+}
+
+interface TextProps<T extends Field> extends TextLimitOptions {
 	ref?: Ref<T> | undefined;
 	value?: string | number | readonly string[] | undefined;
 	defaultValue?: string | number | readonly string[] | undefined;
-	maxLength?: number | undefined;
-	trimForLimit?: boolean | undefined;
 	onValueChange?: ((value: string) => void) | undefined;
 	onChange?: ((event: ChangeEvent<T>) => void) | undefined;
 	onCompositionStart?: ((event: CompositionEvent<T>) => void) | undefined;
 	onCompositionEnd?: ((event: CompositionEvent<T>) => void) | undefined;
 }
 
-/** Count UTF-16 units as the server does. Keep provisional IME text out of form validation. */
+/** Keep provisional IME text out of form validation. */
 export function useTextLimit<T extends Field>(props: TextProps<T>, search = false) {
 	const t = useT();
 	const register = useContext(RegisterField);
@@ -83,9 +97,16 @@ export function useTextLimit<T extends Field>(props: TextProps<T>, search = fals
 	const [typed, setTyped] = useState(String(props.defaultValue ?? ""));
 	const [composition, setComposition] = useState<string | null>(null);
 	const value = composition ?? props.value ?? typed;
-	const measured = props.trimForLimit ? String(value).trim() : String(value);
-	const over = textLimit(measured.length, props.maxLength, composition !== null);
-	const message = over && t(search ? "common.searchTooLong" : "common.textTooLong", over);
+	const over = textLimit(String(value), props, composition !== null);
+	const key =
+		props.lengthUnit === "utf16"
+			? search
+				? "common.searchTooLongUtf16"
+				: "common.textTooLongUtf16"
+			: search
+				? "common.searchTooLong"
+				: "common.textTooLong";
+	const message = over && t(key, over);
 	useLayoutEffect(() => {
 		ref.current?.setCustomValidity(message ?? "");
 	}, [message]);

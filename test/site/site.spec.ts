@@ -78,6 +78,11 @@ for (const language of ["zh-TW", "en"]) {
 		);
 		const paragraph = page.locator("#exports p").filter({ has: inputs });
 		await expect(paragraph).toContainText("名片快手");
+		await expect(page.locator("#exports dt").filter({ hasText: "search_cards" })).toBeVisible();
+		const privacy = page.locator("#privacy");
+		await expect(privacy).toContainText(zh ? "ZIP 檔本身未加密" : "archive itself is unencrypted");
+		await expect(privacy).toContainText(zh ? "清除署名紀錄" : "Clear saved signatures");
+		await expect(privacy).toContainText(zh ? "超過約 500 字" : "more than about 500 characters");
 		await expect(paragraph).toContainText(
 			zh
 				? "LINE 預設關閉，目前只用本機模擬器測試過"

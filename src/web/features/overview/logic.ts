@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
 	type DuplicateScan,
+	MAX_QUESTION_LENGTH,
 	type OrganizationSave,
 	organizationSaveSchema,
 } from "../../../shared/api.ts";
@@ -169,7 +170,14 @@ export function byCategory<T extends { category: TagCategory }>(items: T[]) {
 
 const recent = z.discriminatedUnion("mode", [
 	z.object({ mode: z.literal("q"), text: z.string().trim().min(1).max(200) }),
-	z.object({ mode: z.literal("ask"), text: z.string().trim().min(1).max(500) }),
+	z.object({
+		mode: z.literal("ask"),
+		text: z
+			.string()
+			.trim()
+			.min(1)
+			.refine((text) => text.length <= MAX_QUESTION_LENGTH),
+	}),
 ]);
 export type Recent = z.infer<typeof recent>;
 export function parseRecent(raw: string | null): Recent[] {
