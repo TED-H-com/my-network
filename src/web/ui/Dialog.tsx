@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { type ReactNode, useId, useRef } from "react";
+import { type ReactNode, type Ref, useId, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../i18n/index.tsx";
 import { cx } from "./helpers.tsx";
@@ -12,6 +12,7 @@ export interface DialogProps {
 	readonly open: boolean;
 	readonly onClose: () => void;
 	readonly title: ReactNode;
+	readonly titleRef?: Ref<HTMLHeadingElement> | undefined;
 	readonly description?: ReactNode | undefined;
 	readonly children?: ReactNode | undefined;
 	readonly footer?: ReactNode | undefined;
@@ -30,6 +31,7 @@ export function Dialog({
 	open,
 	onClose,
 	title,
+	titleRef,
 	description,
 	children,
 	footer,
@@ -75,6 +77,7 @@ export function Dialog({
 			>
 				<ModalBody
 					titleId={titleId}
+					titleRef={titleRef}
 					descId={descId}
 					title={title}
 					description={description}
@@ -97,13 +100,14 @@ export function Dialog({
 // Keep the close control and footer reachable even when a name fills several screens.
 export function ModalBody({
 	titleId,
+	titleRef,
 	descId,
 	title,
 	description,
 	children,
 	onClose,
 	sheet = false,
-}: Pick<DialogProps, "title" | "description" | "children"> & {
+}: Pick<DialogProps, "title" | "titleRef" | "description" | "children"> & {
 	titleId: string;
 	descId: string;
 	onClose: (() => void) | undefined;
@@ -121,6 +125,8 @@ export function ModalBody({
 			>
 				<h2
 					id={titleId}
+					ref={titleRef}
+					tabIndex={titleRef ? -1 : undefined}
 					className="m-0 max-h-[20dvh] min-w-0 flex-1 overflow-auto pt-1 text-lg font-semibold leading-snug wrap-anywhere text-ink-primary"
 				>
 					{title}

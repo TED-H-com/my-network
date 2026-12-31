@@ -22,6 +22,7 @@ import {
 	blobUrl,
 	type FaceSettings,
 	faceSettingsInputSchema,
+	followupWordingSchema,
 	type Preferences,
 	preferencesInputSchema,
 	type Settings as SettingsData,
@@ -35,6 +36,7 @@ import { usePageHeader } from "../../app/PageHeader.tsx";
 import { admin } from "../../data/admin.ts";
 import { errorText, storedErrorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
+import { resumeEnabled, setResume } from "../../data/place.ts";
 import { researchApi, researchSettings } from "../../data/research.ts";
 import { formatDate, languageOptions, toHtmlLang, useLanguage, useT } from "../../i18n/index.tsx";
 import { hasOpenDialog } from "../../ui/focus.ts";
@@ -111,6 +113,7 @@ function Region() {
 }
 
 function Appearance() {
+	const [resume, changeResume] = useState(resumeEnabled);
 	const t = useT();
 	const toast = useToast();
 	// The head script validates both values. Keep the document as the page-lifetime
@@ -158,6 +161,18 @@ function Appearance() {
 					{ value: "extra-large", label: t("admin.appearanceOptions.extraLarge") },
 				]}
 				onChange={(textSize) => apply({ ...value, textSize })}
+			/>
+			<Switch
+				checked={resume === true}
+				disabled={resume === null}
+				label={t("admin.appearanceOptions.resume")}
+				ariaLabel={t("admin.appearanceOptions.resume")}
+				description={
+					resume === null
+						? t("admin.appearanceOptions.blocked")
+						: t("admin.appearanceOptions.remember")
+				}
+				onCheckedChange={(checked) => changeResume(setResume(checked))}
 			/>
 		</>
 	);
@@ -287,8 +302,11 @@ function AI() {
 	return (
 		<>
 			<Loaded query={settings}>
-				{({ ai, aiModels }) => (
-					<Provider view={ai} models={aiModels} reload={() => void settings.refetch()} />
+				{({ ai, aiModels, followupWording }) => (
+					<>
+						<Provider view={ai} models={aiModels} reload={() => void settings.refetch()} />
+						<WordingSetting saved={followupWording} />
+					</>
 				)}
 			</Loaded>
 			<div className="grid gap-2 border-t border-hairline pt-4">
@@ -300,6 +318,45 @@ function AI() {
 			<Loaded query={consent}>{({ research }) => <ResearchForm research={research} />}</Loaded>
 			<UsagePanel />
 		</>
+	);
+}
+
+function WordingSetting({ saved }: { saved: SettingsData["followupWording"] }) {
+	const t = useT();
+	const editor = useSettingEditor({
+		section: "followupWording",
+		snapshot: saved,
+		fields: saved,
+		reason: "wording_changed",
+		schema: followupWordingSchema,
+		send: admin.followupWording,
+		refresh: "settings",
+	});
+	const label = t("admin.wording");
+	return (
+		<fieldset aria-label={label} className="grid min-w-0 gap-3 border-t border-hairline pt-4">
+			{editor.notice}
+			<Switch
+				label={label}
+				ariaLabel={label}
+				checked={editor.value.enabled}
+				disabled={editor.isPending}
+				description={
+					<>
+						{t("admin.wordingData")}{" "}
+						{editor.hint("enabled", t(saved.enabled ? "admin.on" : "admin.off"))}
+					</>
+				}
+				onCheckedChange={(enabled) => editor.change({ enabled })}
+			/>
+			<Failure error={editor.error} />
+			{editor.dirty && (
+				<SettingButtons
+					editor={editor}
+					onSave={() => editor.submit({ ...editor.value, base: saved })}
+				/>
+			)}
+		</fieldset>
 	);
 }
 

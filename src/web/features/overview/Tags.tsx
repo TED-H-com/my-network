@@ -7,6 +7,7 @@ import { hasMatchableText } from "../../../shared/bilingual.ts";
 import type { Tag, TagWithCount } from "../../../shared/model.ts";
 import { TAG_CATEGORIES } from "../../../shared/vocab.ts";
 import { usePageHeader } from "../../app/PageHeader.tsx";
+import { useListPlace } from "../../app/ResumePlace.tsx";
 import { storedErrorText } from "../../data/errors.ts";
 import { queryKeys } from "../../data/keys.ts";
 import { overviewApi, useChange, useDashboard, useTagSave } from "../../data/overview.ts";
@@ -347,6 +348,7 @@ export default function Tags() {
 	const t = useT();
 	usePageHeader({ title: t("nav.tags") });
 	const query = useQuery({ queryKey: queryKeys.tags, queryFn: overviewApi.tags });
+	useListPlace(query);
 	const tags = query.data?.items ?? [];
 	// Keep disappeared tags mounted for recovery. Only a new or still-existing tag
 	// occupies the editor, so opening another one never discards a stranded draft.
@@ -388,6 +390,7 @@ export default function Tags() {
 							{group.items.map((item) => (
 								<div
 									key={item.id}
+									data-place-id={item.id}
 									ref={item.id === focusId ? showTag : undefined}
 									aria-current={item.id === focusId ? "true" : undefined}
 									className="aria-[current=true]:bg-surface-tint"

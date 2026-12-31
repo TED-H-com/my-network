@@ -1,14 +1,22 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { CreditCard, Plus, ScanText } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useRouter } from "wouter";
-import { blobUrl, CARD_FILTERS, type CardSummary, type CardsQuery } from "../../shared/api.ts";
-import { isEmptyBilingual } from "../../shared/bilingual.ts";
+import {
+	blobUrl,
+	CARD_FILTERS,
+	type CardSummary,
+	type CardsQuery,
+	MAX_COMPARE_CARDS,
+} from "../../shared/api.ts";
+import { isEmptyBilingual, joinBilingual } from "../../shared/bilingual.ts";
 import { usePageHeader } from "../app/PageHeader.tsx";
+import { useListPlace } from "../app/ResumePlace.tsx";
 import { cardsApi } from "../data/cards.ts";
 import { errorText } from "../data/errors.ts";
 import { queryKeys } from "../data/keys.ts";
 import { useSubmission } from "../data/submission.ts";
+import { comparisonError } from "../features/cards/comparisonModel.ts";
 import { cardStatus, wallCardUrl, wallFilters, wallUrl } from "../features/cards/model.ts";
 import {
 	ManualNote,
@@ -19,6 +27,7 @@ import {
 } from "../features/cards/shared.tsx";
 import { UploadBridge, UploadStatus } from "../features/cards/Uploads.tsx";
 import { formatDate, useLanguage, useT } from "../i18n/index.tsx";
+import { useFocusOnChange } from "../ui/focus.ts";
 import {
 	Badge,
 	BilingualText,
@@ -104,12 +113,32 @@ function ReadWaiting() {
 	);
 }
 
-function Tile({ card, filter, q }: { card: CardSummary; filter: CardsQuery["status"]; q: string }) {
+interface Choice {
+	ids: string[] | null;
+	pending: boolean;
+	select: (ids: string[]) => void;
+}
+
+function Tile({
+	card,
+	filter,
+	q,
+	choice,
+}: {
+	card: CardSummary;
+	filter: CardsQuery["status"];
+	q: string;
+	choice: Choice;
+}) {
 	const t = useT();
 	const { language } = useLanguage();
 	const front = card.images.find((image) => image.side === "front");
 	const sha = front?.thumbSha ?? front?.croppedSha ?? front?.originalSha;
 	const status = cardStatus(card);
+	const { ids, pending, select } = choice;
+	const unavailable =
+		status === "archived" ? t("cards.compare.archived") : !front ? t("cards.compare.noFront") : "";
+	const checked = ids?.includes(card.id) ?? false;
 	const tone = {
 		failed: "danger",
 		draft: "warning",
@@ -119,9 +148,9 @@ function Tile({ card, filter, q }: { card: CardSummary; filter: CardsQuery["stat
 		archived: "neutral",
 	} as const;
 	return (
-		<li className="min-w-0">
+		<li data-place-id={card.id} className="min-w-0 flex flex-col">
 			<Link
-				className="flex flex-col h-full rounded-2xl border border-hairline overflow-hidden hover:border-brand-500 wrap-anywhere"
+				className="flex flex-col flex-1 rounded-2xl border border-hairline overflow-hidden hover:border-brand-500 wrap-anywhere"
 				href={wallCardUrl(card.id, filter, q)}
 			>
 				{sha ? (
@@ -153,6 +182,18 @@ function Tile({ card, filter, q }: { card: CardSummary; filter: CardsQuery["stat
 					</div>
 				</div>
 			</Link>
+			{ids && (
+				<Checkbox
+					className="wrap-anywhere"
+					checked={checked}
+					disabled={pending || !!unavailable || (!checked && ids.length >= MAX_COMPARE_CARDS)}
+					label={t("cards.compare.pick", { name: joinBilingual(card.name) || t("cards.unnamed") })}
+					description={unavailable}
+					onCheckedChange={(add) =>
+						select(add ? [...ids, card.id] : ids.filter((id) => id !== card.id))
+					}
+				/>
+			)}
 		</li>
 	);
 }
@@ -168,6 +209,14 @@ export function CardWall() {
 	useEffect(() => {
 		setText((current) => (current.trim() === q ? current : q));
 	}, [q]);
+	const [ids, setIds] = useState<string[] | null>(null);
+	const refusal = useRef<HTMLParagraphElement>(null);
+	const compare = useSubmission({ mutationFn: cardsApi.compare });
+	useFocusOnChange(compare.error, () => refusal.current);
+	const select = (next: string[] | null) => {
+		compare.reset();
+		setIds(next);
+	};
 	usePageHeader({ title: t("nav.cards") });
 	const cards = useInfiniteQuery({
 		queryKey: [...queryKeys.cards, { status, q }],
@@ -176,6 +225,7 @@ export function CardWall() {
 		initialPageParam: null as string | null,
 		getNextPageParam: (page) => page.nextCursor,
 	});
+	useListPlace(cards, cards.data?.pages.length);
 	const items = cards.data?.pages.flatMap((page) => page.items);
 	return (
 		<div className="grid gap-4">
@@ -202,6 +252,45 @@ export function CardWall() {
 				}}
 			/>
 			<ReadWaiting />
+			<div className="flex flex-wrap items-center gap-3">
+				<Button
+					variant="secondary"
+					aria-pressed={!!ids}
+					disabled={compare.isPending}
+					onClick={() => select(ids ? null : [])}
+				>
+					{t("cards.compare.mode")}
+				</Button>
+				{ids && (
+					<>
+						<p role="status">
+							{t("cards.compare.count", { count: ids.length, max: MAX_COMPARE_CARDS })}
+							{ids.length >= MAX_COMPARE_CARDS && (
+								<span className="block">
+									{t("cards.compare.limit", { max: MAX_COMPARE_CARDS })}
+								</span>
+							)}
+						</p>
+						<p>{t("cards.compare.cost")}</p>
+						<Button
+							loading={compare.isPending}
+							disabled={!online || !ids.length}
+							onClick={() =>
+								compare.mutate(ids, {
+									onSuccess: ({ comparisonId }) => go(`/cards/compare/${comparisonId}`),
+								})
+							}
+						>
+							{t("cards.compare.start")}
+						</Button>
+					</>
+				)}
+				{compare.error && (
+					<p className="w-full text-danger-700" role="alert" ref={refusal} tabIndex={-1}>
+						{comparisonError(t, compare.error, language)}
+					</p>
+				)}
+			</div>
 			<QueryError query={cards} />
 			{cards.isPending && (
 				<div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -229,7 +318,13 @@ export function CardWall() {
 			)}
 			<ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
 				{items?.map((card) => (
-					<Tile key={card.id} card={card} filter={status} q={q} />
+					<Tile
+						key={card.id}
+						card={card}
+						filter={status}
+						q={q}
+						choice={{ ids, pending: compare.isPending, select }}
+					/>
 				))}
 			</ul>
 			<LoadMore

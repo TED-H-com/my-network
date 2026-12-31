@@ -27,7 +27,15 @@ export function useSettingEditor<
 	send,
 	refresh,
 }: {
-	section: "ai" | "face" | "preferences" | "options" | "line" | "scheduledBackups" | "research";
+	section:
+		| "ai"
+		| "followupWording"
+		| "face"
+		| "preferences"
+		| "options"
+		| "line"
+		| "scheduledBackups"
+		| "research";
 	snapshot: Result;
 	fields: Fields;
 	reason: string;
