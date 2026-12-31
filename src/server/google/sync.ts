@@ -171,11 +171,20 @@ async function updateLink(
 
 type Update = Linked & Parameters<Api["update"]>[0][number];
 
-async function writeUpdates({ db }: AppContext, api: Api, ready: Update[]) {
+async function writeUpdates({ db }: AppContext, api: Api, ready: Update[], review?: ContactReview) {
 	// A lost response can still mean Google stored the whole request.
 	// Record the group before dispatch and never roll it back.
 	await writeTransaction(db, async (tx) => {
-		await currentGoogleLease()?.verify(tx);
+		// Reconciling labels can await Google after the owner confirmed the question.
+		if (review) {
+			await verifyReview(tx, review);
+			const live = await tx
+				.selectFrom("google_link")
+				.selectAll()
+				.where("person_id", "=", review.person.id)
+				.executeTakeFirst();
+			if (!isDeepStrictEqual(live, review.link)) throw review.stale;
+		} else await currentGoogleLease()?.verify(tx);
 		const members = await linkedGroups(
 			tx,
 			ready.map(({ link }) => link.resource_name),
@@ -686,31 +695,47 @@ async function insertCreatedLinks(
 	);
 }
 
-async function createBatch(
-	ctx: AppContext,
-	api: Api,
-	items: Mapped[],
-	groups: ManagedGroups,
-	result: GoogleResult,
-	linkEmail: string,
-	signal: AbortSignal,
-	attempt: SendAttempt,
-) {
+async function createBatch(state: SendState, planned: Mapped[], groups: ManagedGroups) {
+	const {
+		ctx,
+		api,
+		result,
+		linkEmail,
+		run: { signal },
+		attempt,
+	} = state;
 	const at = ctx.now().toISOString();
 	await api.authenticate();
-	const requests = items.map((item) => projection(item, groups));
 	// Google has no idempotency key for creates. If the process dies after Google commits,
 	// a resumed or daily job must not automatically repeat a batch whose outcome is unknown.
 	let dispatched = new Map<string, string[]>();
+	let items: Mapped[] = [];
+	let requests: ReturnType<typeof projection>[] = [];
 	const staged = await writeRun(ctx, linkEmail, async (tx) => {
 		await currentGoogleLease()?.verify(tx);
-		dispatched = await mergedGroups(
-			tx,
-			items.map((item) => item.id),
-		);
+		// Labels may have taken a round trip. Check the selection, link and edit
+		// version together, then use the same order for requests and replies.
+		const { tagIds } = await readSetting(tx, "googleOptions");
+		const current = await selectedPeople(tx, tagIds)
+			.select("updated_at")
+			.where(
+				"id",
+				"in",
+				planned.map((item) => item.id),
+			)
+			.where("id", "not in", tx.selectFrom("google_link").select("person_id"))
+			.execute();
+		const versions = new Map(current.map((row) => [row.id, row.updated_at]));
+		items = planned.filter((item) => versions.get(item.id) === item.updatedAt);
+		const ids = items.map((item) => item.id);
+		state.sending = new Set(ids);
+		result.skipped += planned.length - items.length;
+		requests = items.map((item) => projection(item, groups));
+		dispatched = await mergedGroups(tx, ids);
 		return { linkEmail, last: result, pending: items.length };
 	});
 	if (!staged) return null;
+	if (!items.length) return result;
 	const dispatch = { dispatched: false };
 	let created: Awaited<ReturnType<Api["create"]>>;
 	let failure: GoogleResult | undefined;
@@ -769,18 +794,17 @@ async function createBatch(
 	}
 }
 
-async function selectedIds(ctx: AppContext) {
-	const { tagIds } = await readSetting(ctx.db, "googleOptions");
-	let q = ctx.db.selectFrom("person").select("id").where("status", "=", "active");
+function selectedPeople(db: Db, tagIds: string[] | null) {
+	let q = db.selectFrom("person").select("id").where("status", "=", "active");
 	if (tagIds) {
-		if (!tagIds.length) return [];
+		if (!tagIds.length) return q.where((eb) => eb.or([]));
 		q = q.where(
 			"id",
 			"in",
-			ctx.db.selectFrom("person_tag").select("person_id").where("tag_id", "in", tagIds),
+			db.selectFrom("person_tag").select("person_id").where("tag_id", "in", tagIds),
 		);
 	}
-	return (await q.orderBy("id").execute()).map((p) => p.id);
+	return q;
 }
 
 export function emptyResult(ctx: AppContext, run: JobRun): GoogleResult {
@@ -900,7 +924,7 @@ async function sendUpdates(state: SendState, update: Linked[], groups: ManagedGr
 
 // A change of account returns immediately, without writing the old account's final progress.
 async function sendBatches(state: SendState) {
-	const { ctx, run, ids, api, attempt, linkEmail } = state;
+	const { ctx, ids, linkEmail } = state;
 	const batches = chunk(ids, batchSize);
 	for (const part of batches) {
 		if (await sendCancelled(state)) break;
@@ -909,16 +933,7 @@ async function sendBatches(state: SendState) {
 		if (create.length) {
 			if (await sendCancelled(state)) break;
 			state.sending = new Set(create.map((p) => p.id));
-			const saved = await createBatch(
-				ctx,
-				api,
-				create,
-				groups,
-				state.result,
-				linkEmail,
-				run.signal,
-				attempt,
-			);
+			const saved = await createBatch(state, create, groups);
 			if (!saved) return { ...state.result, cancelled: true };
 			state.sending.clear();
 			const failed = saved.failed > state.result.failed;
@@ -964,7 +979,8 @@ export async function runSend(ctx: AppContext, run: JobRun, attempt: SendAttempt
 	if (account.run.pending)
 		throw new AppError("conflict", "Check Google Contacts before repeating an interrupted create.");
 	const result = emptyResult(ctx, run);
-	const ids = await selectedIds(ctx);
+	const { tagIds } = await readSetting(ctx.db, "googleOptions");
+	const ids = (await selectedPeople(ctx.db, tagIds).orderBy("id").execute()).map((p) => p.id);
 	await prepareMergedLinks(ctx, run.signal);
 	const extras = await mergedLinks(ctx.db);
 	// The first send binds an unowned account. Compare the raw owner read at preflight.
@@ -1312,7 +1328,7 @@ async function sendReviewChanges(review: ContactReview, remote: Remote) {
 		remote,
 		fields,
 	};
-	const updated = (await writeUpdates(ctx, api, [item]))?.[0];
+	const updated = (await writeUpdates(ctx, api, [item], review))?.[0];
 	if (updated?.resourceName === link.resource_name) return { saved: updated, plan };
 
 	review.copies = await readLinkedContacts(ctx.db, api, [link.resource_name]);

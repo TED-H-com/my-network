@@ -365,6 +365,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 只有配對問題可傳 `personIds`。省略時會套用到目前的配對。若省略此欄位的合併請求與另一個請求同時合併同一對聯絡人且選擇保留同一人，可能回傳已保留的聯絡人，不會另發 `mergeId`。
 
 回答 `google_update` 時，請傳送問題的 `etag`、`hash` 和 `decision`（`take_google`、`keep_mine` 或 `later`）。
+`send_mine` 和 `keep_mine` 在核對標籤後、傳送更新前，會再次確認聯絡人、連結和待確認項目。若有變更，會回傳 409 `conflict`，不會傳送這次更新。請重新載入「待確認」。
 
 永久刪除聯絡人時，若其他連結可能含有該聯絡人的資料，系統會清除這些連結的同步紀錄並停止傳送。這也包含合併期間曾傳送、之後又復原合併的連結。沒有資料來源人員清單的連結也會停止傳送。系統會關閉這些連結尚待確認的聯絡人問題。Google 中原本的聯絡人和資料維持原狀。
 同步紀錄已清除時，恢復傳送會直接回傳 `new`，不會讀取 Google。確認後會移除本機連結，下次傳送時會在 Google 新增一筆聯絡人。若不再需要原本的聯絡人，可到 Google 聯絡人自行刪除。
@@ -593,6 +594,8 @@ GET 會在開始下載 ZIP 前，依圖片記錄的大小和清單的最大可�
 - PUT `options` 傳 `tagIds`、布林值 `daily` 和 [`base`](#設定)。`tagIds` 填 `null` 可選取所有使用中的聯絡人，或傳 1–500 個 UUIDv7 標籤 ID，選取符合任一標籤的使用中聯絡人。比對 `base` 時忽略標籤順序及重複值。
 - POST `import/preview`、`receive` 和 `send` 不需本文。這三者和 `import/apply` 都回傳 202 及 `id`、`created`。請用 `import/jobs/:id` 輪詢匯入結果。
 - 先 GET `import/preview`，再 POST `import/apply`，傳 `previewId` 和 JSON 陣列格式的 [`decisions`](#匯入)。作業會檢查項次，合併對象須為預覽中的候選人。若收到 409 且原因為 `google_import_stale`，請重新預覽。
+- 切換帳戶後，`status` 不會在 `lastReceive.unlinked` 和 `lastReceive.fullReadAt` 回傳原帳戶的預覽筆數與日期。
+- 新增前，`send` 會將資料有變更、已封存、已合併、不再符合傳送範圍或已連結的聯絡人計入 `last.skipped`。只有剩下要新增的聯絡人才計入 `pending`。整批都略過時，不會送出新增請求。
 - 新增作業中斷後，`send` 可能回傳 409。請先在 Google 聯絡人檢查是否重複，再加上 `?retry=confirmed` 確認重試。
 - `send-again` 傳 `{personId, resourceName, preview?, expected?}`。先傳 `preview: true`，再省略 `preview` 並把回傳的 `outcome`（`resume`、`create` 或 `new`）填入 `expected`。
 - 連結已變更或結果與 `expected` 不符時回傳 409。`cancel` 不需本文（204）。

@@ -375,6 +375,7 @@ The server follows merges before checking both IDs, including for questions from
 Only pair answers accept `personIds`. Omit it to use the current pair. If a merge without this guard races another merge of the same pair into the same contact, it can return that contact without a new `mergeId`.
 
 For `google_update`, send the question’s `etag`, `hash` and a `decision` of `take_google`, `keep_mine` or `later`.
+Before a contact update, `send_mine` and `keep_mine` recheck the person, link and question after checking labels. A change returns 409 `conflict` without sending the update. Reload Review.
 
 Permanent deletion clears the sync record and stops sending for each surviving link that may contain the deleted person’s details. This includes links sent while merged, even after undo. A link without a contributor list is also stopped. Open contact questions for that link close. Google keeps the original contact and its details.
 For a cleared record, Send again returns `new` without reading Google. Confirmation removes the local link. The next send creates a new Google contact. Delete the old contact in Google Contacts if you no longer need it.
@@ -605,6 +606,8 @@ picture or manifest limit returns 413 `payload_too_large`.
 - PUT `options` takes `tagIds`, boolean `daily` and [`base`](#settings). Set `tagIds` to `null` for all active contacts or pass 1–500 UUIDv7 tag IDs for active contacts with any listed tag. The `base` comparison ignores tag order and duplicates.
 - POST `import/preview`, `receive` and `send` need no body. Like `import/apply`, they return 202 with `id` and `created`. Poll `import/jobs/:id` for import results.
 - GET `import/preview` then POST `import/apply` with `previewId` and [`decisions`](#import) as a JSON array. The job checks positions and requires a preview candidate for each merge. On 409 with reason `google_import_stale`, preview again.
+- When the account changes, `status` omits the previous account’s preview count and date from `lastReceive.unlinked` and `lastReceive.fullReadAt`.
+- Before creating contacts, `send` counts changed, inactive, unselected or already linked people in `last.skipped`. Only remaining creates count toward `pending`. An empty batch sends no create request.
 - Interrupted creates can block `send` with 409. Check Google Contacts for duplicates before explicitly retrying with `?retry=confirmed`.
 - `send-again` takes `{personId, resourceName, preview?, expected?}`. Set `preview: true`, then omit `preview` and send the returned `outcome` (`resume`, `create`, or `new`) as `expected`.
 - A stale link or mismatched `expected` gives 409. `cancel` needs no body (204).

@@ -88,8 +88,7 @@ export async function googleStatus(
 	const sameAccount = !run.importRead || run.importRead.email === email;
 	const emptyAt = run.importRead?.emptyAt;
 	// A preview can also have supplied the read count shown under Last receive.
-	if (!sameAccount && emptyAt && run.lastReceive?.fullReadAt === emptyAt)
-		delete run.lastReceive.fullReadAt;
+	if (!sameAccount && run.lastReceive) delete run.lastReceive.fullReadAt;
 	// Older versions reported a per-receive count with no full-read timestamp.
 	if (run.lastReceive && !run.lastReceive.fullReadAt) delete run.lastReceive.unlinked;
 	return {

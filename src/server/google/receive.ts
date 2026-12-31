@@ -329,6 +329,12 @@ export async function runReceive(ctx: AppContext, run: JobRun, attempt: ReceiveA
 	const saved = await writeRun(ctx, attempt.linkEmail, async (tx, state) => {
 		await currentGoogleLease()?.verify(tx);
 		if (state.syncToken !== expected) throw googleBusy();
+		// A preview can precede the first successful receive, without binding the account.
+		if (state.importRead && state.importRead.email !== linkEmail) {
+			delete state.importRead;
+			delete state.unlinkedRead;
+			delete state.lastReceive;
+		}
 		if (!page || !groups || result.cancelled)
 			return { ...state, lastReceive: retainFullRead(result, state.lastReceive) };
 		if (page.full) result.unlinked = 0;

@@ -125,6 +125,30 @@ for (const language of LANGUAGES) {
 		await expect(empty).toHaveCount(0);
 	});
 
+	test(`${language} hides the previous account's preview count under Last receive`, async ({
+		page,
+		installation,
+	}) => {
+		await connect(page);
+		const { control } = installation.mock;
+		control.enqueue({}, { hold: "read" });
+		await button(page, zh ? "立即接收" : "Receive now").press("Enter");
+		await cancel(page, installation, "/v1/people/me/connections");
+		await expect(page.getByText(zh ? "已取消接收" : "Receive cancelled")).toBeVisible();
+		control.google.edit("people/fern", { names: [{ familyName: "Fern" }] });
+		await button(page, preview).press("Enter");
+		const count = page.getByText(
+			zh
+				? /上次完整讀取（.+）時，Google 中有 1 筆/
+				: /Unlinked Google contacts at the last full read on .+ · 1/,
+		);
+		await expect(count).toBeVisible();
+		await switchAccount(page, installation, "other@example.test");
+		await expect(count).toHaveCount(0);
+		await expect(page.getByRole("link", { name: ready })).toHaveCount(0);
+		await expectNoHorizontalOverflow(page);
+	});
+
 	test(`${language} clears preview feedback when the connected Google account changes`, async ({
 		page,
 		installation,

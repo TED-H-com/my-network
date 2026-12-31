@@ -762,15 +762,27 @@ it("keeps the stopped link when an unrelated import is merged into its person", 
 	await expectErased(b);
 });
 
-it("keeps an already stopped extra out of merge review", async () => {
-	const { a } = await reset();
+it("keeps a reset extra out of deletion review through a later merge, receive and undo", async () => {
+	const { control } = fixture();
+	const { a, b, name } = await reset();
+	const remote = structuredClone(control.google.contacts.get(name));
 	const keeper = await add();
 	await send();
 	const original = await link(a);
 	await merge(keeper, a);
+	const start = control.requests.length;
+	await send();
+	expect(await open(keeper)).toEqual([]);
+	await receive();
 	await send();
 	expect(await open(keeper)).toEqual([]);
 	expect(await link(a)).toEqual(original);
+	await expectErased(b);
+	await undo(a);
+	await stopped(a);
+	await expectErased(b);
+	expect(control.requests.slice(start).filter((r) => r.method === "DELETE")).toEqual([]);
+	expect(control.google.contacts.get(name)).toEqual(remote);
 });
 it("does not send a stopped link to the look-beyond lookup on another person's rename", async () => {
 	const { control } = fixture();
