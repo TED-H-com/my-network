@@ -38,7 +38,7 @@ import {
 	queueSend,
 } from "./jobs.ts";
 import { exclusiveGoogle } from "./lease.ts";
-import { linkIdentity, readBaseline } from "./mapping.ts";
+import { linkIdentity, readAgreement, readBaseline } from "./mapping.ts";
 import { refreshGoogle } from "./oauth.ts";
 import { batchSize } from "./people.ts";
 
@@ -322,6 +322,15 @@ it("keeps an unrecognized work label even if Google also gives a localized label
 	await unchangedSends();
 });
 
+async function moveFirstToSecondRole() {
+	await editImported((edit) => {
+		const point = edit.contacts.shift();
+		const role = edit.identities[1];
+		expect.assert(point && role);
+		role.contacts.push(point);
+	});
+}
+
 it("keeps shared work details linked and sends an owner move to the second role once", async () => {
 	const { ctx, connect, control } = fixture();
 	await connect();
@@ -358,12 +367,7 @@ it("keeps shared work details linked and sends an owner move to the second role 
 	expect(writes()).toHaveLength(0);
 	await compareUnchanged();
 	expect((await googleStatus(ctx)).conflicts).toBe(0);
-	await editImported((edit) => {
-		const point = edit.contacts.shift();
-		const role = edit.identities[1];
-		expect.assert(point && role);
-		role.contacts.push(point);
-	});
+	await moveFirstToSecondRole();
 	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
 	expect(writes()).toMatchObject([{ path: "/v1/people:batchUpdateContacts" }]);
 	expect(control.google.contacts.get(name)).toMatchObject({
@@ -375,6 +379,136 @@ it("keeps shared work details linked and sends an owner move to the second role 
 	expect(await job("/preview")).toMatchObject({ count: 0 });
 	expect(await send()).toMatchObject({ unchanged: 1 });
 	expect(writes()).toHaveLength(1);
+});
+
+async function takeUpdate() {
+	const { ctx } = fixture();
+	expect(await receive()).toMatchObject({ changed: 1 });
+	const row = await ctx.db
+		.selectFrom("review_item")
+		.selectAll()
+		.where("status", "=", "open")
+		.executeTakeFirstOrThrow();
+	expect(row.kind).toBe("google_update");
+	const { etag, hash, received } = reviewPayload(row, "google_update");
+	await answerReviewItem(
+		ctx,
+		row.id,
+		{ action: "google_update", decision: "take_google", etag, hash },
+		"owner",
+	);
+	return received;
+}
+
+it("sends a shared work email move once after taking a sibling deletion", async () => {
+	const { ctx, connect, control } = fixture();
+	await connect();
+	const name = "people/lark";
+	const home = { type: "home", value: "home@example.test" };
+	const work = { type: "work", value: "lark@example.test" };
+	const organizations = [{ name: "Quill" }, { name: "Fable" }];
+	const phoneNumbers = [{ type: "workFax", value: "+1 202 555 0143,42" }];
+	control.google.edit(name, {
+		names: [{ givenName: "Lark" }],
+		organizations,
+		emailAddresses: [home, work],
+		phoneNumbers,
+		memberships,
+	});
+	const { previewId, contacts } = await preview();
+	expect(contacts[0]?.sharedWork).toBe(true);
+	const report = await apply(previewId, [create(1)]);
+	const saved = await getPerson(ctx.db, report.created[0]?.personId ?? "");
+	const [removed, kept] = saved.contacts;
+	expect.assert(removed && kept);
+	control.google.edit(name, { emailAddresses: [work] });
+	expect(await takeUpdate()).toMatchObject({
+		before: { emails: { removed: [home] } },
+		manual: [],
+		destinations: [],
+	});
+	const baseline = (await links())[0]?.baseline_json;
+	expect(baseline).not.toContain(home.value);
+	expect(baseline).not.toContain(removed.id);
+	expect.soft(readBaseline(baseline).emailAddresses).toMatchObject({
+		contactIds: [kept.id],
+		sharedWorkIds: [kept.id],
+		carried: { 0: work },
+		mine: [{ type: "公司", value: work.value }],
+	});
+	await moveFirstToSecondRole();
+	expect.soft(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	const sent = control.google.contacts.get(name);
+	expect(sent).toMatchObject({
+		emailAddresses: [{ ...work, type: "公司" }],
+		organizations,
+		phoneNumbers,
+		memberships,
+	});
+	expect(JSON.stringify(sent)).not.toContain(home.value);
+	await compareUnchanged();
+	expect(await send()).toMatchObject({ unchanged: 1, updated: 0, conflicts: 0 });
+	expect(updates()).toHaveLength(1);
+});
+
+it("keeps untouched phone types in Google order after taking a work addition and relabel", async () => {
+	const { ctx, connect, control } = fixture();
+	await connect();
+	await writeSetting(ctx.db, ctx.now().toISOString(), "preferences", {
+		...(await readSetting(ctx.db, "preferences")),
+		language: "en",
+	});
+	const name = "people/finch";
+	const fax = { type: "workFax", value: "+1 202 555 0143,42" };
+	const other = { type: "workMobile", value: "+1 202 555 0144" };
+	const custom = { type: "Studio", value: "+1 202 555 0145" };
+	const replaced = { type: "work", value: "+1 202 555 0146" };
+	const removed = { type: "work", value: "+1 202 555 0147" };
+	control.google.edit(name, {
+		names: [{ givenName: "Finch" }],
+		organizations: [{ name: "Quill" }, { name: "Fable" }],
+		phoneNumbers: [fax, other, custom, replaced, removed],
+		memberships,
+	});
+	const report = await apply((await preview()).previewId, [create(1)]);
+	const id = report.created[0]?.personId ?? "";
+	const [faxPoint, mobile, studio, relabeled, gone] = (await getPerson(ctx.db, id)).contacts;
+	expect.assert(faxPoint && mobile && studio && relabeled && gone);
+	const added = { type: "work", value: "+1 202 555 0148" };
+	const home = { ...replaced, type: "home" };
+	control.google.edit(name, {
+		phoneNumbers: [custom, home, other, fax, added],
+		addresses: [{ streetAddress: "4 Finch Lane" }],
+	});
+	expect(await takeUpdate()).toMatchObject({
+		manual: ["addresses"],
+		destinations: [{ role: "Quill", value: added.value }],
+	});
+	const taken = await getPerson(ctx.db, id);
+	expect(taken.contacts).toMatchObject([
+		{ id: faxPoint.id, label: "Work fax", extension: "42" },
+		{ id: mobile.id, label: "Work mobile" },
+		{ id: studio.id, label: "Studio" },
+		{ id: relabeled.id, label: "Home" },
+	]);
+	const json = (await links())[0]?.baseline_json;
+	expect(json).not.toContain(removed.value);
+	expect(json).not.toContain(gone.id);
+	const phones = readAgreement("phoneNumbers", readBaseline(json).phoneNumbers);
+	expect(phones?.sharedWorkIds).toEqual([faxPoint.id, mobile.id]);
+	expect(phones?.carried).toEqual({ 1: fax, 2: other, 3: custom });
+	await moveFirstToSecondRole();
+	expect(await send()).toMatchObject({ updated: 1, conflicts: 0 });
+	expect(control.google.contacts.get(name)?.phoneNumbers).toEqual([
+		custom,
+		home,
+		other,
+		{ type: "Work fax", value: "+12025550143,42" },
+		added,
+	]);
+	await compareUnchanged();
+	expect(await send()).toMatchObject({ unchanged: 1, updated: 0, conflicts: 0 });
+	expect(updates()).toHaveLength(1);
 });
 
 it("tracks each shared work email across a merge and two separate moves", async () => {
