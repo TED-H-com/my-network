@@ -861,3 +861,31 @@ it.skipIf(!FACE_MODEL_FILES.every((f) => existsSync(join(installed, f.name))))(
 		}
 	},
 );
+
+it.each([
+	["backup_entry_count", "MAX_ENTRIES", "entries"],
+	["backup_picture_size", "MAX_BLOB", "256 MiB"],
+	["backup_manifest_size", "MAX_MANIFEST", "144 MiB"],
+	["backup_row_size", "MAX_LINE", "64 MiB"],
+])("CLI prints the writer reason %s beside its message", async (reason, bound, message) => {
+	const runtime = await createTestRuntime({}, {}, dir);
+	try {
+		await insertPhoto(runtime.ctx, { shade: 42 });
+		// Lower just one format limit in the CLI child, before the writer opens a picture.
+		const script = `
+			import { registerHooks } from "node:module";
+			registerHooks({load(url,context,next){
+				if (!url.endsWith("/backup/format.ts")) return next(url,context);
+				return {shortCircuit:true,format:"module",source:
+					'export * from "' + url + '?original"; export const ${bound} = 1;'};
+			}});
+		`;
+		const preload = `data:text/javascript,${encodeURIComponent(script)}`;
+		const refused = await cli(["backup"], { env: storageEnv(), preload }, 1);
+		expect(refused.stderr).toContain(message);
+		expect(refused.stderr).toContain(reason);
+		expect(refused.stdout).toBe("");
+	} finally {
+		await runtime.dispose();
+	}
+});

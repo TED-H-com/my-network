@@ -125,6 +125,7 @@ async function openPair(ctx: AppContext, dir: string, name: string, signal?: Abo
 			sha256: item.sha256,
 			createdAt: item.info.mtime.toISOString(),
 			hasPhotos: manifest.blobs.count > 0,
+			missingPhotos: manifest.missingBlobs.length,
 		};
 		cache.set(name, { key, backup });
 		return { file: item.file, backup };
@@ -424,7 +425,7 @@ export async function writePair(
 		includePhotos: boolean;
 		signal: AbortSignal;
 		owned: () => Promise<boolean>;
-		replacing: boolean;
+		replacing: Awaited<ReturnType<typeof pair>>;
 		checkSettings: () => Promise<void>;
 	},
 ) {
@@ -444,6 +445,16 @@ export async function writePair(
 		);
 		archive.zip.close();
 		await checkSettings();
+		const missingPhotos = archive.manifest.missingBlobs.length;
+		if (replacing?.missingPhotos === 0 && missingPhotos > 0) {
+			throw new AppError(
+				"conflict",
+				`Missing pictures: ${missingPhotos}. The existing backup was kept.`,
+				{
+					details: { reason: "scheduled_backup_incomplete", missingPhotos },
+				},
+			);
+		}
 		if (!(await owned())) throw new AppError("internal", "Backup lock expired.");
 		try {
 			if (!replacing) await keepDamaged(join(dir, name));

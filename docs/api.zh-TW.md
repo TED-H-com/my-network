@@ -559,14 +559,17 @@ GET 會在開始下載 ZIP 前，依圖片記錄的大小和清單的最大可�
 | DELETE | `/api/backup/scheduled/:name` | owner | 刪除 ZIP 及其校驗碼，回傳 204。 |
 
 - 需要擁有者登入，未登入回傳 401 `unauthorized`。使用權杖或跨網站讀取會收到 403 `forbidden`。
-- PUT 傳入 `{enabled, includePhotos, retentionAccepted, base}`。預設關閉、包含照片。開啟須明確同意每月一份，第四份通過檢查後只留最近三個月份。未傳 `retentionAccepted: true` 就開啟會收到 400 `bad_request`（`scheduled_backup_consent`）。
+- PUT 傳入 `{enabled, includePhotos, retentionAccepted, base}`。預設關閉、包含照片。開啟須明確同意每月一份，保留最近三個通過檢查的月份，若最新一份含照片且沒有缺漏的備份不在其中，會另行保留（合計最多四份）。未傳 `retentionAccepted: true` 就開啟會收到 400 `bad_request`（`scheduled_backup_consent`）。
 - 確認同意保留規則後，伺服器會比對 `base`（表單載入時的 `{enabled, includePhotos}`）與已儲存的值。若不符，這次不會儲存，回傳 409 `conflict`，`details.reason` 為 `scheduled_backups_changed`，`details.stored` 為目前儲存的值。傳入 `base: null` 可略過比對。
 - 若 `currentPeriod`（依安裝時區計算的 YYYY-MM）沒有通過檢查的備份，POST 可不帶內容或傳入 `{}`。否則先顯示月份、檔案大小及是否包含照片，確認後再傳入 `{"replace":{"period":"2026-01","sha256":"…","enabled":true,"includePhotos":false}}`。請使用畫面上該份備份完整的 64 位小寫十六進位校驗碼，以及同一次查詢取得的兩項已儲存設定。格式錯誤回傳 400 `bad_request`。未確認或確認已過期（月份、校驗碼、設定已變更或備份已刪除）回傳 409 `conflict`，`details.reason` 為 `scheduled_backup_changed`。請重新查詢狀態，必要時再請使用者確認。
 - 伺服器會比對 ZIP 檔內容與 SHA-256 校驗碼。只有通過檢查的備份才計入最近三份，並略過該月的自動備份。`damaged` 陣列列出檔案損毀或不成對的月份。本月重新備份時會另行保留損毀的檔案，同一月份可能同時出現在兩份清單。損毀的檔案無法透過這些路徑下載或刪除（404）。`hasPhotos` 表示檔案實際是否有照片，與目前設定無關。
-- 狀態包含 `enabled`、`includePhotos`、`currentPeriod`、`damaged`、`backups`（每筆有 `period, name, bytes, sha256, createdAt, hasPhotos`），以及選填的 `nextCheckAt` 和 `lastAttempt`（`at, outcome, code?, message?, reason?, removed`）。結果為 `ok` 或 `failed`，`removed` 列出已刪除的月份。還原設定不會改變檔案清單。
-- 失敗時，`code` 為 `internal`，`message` 為固定的英文訊息，`reason` 為 `no_space`（磁碟空間不足或配額用盡）、`stopped`（伺服器關閉）或 `failed`（其他錯誤，含沒有記錄原因的舊資料）。
+- 狀態包含 `enabled`、`includePhotos`、`currentPeriod`、`damaged`、`backups`（每筆有 `period, name, bytes, sha256, createdAt, hasPhotos, missingPhotos`），以及選填的 `nextCheckAt` 和 `lastAttempt`（`at, outcome, code?, message?, reason?, limit?, maxBytes?, missingPhotos?, removed`）。結果為 `ok` 或 `failed`，`removed` 列出已刪除的月份。還原設定不會改變檔案清單。
+- 每份備份的 `missingPhotos` 是備份清單列出的缺少照片檔案數。大於零就表示備份不完整，即使 `hasPhotos` 為真也一樣。刻意不含照片時為零。通過檢查但缺少照片的備份仍可下載，排程會略過該月。找回檔案後，可按「立即備份」並確認取代。
+- 若原備份沒有缺少照片，POST 會拒絕用不完整的備份取代它，保留原檔且不刪除任何備份。回傳 409 `conflict`，`details.reason` 為 `scheduled_backup_incomplete`，`details.missingPhotos` 為新備份缺少的張數。失敗的 `lastAttempt` 也會記錄相同的 `code`、`reason` 和 `missingPhotos`。
+- 寫入備份時超過上限，POST 回傳 413 `payload_too_large`。錯誤的 `details` 與失敗的 `lastAttempt` 都會記錄 `reason` 和上限，`backup_entry_count` 附 `limit`，`backup_row_size`、`backup_picture_size` 或 `backup_manifest_size` 附 `maxBytes`。該次的 `code` 為 `payload_too_large`。
+- 所有失敗紀錄的 `message` 都是固定的英文訊息。其他失敗的 `code` 為 `internal`，`reason` 為 `no_space`（磁碟空間不足或配額用盡）、`stopped`（伺服器關閉）或 `failed`（其他錯誤，含沒有記錄原因的舊資料）。
 - 自動備份失敗後，除非原因為 `stopped`，否則會等 24 小時再自動重試。`nextCheckAt` 仍表示下一次每小時檢查的時間。「立即備份」不受等待時間限制。
-- 啟動十分鐘後首次檢查，之後每小時依安裝時區檢查當月，不補做。關閉時執行會收到 409 `not_configured`（`scheduled_backup_off`）。忙碌時執行或刪除會收到 409 `conflict`（`scheduled_backup_busy`）。備份失敗回傳 500 `internal`（`scheduled_backup_failed`）。
+- 啟動十分鐘後首次檢查，之後每小時依安裝時區檢查當月，不補做。關閉時執行會收到 409 `not_configured`（`scheduled_backup_off`）。忙碌時執行或刪除會收到 409 `conflict`（`scheduled_backup_busy`）。其他備份失敗回傳 500 `internal`（`scheduled_backup_failed`）。
 - 檔名須為 `my-network-YYYY-MM.zip`。名稱不符或檔案不成對時回傳 404 `not_found`。要還原時，先下載再使用原有還原流程。
 
 ## Google 聯絡人

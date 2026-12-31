@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { type ScheduledStatus, scheduledSettings } from "../../../shared/scheduled-backups.ts";
 import { admin, scheduledUrl } from "../../data/admin.ts";
+import { errorText } from "../../data/errors.ts";
 import { formatMonth } from "../../i18n/format.ts";
 import { timestamp, useLanguage, useT } from "../../i18n/index.tsx";
 import { Button, Checkbox, Switch, useConfirm } from "../../ui/index.ts";
@@ -158,7 +159,12 @@ function Schedule({ status, refresh }: { status: ScheduledStatus; refresh: () =>
 					<p>
 						{t(last.outcome === "ok" ? "admin.scheduledOk" : "admin.scheduledFailed", {
 							when: timestamp(last.at, language),
-							reason: last.outcome === "failed" ? t(`admin.scheduledReason.${last.reason}`) : "",
+							reason:
+								last.outcome === "ok"
+									? ""
+									: last.code === "internal"
+										? t(`admin.scheduledReason.${last.reason}`)
+										: errorText(t, { code: last.code, reason: last.reason, details: last }),
 						})}
 					</p>
 				)}
@@ -200,6 +206,19 @@ function Schedule({ status, refresh }: { status: ScheduledStatus; refresh: () =>
 									>
 										SHA-256 {backup.sha256.slice(0, 12)}
 									</figure>
+									{backup.missingPhotos > 0 && (
+										<p className="max-w-prose text-warning-700">
+											<span className="block font-semibold">
+												{t(
+													backup.missingPhotos === 1
+														? "admin.scheduledMissingOne"
+														: "admin.scheduledMissing",
+													{ count: backup.missingPhotos },
+												)}
+											</span>
+											{t("admin.scheduledMissingHint")}
+										</p>
+									)}
 								</div>
 								<div className="flex flex-wrap items-center gap-2">
 									<a

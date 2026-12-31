@@ -185,6 +185,12 @@ export function errorText(
 			return t("admin.walletShape");
 		case "scheduled_backup_consent":
 			return t("admin.scheduledAccept");
+		case "scheduled_backup_incomplete":
+			if (typeof details.missingPhotos === "number")
+				return t(details.missingPhotos === 1 ? "admin.scheduledKeptOne" : "admin.scheduledKept", {
+					count: details.missingPhotos,
+				});
+			break;
 		case "scheduled_backup_changed":
 			return t("admin.scheduledChanged");
 		case "scheduled_backup_busy":

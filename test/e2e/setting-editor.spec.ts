@@ -24,10 +24,7 @@ for (const language of LANGUAGES) {
 				? page.getByRole("region", { name: t.scheduled, exact: true })
 				: page.getByRole("group", { name: t.wording });
 			await panel.getByRole("switch").press("Space");
-			if (schedule)
-				await panel
-					.getByRole("checkbox", { name: language === "en" ? /Keep one complete/ : /每個月在這台/ })
-					.check();
+			if (schedule) await panel.getByRole("checkbox", { name: t.scheduledConsent }).check();
 			await page.route(
 				`**/api/settings/${path}`,
 				(route) =>

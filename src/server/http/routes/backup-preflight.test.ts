@@ -6,6 +6,7 @@ import { createTestRuntime, type TestRuntime } from "../../../../test/helpers/ru
 import { createApiToken } from "../../auth/tokens.ts";
 import { MAX_BLOB } from "../../backup/format.ts";
 import { BACKUP_TABLES } from "../../backup/tables.ts";
+import { configureSchedule, scheduledBackups } from "../../domain/scheduled-backups.ts";
 
 // Exercise the real encoder with small limits instead of creating millions of pictures.
 const limits = vi.hoisted(() => ({ entries: Infinity, manifest: Infinity, row: Infinity }));
@@ -125,5 +126,29 @@ it.each([
 			});
 			expect(stream).not.toHaveBeenCalled();
 		}
+		if (status !== 413) return;
+		await configureSchedule(ctx, {
+			enabled: true,
+			includePhotos: true,
+			base: null,
+			retentionAccepted: true,
+		});
+		await scheduledBackups(ctx).run();
+		runtime = await runtime.reopen();
+		const expected = {
+			outcome: "failed",
+			code: "payload_too_large",
+			reason,
+			...details,
+			removed: [],
+		};
+		expect.soft((await scheduledBackups(runtime.ctx).status()).lastAttempt).toMatchObject(expected);
+		const owner = await signedInApp(runtime);
+		const manual = await owner.request("/api/settings/scheduled-backups/run", { method: "POST" });
+		expect.soft(manual.status).toBe(413);
+		expect
+			.soft(await manual.json())
+			.toMatchObject({ error: { code: "payload_too_large", details: { reason, ...details } } });
+		expect((await scheduledBackups(runtime.ctx).status()).lastAttempt).toMatchObject(expected);
 	},
 );

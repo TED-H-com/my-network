@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { scheduledFailure } from "../../src/shared/scheduled-backups.ts";
 import { bytes, formatMonth } from "../../src/web/i18n/format.ts";
 import { setUiLanguage } from "./support/a11y.ts";
 import { draftCard } from "./support/a11y-seed.ts";
@@ -10,6 +11,151 @@ import { expectNoHorizontalOverflow } from "./support/layout.ts";
 for (const language of ["en", "zh-TW"] as const) {
 	const en = language === "en";
 	const path = "/api/settings/scheduled-backups";
+	test(`explains missing photos, protects this month and accepts a repair in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		await setUiLanguage(page, language);
+		await draftCard(installation);
+		const { api, dataDir } = installation;
+		const settings = { enabled: true, includePhotos: true, base: null, retentionAccepted: true };
+		expect((await api.put(path, { data: settings })).status()).toBe(200);
+		const {
+			backups: [backup],
+		} = await (await api.post(`${path}/run`)).json();
+		const dir = join(dataDir, "backups", "scheduled");
+		const zip = join(dir, backup.name);
+		const original = await readFile(zip);
+		const folder = join(dataDir, "blobs");
+		const photos = (await readdir(folder, { recursive: true })).filter((file) =>
+			/[a-f0-9]{64}$/.test(file),
+		);
+		expect(photos.length).toBeGreaterThanOrEqual(2);
+		const first = join(folder, photos[0] ?? "");
+		const second = join(folder, photos[1] ?? "");
+		await rename(first, `${first}.absent`);
+		await page.goto("/settings?section=storage");
+		const panel = page.getByRole("region", {
+			name: en ? "Scheduled backups" : "定期備份",
+			exact: true,
+		});
+		const run = panel.getByRole("button", { name: en ? "Back up now" : "立即備份" });
+		async function replace() {
+			await run.press("Enter");
+			const reply = page.waitForResponse((r) => r.url().endsWith(`${path}/run`));
+			await page
+				.getByRole("dialog")
+				.getByRole("button", { name: en ? "Replace" : "取代", exact: true })
+				.press("Enter");
+			return (await reply).status();
+		}
+		expect(await replace()).toBe(409);
+		const kept = en ? "kept this month’s existing backup" : "已保留本月原有的備份";
+		await expect(panel.getByRole("alert")).toContainText(kept);
+		await expect(panel.getByRole("alert")).toContainText(
+			en ? "missing 1 picture" : "缺少 1 張照片",
+		);
+		expect(await readFile(zip)).toEqual(original);
+		await page.reload();
+		await expect(panel.getByRole("status")).toContainText(kept);
+		await expectNoHorizontalOverflow(page);
+		// Move the verified pair to an older month so a new partial copy can be published.
+		for (const suffix of ["", ".sha256"])
+			await rename(zip + suffix, join(dir, `my-network-2000-01.zip${suffix}`));
+		expect((await api.post(`${path}/run`)).status()).toBe(200);
+		await page.reload();
+		const rows = panel.getByRole("listitem");
+		await expect(rows).toHaveCount(2);
+		await expect(rows.first()).toContainText(en ? "1 picture missing" : "缺少 1 張照片");
+		await expect(rows.first()).toContainText(
+			en ? "missing from the photo folder" : "照片資料夾裡找不到",
+		);
+		await expect(rows.first()).toContainText(
+			en ? "keeps an older complete backup" : "較早且照片齊全的備份",
+		);
+		await expect(rows.last()).not.toContainText(en ? "missing" : "缺少");
+		await expectNoHorizontalOverflow(page);
+		await rename(second, `${second}.absent`);
+		expect(await replace()).toBe(200);
+		await expect(rows.first()).toContainText(en ? "2 pictures missing" : "缺少 2 張照片");
+		await rename(`${first}.absent`, first);
+		await rename(`${second}.absent`, second);
+		expect(await replace()).toBe(200);
+		await expect(rows.first()).not.toContainText(en ? "missing" : "缺少");
+		await expectNoHorizontalOverflow(page);
+	});
+
+	test(`shows writer bounds and distinguishes full disk and shutdown in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		await setUiLanguage(page, language);
+		const saved = await installation.api.put(path, {
+			data: { enabled: true, includePhotos: true, base: null, retentionAccepted: true },
+		});
+		const status = await saved.json();
+		const panel = page.getByRole("region", {
+			name: en ? "Scheduled backups" : "定期備份",
+			exact: true,
+		});
+		const last = panel.getByRole("status");
+		for (const [details, text] of [
+			[
+				{ reason: "backup_entry_count", limit: 2000000 },
+				en ? "2000000 ZIP entries" : "ZIP 項目超過上限 2000000",
+			],
+			[
+				{ reason: "backup_row_size", maxBytes: 67108864 },
+				en ? "record exceeds the 64 MiB" : "一筆資料超過 64 MiB",
+			],
+			[
+				{ reason: "backup_picture_size", maxBytes: 268435456 },
+				en ? "picture exceeds the 256 MiB" : "圖片超過 256 MiB",
+			],
+			[
+				{ reason: "backup_manifest_size", maxBytes: 150994944 },
+				en ? "manifest exceeds the 144 MiB" : "清單超過 144 MiB",
+			],
+			[{ reason: "no_space" }, en ? "ran out of disk space" : "磁碟空間不足"],
+			[{ reason: "stopped" }, en ? "server stopped" : "伺服器在備份完成前關閉"],
+			[
+				{ reason: "scheduled_backup_incomplete", missingPhotos: 2 },
+				en ? "missing 2 pictures" : "缺少 2 張照片",
+			],
+		] as const) {
+			const code = details.reason.startsWith("backup_")
+				? "payload_too_large"
+				: details.reason === "scheduled_backup_incomplete"
+					? "conflict"
+					: "internal";
+			const lastAttempt = {
+				at: new Date().toISOString(),
+				outcome: "failed",
+				code,
+				message: scheduledFailure,
+				removed: [],
+				...details,
+			};
+			await page.route(`**${path}`, (route) => route.fulfill({ json: { ...status, lastAttempt } }));
+			await page.goto("/settings?section=storage");
+			await expect(last).toContainText(text);
+			if (code === "payload_too_large") {
+				await page.route(
+					`**${path}/run`,
+					(route) =>
+						route.fulfill({
+							status: 413,
+							json: { error: { code, details, message: scheduledFailure } },
+						}),
+					{ times: 1 },
+				);
+				await panel.getByRole("button", { name: en ? "Back up now" : "立即備份" }).press("Enter");
+				await expect(panel.getByRole("alert")).toContainText(text);
+			}
+			await expectNoHorizontalOverflow(page);
+			await page.unroute(`**${path}`);
+		}
+	});
 	test(`confirms replacing photos and reports damage in ${language}`, async ({
 		page,
 		installation,
@@ -107,7 +253,7 @@ for (const language of ["en", "zh-TW"] as const) {
 			exact: true,
 		});
 		await panel.getByRole("switch").press("Space");
-		await panel.getByRole("checkbox", { name: en ? /Keep one complete/ : /每個月在這台/ }).check();
+		await panel.getByRole("checkbox", { name: en ? /Keep one backup/ : /每個月在這台/ }).check();
 		const loaded = { enabled: false, includePhotos: true };
 		const stored = { enabled: false, includePhotos: false };
 		const api = installation.api;
@@ -178,7 +324,7 @@ for (const language of ["en", "zh-TW"] as const) {
 			name: en ? "Include photos (larger files)" : "包含照片（檔案較大）",
 		});
 		const consent = panel.getByRole("checkbox", {
-			name: en ? /Keep one complete backup per month/ : /每個月在這台伺服器上保留一份完整備份/,
+			name: en ? /Keep one backup per month/ : /每個月在這台伺服器上備份一次/,
 		});
 		const save = panel.getByRole("button", { name: en ? "Save" : "儲存", exact: true });
 		const run = panel.getByRole("button", { name: en ? "Back up now" : "立即備份" });
@@ -197,7 +343,7 @@ for (const language of ["en", "zh-TW"] as const) {
 		const row = panel.getByRole("listitem");
 		await expect(row).toBeVisible();
 		await expect(panel.getByRole("status")).toContainText(
-			en ? "Last backup succeeded" : "上次備份成功",
+			en ? "Last backup saved" : "上次備份已儲存",
 		);
 		await expect(panel).toContainText(
 			en
