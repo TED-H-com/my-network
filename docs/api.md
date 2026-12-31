@@ -538,9 +538,13 @@ largest possible manifest. Pictures stay uncompressed. Text is compressed only i
 ratio stays at or below 99 to 1. Exceeding the total uncompressed size returns 400
 `bad_request` with reason `backup_expanded_size` and `maxBytes`. Exceeding the entry count, record line,
 picture or manifest limit returns 413 `payload_too_large`.
+The reasons are `backup_entry_count` (with `limit`), `backup_row_size`, `backup_picture_size` and
+`backup_manifest_size` (each size includes `maxBytes`). Preflight runs these same checks without
+reserving a snapshot. The download checks the current data again.
 
 | Method | Path | Access | What it does |
 |---|---|---|---|
+| GET | `/api/backup/preflight` | owner | Check download limits without producing a ZIP. Returns 204 with no body on success. Pictures are included unless `photos=0`. |
 | GET | `/api/backup` | owner | Download a ZIP backup with pictures by default. Use `photos=0` to omit them. |
 | POST | `/api/backup/inspect` | owner | Verify a ZIP on an empty installation and return its manifest, `uploadId` and expiry. |
 | POST | `/api/backup/restore` | owner | Restore a ZIP or an inspected `uploadId` into an empty installation. |

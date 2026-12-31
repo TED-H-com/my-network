@@ -1,6 +1,8 @@
 import { LANGUAGES, setUiLanguage } from "./support/a11y.ts";
 import { expect, test } from "./support/fixtures.ts";
 
+import { expectTouchTarget } from "./support/layout.ts";
+
 test.use({ timezoneId: "America/New_York" });
 
 for (const language of LANGUAGES) {
@@ -75,6 +77,7 @@ for (const language of LANGUAGES) {
 		await expect(link).toHaveAttribute("rel", "noopener noreferrer");
 		await page.keyboard.press("Tab");
 		await expect(link).toBeFocused();
+		await expectTouchTarget(link);
 		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
 			info.project.name === "phone" ? 390 : 1440,
 		);

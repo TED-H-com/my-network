@@ -8,7 +8,7 @@ import { setUiLanguage } from "./support/a11y.ts";
 import { addPerson, draftCard } from "./support/a11y-seed.ts";
 import { selectBatch } from "./support/capture.ts";
 import { expect, test } from "./support/fixtures.ts";
-import { expectNoHorizontalOverflow } from "./support/layout.ts";
+import { expectNoHorizontalOverflow, expectTouchTarget } from "./support/layout.ts";
 
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const guide = "Test Guide";
@@ -102,6 +102,18 @@ for (const language of ["zh-TW", "en"] as const) {
 		await expect(contact).toHaveAttribute("href", `/people/${id}`);
 		await expect(field).toHaveValue("My guide");
 		await expectNoHorizontalOverflow(page);
+	});
+
+	test(`a short introducer name has a full touch target in ${language}`, async ({
+		page,
+		installation: { api },
+	}) => {
+		await addPerson(api, person({ local: "甲" }));
+		await setUiLanguage(page, language);
+		await meeting(page, en);
+		await button(page, link).click();
+		await button(page, en ? "Choose 甲" : "是這位：甲").click();
+		await expectTouchTarget(page.getByRole("link", { name: "甲", exact: true }));
 	});
 
 	test(`a pick replaces an introducer text of only spaces in ${language}`, async ({

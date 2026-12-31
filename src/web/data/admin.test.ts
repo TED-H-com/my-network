@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { inspection } from "../../../test/helpers/backup.ts";
 import { translate } from "../i18n/index.tsx";
-import { inspectBackup, refreshImportLinks, restoreBackup } from "./admin.ts";
+import { inspectBackup, preflightBackup, refreshImportLinks, restoreBackup } from "./admin.ts";
 import { ApiError, advanceSession, SESSION_EXPIRED } from "./client.ts";
 import { errorText } from "./errors.ts";
 
@@ -126,3 +126,24 @@ it("rechecks 501 visible import positions in order without exceeding 500 per req
 	expect(await refreshImportLinks(rows)).toEqual(rows);
 	expect(sizes).toEqual([500, 1]);
 });
+
+it.each([true, false])(
+	"only a 204 preflight yields the matching download URL (photos %s)",
+	async (photos) => {
+		const send = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(Response.json({}))
+			.mockResolvedValueOnce(
+				Response.json({ error: { code: "busy", message: "Busy" } }, { status: 503 }),
+			)
+			.mockResolvedValueOnce(new Response(null, { status: 204 }));
+		vi.stubGlobal("fetch", send);
+		await expect(preflightBackup(photos)).rejects.toMatchObject({ code: "unexpected_reply" });
+		await expect(preflightBackup(photos)).rejects.toMatchObject({ code: "busy" });
+		const query = photos ? "photos=1" : "photos=0";
+		expect(await preflightBackup(photos)).toBe(`/api/backup?${query}`);
+		expect(send.mock.calls.map(([path]) => path)).toEqual(
+			Array(3).fill(`/api/backup/preflight?${query}`),
+		);
+	},
+);

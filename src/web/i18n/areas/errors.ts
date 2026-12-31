@@ -1,6 +1,15 @@
 import type { WidenStrings } from "../types.ts";
 
 export const errorsZh = {
+	pictureChanged: "名片圖片已變更，無法復原這次外框調整。請關閉視窗並重新載入名片，核對最新圖片。",
+	wordingOff: "追蹤信用字建議已關閉。你可以自行編輯，或到設定開啟 AI 用字建議。",
+	wordingProvider: "如需追蹤信用字建議，請先設定 AI 服務，或自行編輯信件。",
+	wordingChanged: "追蹤信用字設定已變更。請重新載入設定，核對後再儲存。",
+	scheduleChanged: "定期備份設定已變更。請重新載入設定，核對後再儲存。",
+	backupEntries: "備份的 ZIP 項目超過上限 {limit} 個。請取消勾選「包含圖片」後再試。",
+	backupRow: "備份中有一筆資料超過 {limit} 的上限。請檢查過大的紀錄後再試。",
+	backupPicture: "備份中有圖片超過 {limit} 的上限。請取消勾選「包含圖片」後再試。",
+	backupManifest: "備份清單超過 {limit} 的上限。請取消勾選「包含圖片」後再試。",
 	research: {
 		research_changed: "背景查詢資料或設定已變更，請重新載入後再試。",
 		research_running: "這張名片的背景查詢已排入佇列或正在進行。",
@@ -115,6 +124,24 @@ export const errorsZh = {
 } as const;
 
 export const errorsEn = {
+	pictureChanged:
+		"The card picture changed, so this outline adjustment cannot be undone. Close the dialog and reload the card to check the latest picture.",
+	wordingOff:
+		"AI wording suggestions are off. Edit the letter yourself or turn on suggestions in Settings.",
+	wordingProvider:
+		"Set up an AI provider for follow-up wording suggestions or edit the letter yourself.",
+	wordingChanged:
+		"Follow-up wording settings changed. Reload Settings and check the values before saving.",
+	scheduleChanged:
+		"Scheduled backup settings changed. Reload Settings and check the values before saving.",
+	backupEntries:
+		"The backup exceeds the limit of {limit} ZIP entries. Clear “Include pictures” and try again.",
+	backupRow:
+		"A backup record exceeds the {limit} limit. Check for oversized records and try again.",
+	backupPicture:
+		"A backup picture exceeds the {limit} limit. Clear “Include pictures” and try again.",
+	backupManifest:
+		"The backup manifest exceeds the {limit} limit. Clear “Include pictures” and try again.",
 	research: {
 		research_changed: "The research details or settings changed. Reload and try again.",
 		research_running: "Research for this card is queued or running.",

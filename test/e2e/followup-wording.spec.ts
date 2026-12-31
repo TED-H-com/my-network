@@ -96,6 +96,37 @@ for (const language of ["en", "zh-TW"] as const) {
 		}
 		return { dialog, button, ask, subject, message, signature, preview, confirm };
 	}
+	test(`wording refusals keep the draft and focus in ${language}`, async ({
+		page,
+		installation,
+	}) => {
+		const id = await seed(installation);
+		await page.addInitScript((lang) => localStorage.setItem("my-network.language", lang), language);
+		await settings(page, true);
+		const { dialog, ask, confirm, subject } = await open(page, id);
+		await edit(subject, "Paper sample");
+		for (const [details, text] of [
+			[{ reason: "wording_off" }, en ? "AI wording suggestions are off" : "追蹤信用字建議已關閉"],
+			[{ feature: "followup_wording" }, en ? "Set up an AI provider" : "請先設定 AI 服務"],
+		] as const) {
+			await page.route(
+				`**${path}`,
+				(route) =>
+					route.fulfill({
+						status: 409,
+						json: { error: { code: "not_configured", message: "Disabled", details } },
+					}),
+				{ times: 1 },
+			);
+			await ask.press("Enter");
+			await confirm();
+			await expect(dialog.getByRole("alert")).toBeVisible();
+			await expect(ask).toBeFocused();
+			expect(await dialog.getByRole("alert").innerText()).toContain(text);
+			await expect(subject).toHaveValue("Paper sample");
+		}
+		expect(installation.mock.control.requests).toEqual([]);
+	});
 	test(`consent, preview, edits, reset, discard and a bad answer in ${language}`, async ({
 		page,
 		installation,

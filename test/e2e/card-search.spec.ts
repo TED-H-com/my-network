@@ -3,7 +3,7 @@ import { draft } from "../helpers/drafts.ts";
 import { renderTestCard } from "../helpers/images.ts";
 import { setUiLanguage } from "./support/a11y.ts";
 import { expect, test } from "./support/fixtures.ts";
-import { expectNoHorizontalOverflow } from "./support/layout.ts";
+import { expectNoHorizontalOverflow, expectTouchTarget } from "./support/layout.ts";
 
 test("keyboard search follows only matching drafts through detail, reload, Back and clear", async ({
 	page,
@@ -98,7 +98,11 @@ for (const language of ["en", "zh-TW"] as const) {
 			),
 		).toBeVisible();
 		await expectNoHorizontalOverflow(page);
-		await page.getByRole("button", { name: en ? "Clear search" : "清除搜尋" }).press("Enter");
+		const clear = page.getByRole("button", { name: en ? "Clear search" : "清除搜尋" });
+		await expectTouchTarget(clear, field);
+		await field.press("Tab");
+		await expect(clear).toBeFocused();
+		await page.keyboard.press("Enter");
 		await expect(field).toBeFocused();
 		await expect(page).toHaveURL("/cards?status=archived");
 		expect(installation.mock.control.requests).toHaveLength(0);

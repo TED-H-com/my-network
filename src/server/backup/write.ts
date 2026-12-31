@@ -103,7 +103,9 @@ async function* encodeTable(
 			}
 			const line = Buffer.from(`${JSON.stringify(record)}\n`);
 			if (line.length - 1 > MAX_LINE)
-				throw new AppError("payload_too_large", "Backup row exceeds 64 MiB");
+				throw new AppError("payload_too_large", "Backup row exceeds 64 MiB", {
+					details: { reason: "backup_row_size", maxBytes: MAX_LINE },
+				});
 			hash.update(line);
 			info.rows++;
 			yield line;
@@ -133,12 +135,17 @@ export function fitsCompressionLimit(expanded: number, compressed: number) {
 }
 
 function checkBlobSize(size: number) {
-	if (size > MAX_BLOB) throw new AppError("payload_too_large", "Backup blob exceeds 256 MiB");
+	if (size > MAX_BLOB)
+		throw new AppError("payload_too_large", "Backup blob exceeds 256 MiB", {
+			details: { reason: "backup_picture_size", maxBytes: MAX_BLOB },
+		});
 }
 
 export function checkEntryCount(pictureCount: number) {
 	if (pictureCount + BACKUP_TABLES.length + 1 > MAX_ENTRIES)
-		throw new AppError("payload_too_large", `Backup exceeds ${MAX_ENTRIES} ZIP entries`);
+		throw new AppError("payload_too_large", `Backup exceeds ${MAX_ENTRIES} ZIP entries`, {
+			details: { reason: "backup_entry_count", limit: MAX_ENTRIES },
+		});
 }
 
 // The empty array already includes its brackets. Each validated key adds
@@ -147,45 +154,23 @@ export function checkEntryCount(pictureCount: number) {
 export function manifestSizeBound(emptyBytes: number, pictures: number) {
 	const size = emptyBytes + Math.max(0, 67 * pictures - 1);
 	if (size > MAX_MANIFEST)
-		throw new AppError("payload_too_large", "Backup manifest exceeds 144 MiB");
+		throw new AppError("payload_too_large", "Backup manifest exceeds 144 MiB", {
+			details: { reason: "backup_manifest_size", maxBytes: MAX_MANIFEST },
+		});
 	return size;
 }
 
-async function populate(
+async function prepareTables(
 	source: BackupSource,
-	zip: ZipFile,
 	options: WriteOptions,
 	signal: AbortSignal,
+	addEntry?: (
+		name: string,
+		size: number,
+		read: () => AsyncIterable<Buffer> | Buffer,
+	) => Promise<void>,
 ) {
 	const { maxRestoreBytes } = source.config;
-	let expanded = 0;
-	let compressed = 0;
-	async function addEntry(name: string, size: number, read: () => AsyncIterable<Buffer> | Buffer) {
-		signal.throwIfAborted();
-		expanded += size;
-		checkExpandedSize(expanded, maxRestoreBytes);
-		// At every prefix we can afford either the measured DEFLATE size or STORE.
-		// STORE adds the same number of bytes to both totals, preserving the bound.
-		let compressionLevel = 0;
-		let storedSize = size;
-		if (!name.startsWith("blobs/")) {
-			const candidate = await deflatedSize(read(), signal);
-			if (fitsCompressionLimit(expanded, compressed + candidate)) {
-				compressionLevel = DEFLATE_LEVEL;
-				storedSize = candidate;
-			}
-		}
-		compressed += storedSize;
-		// yazl retains descriptors until the central directory. Keep image buffers out of them.
-		const input = new PassThrough();
-		zip.addReadStream(input, name, { size, compressionLevel });
-		const data = read();
-		await Promise.all([
-			finished(input, { signal, cleanup: true }),
-			pipeline(Buffer.isBuffer(data) ? [data] : data, input, { signal }),
-		]);
-	}
-
 	const manifest: BackupManifest = {
 		format: "my-network-backup",
 		version: 1,
@@ -231,15 +216,61 @@ async function populate(
 			pictures?.keys.size ?? 0,
 		);
 		checkExpandedSize(tableBytes + (pictures?.bytes ?? 0) + manifestBytes, maxRestoreBytes);
-		for (const { name, start, end } of ranges) {
-			signal.throwIfAborted();
-			await addEntry(`data/${name}.ndjson`, end - start, () =>
-				end === start ? Buffer.alloc(0) : createReadStream(path, { start, end: end - 1, signal }),
-			);
+		if (addEntry) {
+			for (const { name, start, end } of ranges) {
+				signal.throwIfAborted();
+				await addEntry(`data/${name}.ndjson`, end - start, () =>
+					end === start ? Buffer.alloc(0) : createReadStream(path, { start, end: end - 1, signal }),
+				);
+			}
 		}
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}
+	return { manifest, pictures };
+}
+
+export async function preflightBackup(source: BackupSource, options: WriteOptions) {
+	checkCancelled(options.signal);
+	await prepareTables(source, options, options.signal ?? new AbortController().signal);
+}
+
+async function populate(
+	source: BackupSource,
+	zip: ZipFile,
+	options: WriteOptions,
+	signal: AbortSignal,
+) {
+	const { maxRestoreBytes } = source.config;
+	let expanded = 0;
+	let compressed = 0;
+	async function addEntry(name: string, size: number, read: () => AsyncIterable<Buffer> | Buffer) {
+		signal.throwIfAborted();
+		expanded += size;
+		checkExpandedSize(expanded, maxRestoreBytes);
+		// At every prefix we can afford either the measured DEFLATE size or STORE.
+		// STORE adds the same number of bytes to both totals, preserving the bound.
+		let compressionLevel = 0;
+		let storedSize = size;
+		if (!name.startsWith("blobs/")) {
+			const candidate = await deflatedSize(read(), signal);
+			if (fitsCompressionLimit(expanded, compressed + candidate)) {
+				compressionLevel = DEFLATE_LEVEL;
+				storedSize = candidate;
+			}
+		}
+		compressed += storedSize;
+		// yazl retains descriptors until the central directory. Keep image buffers out of them.
+		const input = new PassThrough();
+		zip.addReadStream(input, name, { size, compressionLevel });
+		const data = read();
+		await Promise.all([
+			finished(input, { signal, cleanup: true }),
+			pipeline(Buffer.isBuffer(data) ? [data] : data, input, { signal }),
+		]);
+	}
+
+	const { manifest, pictures } = await prepareTables(source, options, signal, addEntry);
 	if (pictures) {
 		const pending = pictures.keys;
 		// Exactly the images the backed-up records refer to, in a stable order. Files in the store
