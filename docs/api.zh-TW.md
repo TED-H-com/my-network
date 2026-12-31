@@ -619,6 +619,7 @@ GET 會在開始下載 ZIP 前，依圖片記錄的大小和清單的最大可�
 - PUT `options` 傳 `tagIds`、布林值 `daily` 和 [`base`](#設定)。`tagIds` 填 `null` 可選取所有使用中的聯絡人，或傳 1–500 個 UUIDv7 標籤 ID，選取符合任一標籤的使用中聯絡人。比對 `base` 時忽略標籤順序及重複值。
 - POST `import/preview`、`receive` 和 `send` 不需本文。這三者和 `import/apply` 都回傳 202 及 `id`、`created`。請用 `import/jobs/:id` 輪詢匯入結果。
 - 先 GET `import/preview`，再 POST `import/apply`，傳 `previewId` 和 JSON 陣列格式的 [`decisions`](#匯入)。作業會檢查項次，合併對象須為預覽中的候選人。若收到 409 且原因為 `google_import_stale`，請重新預覽。
+- 如果在匯入等待重試時取消，背景作業會使用目前連結帳戶的預覽，不會再向 Google 發出請求。若已儲存部分資料，狀態為 `done` 時會回傳 `cancelled: true`、`saved` 和 `report`，其餘項次會列在 `skipped`。若作業仍在排隊且尚未儲存任何資料，取消後會保留預覽，只回傳 `status` 和 `cancelled`。
 - 切換帳戶後，`status` 不會在 `lastReceive.unlinked` 和 `lastReceive.fullReadAt` 回傳原帳戶的預覽筆數與日期。
 - 新增前，`send` 會將資料有變更、已封存、已合併、不再符合傳送範圍或已連結的聯絡人計入 `last.skipped`。只有剩下要新增的聯絡人才計入 `pending`。整批都略過時，不會送出新增請求。
 - 新增作業中斷後，`send` 可能回傳 409。請先在 Google 聯絡人檢查是否重複，再加上 `?retry=confirmed` 確認重試。
