@@ -175,6 +175,12 @@ export function Reference(props: Locale) {
 				<div className="wrap">
 					<h2>{t(c.install)}</h2>
 					<p className="intro">{t(c.needs)}</p>
+					<p className="mb-5">
+						{t(c.existingData)}{" "}
+						<a className="text-brand-700 underline" href={`${repo}/blob/main/${t(c.upgradePath)}`}>
+							{t(c.upgrade)}
+						</a>
+					</p>
 					<div className="grid gap-4">
 						{c.commands.map((cmd, i) => (
 							<Snippet

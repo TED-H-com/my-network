@@ -199,6 +199,12 @@ export const copy = {
 		),
 	],
 	install: pair("三步驟開始使用", "Quick start"),
+	existingData: pair(
+		"已有資料嗎？新版第一次啟動時會更新資料庫。請先備份資料和主金鑰。",
+		"Already have data? The new version migrates the database on startup. Back up your data and master key first.",
+	),
+	upgrade: pair("升級前的準備", "Before upgrading"),
+	upgradePath: pair("README.md#升級前的準備", "README.en.md#before-upgrading"),
 	needs: pair(
 		"需要 Docker 與 Compose v2.24 以上。以下步驟會從 main 建置尚未發布的開發版，提供名片快手備份匯入、LINE 照片與個人圖文選單、LIFF 登入、Google 聯絡人同步和 AI 每月額度。",
 		"Requires Docker with Compose v2.24 or newer. These steps build the unreleased development branch (main), which includes 名片快手 backup import, LINE photos and personal rich menus, LIFF sign-in, Google Contacts sync and monthly AI limits.",
