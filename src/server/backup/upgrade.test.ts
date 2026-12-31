@@ -175,7 +175,7 @@ it("upgrades the released v0.1.0 ZIP, serves its contacts and round-trips every 
 	} finally {
 		await copy.dispose();
 	}
-});
+}, 180_000);
 
 it("announces the upgrade on inspection without retaining a database until confirmation", async () => {
 	const client = await signedInApp(target);

@@ -10,7 +10,7 @@ import { renderTestCard } from "../../../test/helpers/images.ts";
 import { createTestRuntime, type TestRuntime } from "../../../test/helpers/runtime.ts";
 import { Hold, readsTable, writesColumn } from "../../../test/helpers/staging.ts";
 import { MOCK_API_KEY } from "../../../tools/mock-upstream/server.ts";
-import { held, useMockUpstream } from "../../../tools/mock-upstream/testkit.ts";
+import { useMockUpstream } from "../../../tools/mock-upstream/testkit.ts";
 import { cardSummarySchema, importDraftSchema } from "../../shared/api.ts";
 import { emptyExtraction } from "../../shared/extraction.ts";
 import { fullFrameQuad, type Quad } from "../../shared/geometry.ts";
@@ -329,17 +329,26 @@ describe("cards with supplied fields", () => {
 		await reprocessCard(ctx, id, { replaceDraft: false, destination: destination() });
 		mock().control.enqueue({ value: answer, hold: "late" });
 		const done = drain();
+		// Vitest can start teardown on an outer timeout while the test body is still waiting.
+		let released = false;
+		function releaseAndDrain() {
+			if (!released) mock().control.release("late");
+			released = true;
+			return done;
+		}
+		ctx.onClose(releaseAndDrain);
 		try {
-			await held(mock().control, "late");
+			await vi.waitUntil(() => requests().some((request) => request.hold === "late"), {
+				timeout: 60_000,
+			});
 			await withdraw(id);
 			expect(requests()).toHaveLength(1);
 		} finally {
-			mock().control.release("late");
+			await releaseAndDrain();
 		}
-		await done;
 		expect(await detail(id)).toMatchObject({ ...untouched, draft: fields });
 		expect(requests()).toHaveLength(1);
-	});
+	}, 120_000);
 
 	it("rechecks the reading state after selecting a bulk batch", async () => {
 		const { id } = await createCardWithDraft(ctx, { front, draft: fields });

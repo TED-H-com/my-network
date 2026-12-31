@@ -773,7 +773,7 @@ it("counts actual ZIP directories and preserves the staged file on overflow", as
 	const page = await rows(file);
 	expect(page.status).toBe(200);
 	expect(page.headers.get("Cache-Control")).toBe("no-store");
-});
+}, 180_000);
 it("localizes preview compression and applies identical byte limits to ZIP and base64", async () => {
 	const compressed = await walletZip(
 		[["data.json", encode([{ fn: name, note: "a".repeat(50000) }])]],

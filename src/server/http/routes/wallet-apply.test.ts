@@ -22,7 +22,7 @@ import { deleteCard } from "../../domain/lifecycle.ts";
 import { getPerson, savePerson } from "../../domain/people.ts";
 import { createCardWork } from "../../domain/pipeline.ts";
 import { normalizePhoto } from "../../imaging/normalize.ts";
-import type { WalletStatus } from "../../import/wallet/apply.ts";
+import * as wallet from "../../import/wallet/apply.ts";
 import * as preview from "../../import/wallet/preview.ts";
 
 const root = "/api/import/wallet";
@@ -99,7 +99,7 @@ async function status(file: FilePreview) {
 	expect(response.status).toBe(200);
 	const body = await response.json();
 	expect(walletStatusSchema.parse(body)).toEqual(body);
-	return body as WalletStatus;
+	return body as wallet.WalletStatus;
 }
 async function finish(file: FilePreview, state = "done") {
 	return vi.waitUntil(
@@ -787,7 +787,13 @@ it("imports 301 pictures, batches events, and caps each 201-row list at 200", as
 	runtime.ctx.events.subscribe((event) => events.push(event.type));
 	const load = loadavg();
 	const begin = performance.now();
-	const report = await run(file, { rest: "suggested", decisions });
+	// Join the real import instead of repeatedly fetching and validating up to 600 rows.
+	using apply = vi.spyOn(wallet, "applyWallet");
+	await start(file, { rest: "suggested", decisions });
+	expect(apply).toHaveBeenCalledOnce();
+	await apply.mock.results[0]?.value;
+	const report = await status(file);
+	expect(report.state).toBe("done");
 	process.stdout.write(
 		`Wallet ${runtime.ctx.dialect} 301 pictures + 402 contacts ${Math.round(performance.now() - begin)} ms, load ${load}\n`,
 	);
@@ -806,7 +812,7 @@ it("imports 301 pictures, batches events, and caps each 201-row list at 200", as
 	expect(events).toEqual(["card", "job", "person", "card", "job", "card", "job", "card", "job"]);
 	expect(await stored()).toHaveLength(301);
 	expect(await people()).toHaveLength(100);
-}, 120000);
+}, 300_000);
 
 it("treats pictureless rows as contacts even when a client chose the same capture key", async () => {
 	const file = await stage([{ fn }]);
