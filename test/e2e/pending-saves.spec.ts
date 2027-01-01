@@ -249,10 +249,9 @@ test("setup and login lock credentials until a failed submit settles", async ({ 
 	await page.goto("/setup");
 	const code = page.getByLabel("設定碼");
 	const password = page.getByRole("textbox", { name: /^通行密語/ });
-	const again = page.getByLabel("再輸入一次通行密語");
+	const reveal = page.getByRole("button", { name: "顯示密語" });
 	await code.fill(server.setupCode);
 	await password.fill(PASSPHRASE);
-	await again.fill(PASSPHRASE);
 	const finish = page.locator('form button[type="submit"]');
 	const setup = await hold(page, "**/api/setup");
 	// Both submit events reach React before the next browser task.
@@ -261,7 +260,7 @@ test("setup and login lock credentials until a failed submit settles", async ({ 
 		form?.requestSubmit();
 		form?.requestSubmit();
 	});
-	await setup.check(finish, code, password, again);
+	await setup.check(finish, code, password, reveal);
 	await expect(code).toHaveValue(server.setupCode);
 	await finish.click();
 	await expect(page.getByRole("navigation").first()).toBeVisible();

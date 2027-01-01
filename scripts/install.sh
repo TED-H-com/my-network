@@ -8,13 +8,16 @@ fail() {
 }
 
 usage() {
-	printf '%s\n' 'Usage: scripts/install.sh [--yes] [--data DIR] [--bind IP] [--port PORT] [--time-zone ZONE]' \
+	printf '%s\n' 'Usage: scripts/install.sh [--yes] [--data DIR] [--bind IP] [--port PORT] [--time-zone ZONE] [--setup-origin URL]' \
 		'Defaults for a new install are ~/my-network-data, 127.0.0.1, 8787 and the host time zone.' \
+		'Use --setup-origin with a trusted address reachable from your phone, e.g. https://cards.example.net.' \
+		'It only changes the printed link and QR for this run. It does not change network access.' \
 		'With an existing .env, only --data, --bind and --port override settings for this run.' \
 		'Use --time-zone on first install only. To change MYNETWORK_TIME_ZONE, edit .env and recreate the container.'
 }
 
 yes=false
+setup_origin=""
 data=${MYNETWORK_DATA_PATH:-}
 bind=${MYNETWORK_BIND:-}
 port=${MYNETWORK_HOST_PORT:-}
@@ -24,19 +27,30 @@ while (($#)); do
 	case "$1" in
 		--help|-h) usage; exit 0 ;;
 		--yes) yes=true ;;
-		--data|--bind|--port|--time-zone)
+		--data|--bind|--port|--time-zone|--setup-origin)
 			[[ -n ${2:-} && $2 != --* ]] || fail "$1 requires a value"
 			case "$1" in
 				--data) data=$2 ;;
 				--bind) bind=$2 ;;
 				--port) port=$2 ;;
 				--time-zone) zone=$2; zone_given=true ;;
+				--setup-origin) setup_origin=$2 ;;
 			esac
 			shift ;;
 		*) usage >&2; fail "Unknown option: $1" ;;
 	esac
 	shift
 done
+
+# Reject credentials or an existing setup link before forwarding the origin to Compose.
+if [[ -n $setup_origin ]]; then
+	origin_pattern='^https?://([A-Za-z0-9.-]+|\[[a-fA-F0-9:.]+\])(:([0-9]{1,5}))?/?$'
+	[[ $setup_origin =~ $origin_pattern ]] ||
+		fail "Use an HTTP or HTTPS origin for --setup-origin without credentials, path, query or fragment."
+	setup_port=${BASH_REMATCH[3]:-80}
+	(( 10#$setup_port > 0 && 10#$setup_port <= 65535 )) ||
+		fail "Choose a setup origin port from 1 to 65535."
+fi
 
 # Resolve a relative --data from the caller's directory before switching to the Compose project.
 if [[ -n $data && $data != /* ]]; then data=$PWD/$data; fi
@@ -154,10 +168,16 @@ printf 'Open http://%s:%s/\n' "$bind" "$port"
 # A reused container can have old, expired codes in its log. Only show the newest run's code.
 code=$(docker compose logs --no-color --no-log-prefix my-network | awk '
 	/^My Network is running at / { code = "" }
-	/^[[:space:]]*[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}[[:space:]]*$/ { code = $1 }
+	NF == 1 && length($1) == 14 && $1 ~ /^[0-9A-Z]+-[0-9A-Z]+-[0-9A-Z]+$/ &&
+		substr($1, 5, 1) == "-" && substr($1, 10, 1) == "-" { code = $1 }
 	END { print code }
 ')
 if [[ -n $code ]]; then
+	# Keep the code off the command line and the link and QR out of the server logs.
+	setup_origin=${setup_origin:-"http://$bind:$port"}
+	if ! printf '%s\n' "$code" | docker compose exec -T my-network mynetwork setup-link "$setup_origin"; then
+		printf '%s\n' 'Could not print a setup link. Use the one-time code below.' >&2
+	fi
 	printf 'One-time setup code: %s\n' "$code"
 else
 	printf '%s\n' "No new setup code. If setup is pending, check 'docker compose logs my-network'."

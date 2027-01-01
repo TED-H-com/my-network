@@ -112,17 +112,16 @@ for (const language of ["zh-TW", "en"] as const) {
 			]);
 			expect(result.ok()).toBe(true);
 		});
-		test(`setup checks code and both passphrase entries in ${language}`, async ({ page }) => {
+		test(`setup checks code and passphrase in ${language}`, async ({ page }) => {
 			await page.goto("/setup");
 			const action = page.getByRole("button", {
 				name: en ? "Finish setup and sign in" : "完成設定並登入",
 			});
-			const passwords = page.locator('input[type="password"]');
+			const password = page.locator('input[type="password"]');
 			const code = "𠮷".repeat(64);
 			const result = await checkLimits(action, "/api/setup", en, [
 				{ field: page.getByLabel(en ? "Setup code" : "設定碼"), valid: code, trim: true },
-				{ field: passwords.first(), valid: passphrase },
-				{ field: passwords.last(), valid: passphrase },
+				{ field: password, valid: passphrase },
 			]);
 			expect(setupRequestSchema.parse(result.request().postDataJSON())).toEqual({
 				code,

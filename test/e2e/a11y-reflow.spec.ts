@@ -270,7 +270,7 @@ test("the first-run and sign-in pages keep their text at 320 px with WCAG spacin
 	await page.goto("/setup");
 	await check("第一次使用");
 	await page.getByText("EN", { exact: true }).click();
-	await check("First run");
+	await check("Welcome");
 	const response = await page.request.post("/api/setup", {
 		headers: { Origin: server.url },
 		data: { code: server.setupCode, passphrase: PASSPHRASE },

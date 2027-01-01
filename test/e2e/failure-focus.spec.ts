@@ -129,7 +129,6 @@ for (const language of LANGUAGES) {
 		await page.goto("/setup");
 		await page.getByLabel(auth.setupCode).fill(server.setupCode);
 		await page.locator("input[type=password]").first().fill(PASSPHRASE);
-		await page.getByLabel(auth.confirmPassphrase).fill(PASSPHRASE);
 		await rejectAction(button(page, auth.finishSetup), "setup");
 	});
 

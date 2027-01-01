@@ -119,6 +119,10 @@ scripts/install.sh            # builds the image, keeps data in ~/my-network-dat
 # open http://127.0.0.1:8787, enter the one-time setup code the installer printed, choose a passphrase
 ```
 
+**Quick setup in the development build** (not included in v0.2.0). When installing from this source tree, open the private link printed in your terminal and choose a passphrase. If you bind to a LAN address reachable from your phone, you can scan the QR code instead. With a trusted HTTPS reverse proxy already in place, use your own address in `scripts/install.sh --setup-origin https://cards.example.net`. This changes only the displayed address for this run. The default `127.0.0.1` link works only on the host computer.
+
+The link and QR code contain the one-time setup code. Keep both private. After refreshing, reopen the link or enter the code manually. Use the latest code after a server restart.
+
 Run `scripts/install.sh --help` for options. Use `--yes` to skip the build prompt. The data path
 (`--data`) cannot contain colons or control characters. Use `--bind` for an IPv4 or IPv6 address and
 `--port` for a host port from 1 to 65535. On first install, `--time-zone` overrides the detected host zone.
@@ -1145,6 +1149,7 @@ container, use `docker compose exec my-network mynetwork doctor`. For SQLite res
 | After `mynetwork` | Options and behavior |
 |---|---|
 | `serve` | `-H` / `--host <host>`, `-p` / `--port <port>` (0–65535). Outside Docker, 0 selects a free port. |
+| `setup-link <origin>` (development build) | Read the current code from standard input and generate a private link locally. Non-loopback addresses also get a QR code. |
 | `setup [--passphrase-stdin]` | Set the first local passphrase on the host. The flag reads one line from standard input. |
 | `passphrase reset [--yes]` | Remove the passphrase, sign out all devices and print a fresh setup code. Revoke API tokens separately. |
 | `token create <name>`, `mcp` | Token creation and local stdio both accept `--scope read` (default) or `--scope write`. |

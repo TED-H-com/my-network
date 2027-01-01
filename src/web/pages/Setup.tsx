@@ -1,11 +1,14 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Eye, EyeOff } from "lucide-react";
 import { useState } from "react";
 import { type SessionState, setupRequestSchema } from "../../shared/api.ts";
+import { useSetupLink } from "../app/setupLink.ts";
+import { ApiError } from "../data/client.ts";
 import { queryKeys } from "../data/keys.ts";
 import { sessionApi } from "../data/session.ts";
 import { useSubmission } from "../data/submission.ts";
 import { useT } from "../i18n/index.tsx";
-import { TextField } from "../ui/index.ts";
+import { IconButton, TextField } from "../ui/index.ts";
 import { LimitButton } from "../ui/textLimits.tsx";
 import { signInError } from "./Login.tsx";
 import { SignInForm, SignInLayout } from "./SignInLayout.tsx";
@@ -28,21 +31,30 @@ export function Setup() {
 	const minLength = session.data?.passphraseMinLength ?? 1;
 	const [code, setCode] = useState("");
 	const [passphrase, setPassphrase] = useState("");
-	const [again, setAgain] = useState("");
+	const [visible, setVisible] = useState(false);
+	const [linked, setLinked] = useSetupLink();
 	const [checked, setChecked] = useState(false);
-	const problem = passphraseProblem(passphrase, again, minLength);
+	const tooShort = [...passphrase].length < minLength;
 	const setup = useSubmission({
-		mutationFn: () => sessionApi.setup({ code: code.trim(), passphrase }),
+		mutationFn: () => sessionApi.setup({ code: linked ?? code.trim(), passphrase }),
+		onError: (error) => {
+			if (linked && error instanceof ApiError && error.reason === "invalid_setup_code") {
+				setLinked(null);
+				setCode("");
+			}
+		},
 		onSuccess: (state: SessionState) => {
 			setPassphrase("");
-			setAgain("");
+			setLinked(null);
+			setCode("");
 			client.setQueryData(queryKeys.session, state);
 		},
 	});
 
 	const submit = () => {
 		setChecked(true);
-		if (code.trim() === "" || problem !== null) return;
+		if ((!linked && !code.trim()) || tooShort) return;
+		setVisible(false);
 		setup.mutate();
 	};
 
@@ -56,56 +68,77 @@ export function Setup() {
 
 	return (
 		<SignInLayout title={t("auth.setupTitle")}>
-			<p className="text-sm text-ink-secondary">{t("auth.setupIntro")}</p>
+			<p className="text-sm text-ink-secondary">
+				{t(linked ? "auth.setupLinked" : "auth.setupIntro")}
+			</p>
 			<SignInForm onSubmit={submit}>
-				<TextField
-					disabled={setup.isPending}
-					label={t("auth.setupCode")}
-					hint={t("auth.setupWhereIsCode")}
-					placeholder={t("auth.setupCodePlaceholder")}
-					autoComplete="one-time-code"
-					autoCapitalize="characters"
-					spellCheck={false}
-					required
-					autoFocus
-					maxLength={setupRequestSchema.shape.code.maxLength ?? undefined}
-					trimForLimit
-					value={code}
-					onValueChange={setCode}
-					actionError={setup.error}
-					error={setup.isError ? signInError(t, setup.error, false) : undefined}
-				/>
+				{!linked && (
+					<TextField
+						disabled={setup.isPending}
+						label={t("auth.setupCode")}
+						placeholder={t("auth.setupCodePlaceholder")}
+						autoComplete="one-time-code"
+						autoCapitalize="characters"
+						spellCheck={false}
+						required
+						autoFocus
+						maxLength={setupRequestSchema.shape.code.maxLength ?? undefined}
+						trimForLimit
+						value={code}
+						onValueChange={setCode}
+						actionError={setup.error}
+						error={
+							setup.isError
+								? signInError(t, setup.error, false)
+								: checked && !code.trim()
+									? t("auth.enterCode")
+									: undefined
+						}
+					/>
+				)}
 				<TextField
 					disabled={setup.isPending}
 					label={t("auth.newPassphrase")}
-					hint={t("auth.newPassphraseHint", { min: minLength })}
-					type="password"
+					hint={t("auth.setupLength", { min: minLength })}
+					type={visible ? "text" : "password"}
+					autoCapitalize="none"
+					autoCorrect="off"
+					spellCheck={false}
 					autoComplete="new-password"
 					required
+					autoFocus={!!linked}
 					maxLength={setupRequestSchema.shape.passphrase.maxLength ?? undefined}
 					value={passphrase}
 					onValueChange={setPassphrase}
-					error={
-						checked && problem === "too_short"
-							? t("auth.passphraseTooShort", { min: minLength })
-							: undefined
+					trailing={
+						<IconButton
+							icon={visible ? EyeOff : Eye}
+							label={t(visible ? "auth.hidePassword" : "auth.showPassword")}
+							disabled={setup.isPending}
+							onClick={() => setVisible(!visible)}
+						/>
 					}
-				/>
-				<TextField
-					disabled={setup.isPending}
-					label={t("auth.confirmPassphrase")}
-					type="password"
-					autoComplete="new-password"
-					required
-					maxLength={setupRequestSchema.shape.passphrase.maxLength ?? undefined}
-					value={again}
-					onValueChange={setAgain}
-					error={checked && problem === "mismatch" ? t("auth.passphraseMismatch") : undefined}
+					actionError={linked ? setup.error : null}
+					error={
+						checked && tooShort
+							? t("auth.passphraseTooShort", { min: minLength })
+							: linked && setup.isError
+								? signInError(t, setup.error, false)
+								: undefined
+					}
 				/>
 				<LimitButton type="submit" variant="primary" fullWidth loading={setup.isPending}>
 					{setup.isPending ? t("auth.finishingSetup") : t("auth.finishSetup")}
 				</LimitButton>
 			</SignInForm>
+			{!linked && (
+				<details className="text-sm text-ink-secondary">
+					<summary className="cursor-pointer py-1 font-medium text-brand-700">
+						{t("auth.findCode")}
+					</summary>
+					<p className="mt-2">{t("auth.setupWhereIsCode")}</p>
+				</details>
+			)}
 		</SignInLayout>
 	);
 }

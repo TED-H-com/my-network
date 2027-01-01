@@ -1,8 +1,9 @@
 import { type Command, InvalidArgumentError } from "commander";
 import { type ConfigOverrides, loadConfig } from "../../server/config.ts";
 import { startupPhase } from "../../server/startup.ts";
-import { dataOption, out, printSetupCode } from "../common.ts";
+import { dataOption, out, printSetupCode, warn } from "../common.ts";
 import { withLock } from "../lock.ts";
+import { formatSetupLink } from "../setup-link.ts";
 
 export function parsePort(value: string): number {
 	const port = Number(value);
@@ -30,7 +31,19 @@ export function serveCommand(program: Command) {
 				startupPhase("printing setup banner");
 				out(`My Network is running at ${server.localUrl}`);
 				out(`Data directory: ${config.dataDir}`);
-				if (server.setupCode !== null) printSetupCode(server.setupCode);
+				if (server.setupCode !== null) {
+					let linked = false;
+					// Only the installer knows the host port mapped to this container.
+					if (config.webDir && process.env.MYNETWORK_CONTAINER !== "1") {
+						try {
+							out(formatSetupLink(server.localUrl, server.setupCode));
+							linked = true;
+						} catch {
+							warn("Could not format a setup link. Use the code below.");
+						}
+					}
+					printSetupCode(server.setupCode, linked);
+				}
 				const signal = await new Promise<NodeJS.Signals>((resolve) => {
 					const stop = (signal: NodeJS.Signals) => {
 						process.off("SIGINT", stop);

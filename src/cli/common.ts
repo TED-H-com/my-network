@@ -62,9 +62,13 @@ export async function confirm(question: string) {
 	}
 }
 
-export function printSetupCode(code: string) {
+export function printSetupCode(code: string, linked = false) {
 	out("");
-	out("First run. Open the address above and enter this setup code to choose your passphrase:");
+	out(
+		linked
+			? "Open the private link to choose a passphrase, or enter this setup code manually:"
+			: "First run. Open the address above and enter this setup code to choose your passphrase:",
+	);
 	out("");
 	out(`    ${code}`);
 	out("");

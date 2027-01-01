@@ -104,6 +104,10 @@ scripts/install.sh            # 建置映像檔，資料放在 ~/my-network-data
 # 打開 http://127.0.0.1:8787，輸入安裝程式印出的一次性設定碼，設定通行密語
 ```
 
+**開發版的快速設定**（尚未包含在 v0.2.0）　從這份原始碼執行安裝程式後，打開終端機顯示的私人設定連結，選好通行密語就能登入。若安裝時指定了手機可連線的內網位址，還可直接掃描 QR Code。已有受信任的 HTTPS 反向代理時，可用 `scripts/install.sh --setup-origin https://cards.example.net` 指定自己的網址。此選項只改變這次顯示的連結，不會開放連線。預設的 `127.0.0.1` 只能在安裝的電腦上開啟。
+
+設定連結和 QR Code 含有一次性設定碼，請勿轉傳或截圖分享。重新整理頁面後請重開連結，或手動輸入設定碼。伺服器重新啟動後請使用最新的碼。
+
 `scripts/install.sh --help` 會列出選項。用 `--yes` 可略過建置確認。`--data` 指定的資料夾路徑不能含冒號或控制字元。
 用 `--bind` 指定 IPv4 或 IPv6 位址，用 `--port` 指定主機連接埠（1–65535）。初次安裝時可用 `--time-zone` 取代偵測到的主機時區。
 已有 `.env` 時，只有 `--data`、`--bind` 和 `--port` 能在單次執行時覆寫設定。若指定 `--time-zone`，安裝程式會停止。
@@ -911,6 +915,7 @@ curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
 | 接在 `mynetwork` 後的指令 | 選項與行為 |
 |---|---|
 | `serve` | `-H` / `--host <host>` 指定位址，`-p` / `--port <port>` 指定連接埠（0–65535）。在 Docker 之外設為 0 可自動選用空閒連接埠。 |
+| `setup-link <origin>`（開發版） | 從標準輸入讀取目前的設定碼，在本機產生私人連結。非本機回環位址會附上 QR Code。 |
 | `setup [--passphrase-stdin]` | 在主機設定第一組本機通行密語。加上選項可從標準輸入讀取一行。 |
 | `passphrase reset [--yes]` | 移除通行密語、登出所有裝置並顯示新設定碼。API 權杖須另行撤銷。 |
 | `token create <name>`、`mcp` | 建立權杖與本機 stdio 都可用 `--scope read`（預設）或 `--scope write`。 |

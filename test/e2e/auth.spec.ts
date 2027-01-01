@@ -10,15 +10,17 @@ test("a new installation asks for the setup code, then signs the owner in", asyn
 	await expect(page.getByRole("heading", { name: "第一次使用" })).toBeVisible();
 	await expectNoHorizontalOverflow(page);
 
-	// Labels of required fields read "通行密語 (必填)", so the first passphrase field is matched by
-	// how its name starts: "再輸入一次通行密語" must not match.
+	const password = page.getByRole("textbox", { name: /^通行密語/ });
 	await page.getByLabel("設定碼").fill("AAAA-BBBB-CCCC");
-	await page.getByRole("textbox", { name: /^通行密語/ }).fill(PASSPHRASE);
-	await page.getByLabel("再輸入一次通行密語").fill(`${PASSPHRASE}!`);
+	await password.fill("短");
 	await page.getByRole("button", { name: "完成設定並登入" }).click();
-	await expect(page.getByText("兩次輸入的通行密語不一致。")).toBeVisible();
-
-	await page.getByLabel("再輸入一次通行密語").fill(PASSPHRASE);
+	await expect(password).toHaveAccessibleDescription(/至少需要 10 個字元/);
+	await password.fill(PASSPHRASE);
+	await page.getByRole("button", { name: "顯示密語" }).click();
+	await expect(password).toHaveAttribute("type", "text");
+	await expect(password).toHaveValue(PASSPHRASE);
+	await page.getByRole("button", { name: "隱藏密語" }).click();
+	await expect(password).toHaveAttribute("type", "password");
 	await page.getByRole("button", { name: "完成設定並登入" }).click();
 	await expect(page.getByText("設定碼不正確。請檢查伺服器印出的最新設定碼。")).toBeVisible();
 

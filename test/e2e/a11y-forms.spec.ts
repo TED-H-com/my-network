@@ -9,7 +9,7 @@ test("required sign-in fields say so and a wrong passphrase is tied to its field
 	server,
 }) => {
 	await page.goto("/setup");
-	for (const label of [/^設定碼/, /^通行密語/, /^再輸入一次通行密語/]) {
+	for (const label of [/^設定碼/, /^通行密語/]) {
 		const field = page.getByRole("main").getByLabel(label);
 		await expect(field).toHaveAccessibleName(/必填/);
 	}

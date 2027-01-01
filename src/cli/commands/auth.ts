@@ -19,6 +19,21 @@ import {
 	printSetupCode,
 	withRuntime,
 } from "../common.ts";
+import { formatSetupLink } from "../setup-link.ts";
+
+async function readSetupCode() {
+	const input = createInterface({ input: process.stdin, terminal: !!process.stdin.isTTY });
+	input.on("SIGINT", () => input.close());
+	try {
+		if (process.stdin.isTTY) process.stderr.write("Current setup code: ");
+		const line = await input[Symbol.asyncIterator]().next();
+		if (process.stdin.isTTY) process.stderr.write("\n");
+		if (line.done) throw badRequest("No setup code received on stdin.");
+		return line.value;
+	} finally {
+		input.close();
+	}
+}
 
 async function readPassphrase(fromStdin: boolean) {
 	if (!fromStdin && !process.stdin.isTTY)
@@ -59,6 +74,12 @@ async function requireUnset(db: Queryable) {
 }
 
 export function authCommands(program: Command) {
+	program
+		.command("setup-link <origin>")
+		.description("read the current setup code from stdin and print a private link and optional QR")
+		.action(async (origin: string) => {
+			out(formatSetupLink(origin, await readSetupCode()));
+		});
 	program
 		.command("setup")
 		.description("set the first passphrase on this host")

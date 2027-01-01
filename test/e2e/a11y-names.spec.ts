@@ -63,7 +63,7 @@ test("sign-in and first-run setup have titles that say which page they are", asy
 	await expect(page.getByRole("heading", { level: 1, name: "第一次使用" })).toBeVisible();
 	const setupTitle = await page.title();
 	await page.getByText("EN", { exact: true }).click();
-	await expect(page).toHaveTitle("First run — My Network");
+	await expect(page).toHaveTitle("Welcome — My Network");
 	await expect(page.getByRole("radio", { name: "EN", exact: true }).locator("..")).toHaveAttribute(
 		"lang",
 		"en",
