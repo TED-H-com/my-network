@@ -52,6 +52,8 @@ node desktop/smoke.mjs
 
 On headless Linux, run the last command under `xvfb-run -a`. For development, `npm run prepare-runtime --prefix desktop` followed by `npm start --prefix desktop` launches the staged build. Re-stage after rebuilding the server or web client.
 
+The desktop package pins build-time dependencies under `app-builder-lib` to use current versions of `tar` and `minimatch`. Recheck these overrides on electron-builder upgrades and test all three native builds before publishing.
+
 The root package version determines both the executable metadata and the artifact name. The build copies an allowlist of inputs into `desktop/stage/`, checks the pinned face model hashes and installs locked production dependencies there. The separate Node process matches the native modules to the bundled Node version. The Electron window has no Node integration.
 
 The [desktop workflow](../.github/workflows/desktop.yml) builds on native runners, tests the packaged runtime via `DESKTOP_RUNTIME`, then exercises setup in a real window using a temporary profile. A `release/**` branch or manual branch dispatch produces test artifacts. A matching version tag attaches all three installers and checksums to a draft release. Publication is a separate step.
