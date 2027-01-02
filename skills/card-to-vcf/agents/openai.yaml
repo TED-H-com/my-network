@@ -1,0 +1,4 @@
+interface:
+  display_name: "Business card to vCard · 名片轉聯絡人"
+  short_description: "Turn cards into vCard files or Google Contacts CSV"
+  default_prompt: "Use $card-to-vcf to turn this business card into a .vcf file and flag uncertain fields."

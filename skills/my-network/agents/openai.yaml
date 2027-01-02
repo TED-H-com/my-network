@@ -1,0 +1,4 @@
+interface:
+  display_name: "My Network · 我的人脈"
+  short_description: "Find contacts, export phone lists or manage follow-ups"
+  default_prompt: "Use $my-network to find the follow-ups due in my private address book."

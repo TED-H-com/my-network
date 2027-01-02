@@ -35,6 +35,10 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
+      - name: Check both AI skills and their release archives
+        run: |
+          python3 -m unittest discover -s skills/tests
+          python3 skills/package.py --out dist/skills
       - &fonts
         name: Install fonts for card rendering
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk
