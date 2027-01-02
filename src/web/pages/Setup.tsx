@@ -133,7 +133,7 @@ export function Setup() {
 			</SignInForm>
 			{!linked && (
 				<details className="text-sm text-ink-secondary">
-					<summary className="cursor-pointer py-1 font-medium text-brand-700">
+					<summary className="min-h-11 cursor-pointer py-3 font-medium text-brand-700">
 						{t("auth.findCode")}
 					</summary>
 					<p className="mt-2">{t("auth.setupWhereIsCode")}</p>
