@@ -1,5 +1,5 @@
 import { ScanText } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { blobUrl, type CardDetail } from "../../../shared/api.ts";
 import type { CardDraft } from "../../../shared/extraction.ts";
 import { useT } from "../../i18n/index.tsx";
@@ -18,7 +18,11 @@ export function LocalReading({ card, draft, onChange }: Props) {
 	const [progress, setProgress] = useState<number>();
 	const [result, setResult] = useState<{ text: string; reading: CardDraft }>();
 	const [failed, setFailed] = useState(false);
+	const task = useRef<AbortController | null>(null);
+	useEffect(() => () => task.current?.abort(), []);
 	async function scan() {
+		const controller = new AbortController();
+		task.current = controller;
 		setProgress(0);
 		setFailed(false);
 		setResult(undefined);
@@ -28,17 +32,19 @@ export function LocalReading({ card, draft, onChange }: Props) {
 				card.images.map(async (image) => {
 					const response = await fetch(blobUrl(image.croppedSha ?? image.originalSha), {
 						mode: "same-origin",
+						signal: controller.signal,
 						redirect: "error",
 					});
 					if (!response.ok) throw new Error("Image unavailable");
 					return response.blob();
 				}),
 			);
-			const text = await readPrint(images, setProgress);
+			const text = await readPrint(images, setProgress, controller.signal);
 			setResult({ text, reading: readingFromPrint(text) });
 		} catch {
-			setFailed(true);
+			if (!controller.signal.aborted) setFailed(true);
 		} finally {
+			task.current = null;
 			setProgress(undefined);
 		}
 	}
@@ -54,6 +60,11 @@ export function LocalReading({ card, draft, onChange }: Props) {
 				{t("cards.onDevice")}
 				{progress !== undefined && ` · ${Math.round(progress * 100)}%`}
 			</Button>
+			{progress !== undefined && (
+				<Button variant="ghost" onClick={() => task.current?.abort()}>
+					{t("cards.localCancel")}
+				</Button>
+			)}
 			{failed && <p role="alert">{t("cards.localFailure")}</p>}
 			{result &&
 				(result.text ? (

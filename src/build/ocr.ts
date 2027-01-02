@@ -11,6 +11,7 @@ export function ocrAssets(): Plugin {
 	}
 	add("worker.min.js", "tesseract.js/dist/worker.min.js");
 	add("worker.min.js.LICENSE.txt", "tesseract.js/dist/worker.min.js.LICENSE.txt");
+	add("LICENSE-ZXing.txt", "zxing-wasm/LICENSE");
 	add("LICENSE.txt", "tesseract.js-core/LICENSE");
 	for (const arch of ["", "-simd", "-relaxedsimd"]) {
 		const file = `tesseract-core${arch}-lstm.wasm.js`;

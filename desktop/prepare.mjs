@@ -2,7 +2,7 @@
 // different ABI, so rebuilding sqlite against Electron would break the CLI.
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, cp, mkdir, readdir, rm } from "node:fs/promises";
+import { copyFile, cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { checkModels, FACE_MODEL_FILES } from "../dist/server/face/models.js";
 import { pruneOnnxruntime } from "../tools/packaging/prune-onnxruntime.ts";
@@ -37,6 +37,14 @@ for (const dir of ["cli", "server", "shared", "web"]) {
 		filter: (path) => !path.endsWith(".map"),
 	});
 }
+// Load only in this staged client, before the web app subscribes to connectivity changes.
+const web = join(stage, "dist", "web");
+const index = join(web, "index.html");
+const html = await readFile(index, "utf8");
+const head = '<script src="/appearance.js"></script>';
+if (!html.includes(head)) throw new Error("Desktop cannot locate web startup scripts");
+await copyFile(join(here, "loopback.js"), join(web, "loopback.js"));
+await writeFile(index, html.replace(head, `<script src="/loopback.js"></script>\n    ${head}`));
 await copyFile(join(here, "service.mjs"), join(stage, "service.mjs"));
 await copyFile(process.execPath, join(stage, platform === "win32" ? "node.exe" : "node"));
 const nodeHome = dirname(process.execPath);

@@ -27,6 +27,20 @@ try {
 		await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\/setup$/, { timeout: 60_000 });
 		assert.equal(existsSync(lock), true);
 		assert.equal(await page.evaluate(() => typeof window.require), "undefined");
+		// Change only Chromium's reported network adapter state. The local HTTP
+		// service remains available and the UI must still allow setup.
+		const cdp = await page.context().newCDPSession(page);
+		await cdp.send("Network.overrideNetworkState", {
+			offline: true,
+			latency: 0,
+			downloadThroughput: -1,
+			uploadThroughput: -1,
+		});
+		await page.waitForFunction(() => {
+			const state = Object.getOwnPropertyDescriptor(Navigator.prototype, "onLine");
+			return state.get.call(navigator) === false;
+		});
+		assert.equal(await page.evaluate(() => navigator.onLine), true);
 		const pass = page.locator('form input[type="password"]');
 		await pass.fill("example-passphrase-for-automation");
 		assert.equal(await page.locator("form input:visible").count(), 1);

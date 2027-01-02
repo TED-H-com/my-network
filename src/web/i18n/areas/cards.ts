@@ -63,6 +63,7 @@ export const cardsZh = {
 	saving: "儲存中…",
 	offline: "請連線後再儲存。",
 	manual: "尚未設定 AI。可在名片草稿使用本機文字辨識或手動輸入。",
+	localCancel: "停止辨識",
 	onDevice: "本機文字辨識（免 AI 金鑰）",
 	localFailure: "無法在此裝置辨識。請確認圖片可開啟，或手動輸入。",
 	localCheck: "查看本機辨識原文，請核對後再填入",
@@ -388,6 +389,7 @@ export const cardsEn = {
 	offline: "Connect to save changes.",
 	manual:
 		"No AI provider is set. Use on-device text recognition on the draft or enter details by hand.",
+	localCancel: "Stop recognition",
 	onDevice: "Read text on this device (no API key)",
 	localFailure:
 		"Could not read the card here. Check that the image opens or enter details by hand.",

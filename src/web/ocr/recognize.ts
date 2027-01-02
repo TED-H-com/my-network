@@ -1,10 +1,16 @@
 import { createWorker, OEM, PSM } from "tesseract.js";
 
-export async function readPrint(images: Blob[], progress: (value: number) => void) {
+export async function readPrint(
+	images: Blob[],
+	progress: (value: number) => void,
+	signal?: AbortSignal,
+) {
+	signal?.throwIfAborted();
 	const path = new URL(`${import.meta.env.BASE_URL}ocr/`, location.origin).href;
 	let index = 0;
 	let stopped = false;
 	let worker: Awaited<ReturnType<typeof createWorker>> | undefined;
+	let cancel: (() => void) | undefined;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	async function run(fail: (reason: unknown) => void) {
 		const reader = await createWorker(["eng", "chi_tra", "chi_sim"], OEM.LSTM_ONLY, {
@@ -37,12 +43,15 @@ export async function readPrint(images: Blob[], progress: (value: number) => voi
 	try {
 		// A worker exception during language initialization can leave createWorker pending.
 		return await new Promise<string>((resolve, reject) => {
+			cancel = () => reject(signal?.reason);
+			signal?.addEventListener("abort", cancel, { once: true });
 			timer = setTimeout(() => reject(new Error("Recognition timed out")), 120000);
 			run(reject).then(resolve, reject);
 		});
 	} finally {
 		stopped = true;
 		clearTimeout(timer);
+		if (cancel) signal?.removeEventListener("abort", cancel);
 		await worker?.terminate();
 	}
 }
