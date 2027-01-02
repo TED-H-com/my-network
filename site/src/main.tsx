@@ -19,7 +19,9 @@ import { Card } from "../../src/web/ui/Card.tsx";
 import { IconButton } from "../../src/web/ui/IconButton.tsx";
 import { copy as c, releaseTag, repo, type Translate, why } from "./copy.ts";
 import { Designer } from "./Designer.tsx";
+import { Downloads } from "./Downloads.tsx";
 import { chooseLanguage } from "./language.ts";
+import { LocalApp } from "./local/LocalApp.tsx";
 import { Reference } from "./Reference.tsx";
 import { Core, Frame, Gallery, type Locale, warmGallery } from "./Screens.tsx";
 import "./styles.css";
@@ -129,13 +131,13 @@ function Hero(locale: Locale) {
 					</h1>
 					<p>{t(c.intro)}</p>
 					<div className="actions">
-						<a href="#install">
-							{t(c.nav.install)}
-							<ArrowDown size={18} />
+						<a href="#app">
+							<ScanLine size={18} />
+							{t(c.open)}
 						</a>
-						<a href={repo}>
-							GitHub
-							<ArrowUpRight size={17} />
+						<a href="#download">
+							{t(c.downloads)}
+							<ArrowDown size={18} />
 						</a>
 						<a href={`${repo}/releases/tag/${releaseTag}`}>
 							{t(c.release)}
@@ -175,6 +177,14 @@ function Reasons({ t }: Locale) {
 }
 
 function App() {
+	const [app, setApp] = useState(() => location.hash === "#app");
+	useEffect(() => {
+		function navigate() {
+			setApp(location.hash === "#app");
+		}
+		window.addEventListener("hashchange", navigate);
+		return () => window.removeEventListener("hashchange", navigate);
+	}, []);
 	const [language, setLanguage] = useState(initial);
 	const t: Translate = (label) => label[language];
 	const locale = { t, language };
@@ -193,8 +203,9 @@ function App() {
 	useLayoutEffect(() => {
 		// The browser can look for the initial fragment before React mounts the sections.
 		const id = location.hash.slice(1);
-		if (id) document.getElementById(id)?.scrollIntoView();
-	}, []);
+		if (app) window.scrollTo(0, 0);
+		else if (id) document.getElementById(id)?.scrollIntoView();
+	}, [app]);
 	useEffect(() => {
 		document.documentElement.lang = language;
 		document.title = c.title[language];
@@ -205,15 +216,27 @@ function App() {
 			meta.setAttribute("content", c.description[language]);
 	}, [language]);
 	useEffect(() => {
+		if (app) return;
 		if (document.readyState === "complete") warmGallery();
 		else window.addEventListener("load", warmGallery, { once: true });
 		return () => window.removeEventListener("load", warmGallery);
-	}, []);
+	}, [app]);
+	if (app)
+		return (
+			<LocalApp
+				language={language}
+				onLanguageChange={switchLanguage}
+				onClose={() => {
+					location.hash = "home";
+				}}
+			/>
+		);
 	return (
 		<>
 			<Header t={t} other={other} switchLanguage={switchLanguage} />
 			<main>
 				<Hero {...locale} />
+				<Downloads {...locale} />
 				<Reasons {...locale} />
 				<Core {...locale} />
 				<Designer {...locale} />
@@ -224,6 +247,8 @@ function App() {
 				<a href={repo}>GitHub</a>
 				<a href={`${repo}/blob/main/LICENSE`}>MIT</a>
 				<a href={`${repo}/tree/main/third_party/opencv_zoo`}>{t(c.licences)}</a>
+				<a href={`${import.meta.env.BASE_URL}ocr/LICENSE.txt`}>Tesseract</a>
+				<a href={`${import.meta.env.BASE_URL}ocr/LICENSE-ZXing.txt`}>ZXing WASM</a>
 				<a href={`${repo}/blob/main/README.md`} lang="zh-TW">
 					README 繁體中文
 				</a>

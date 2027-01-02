@@ -4,19 +4,20 @@
 [![Release](https://img.shields.io/github/v/release/TED-H-com/my-network)](https://github.com/TED-H-com/my-network/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**A private business card manager you host yourself.** One person can hold many roles and cards,
-every name, organization, title and address is kept in Chinese and English side by side, a photo of the
-person's face ties their cards together, and the cards come back out: as a true-size scan sheet, as a
-re-typeset bilingual digital card per role with a vCard QR code, and as files your phone and Google Contacts
-can import without mangling the Chinese address.
+**Scan a card in your browser without creating an account.** Keep multiple roles for each person, with names, organizations, titles and addresses in Chinese and English side by side.
 
-[繁體中文](README.md) · [Project site](https://ted-h-com.github.io/my-network/) ·
-[Latest release v0.2.0](https://github.com/TED-H-com/my-network/releases/tag/v0.2.0)
+[Open contacts](https://ted-h-com.github.io/my-network/?lang=en#app) · [Desktop downloads](https://ted-h-com.github.io/my-network/?lang=en#download) · [AI Skills](skills/README.en.md) · [Self-host](#quickstart) · [繁體中文](README.md) · [Latest release v0.3.0](https://github.com/TED-H-com/my-network/releases/tag/v0.3.0)
 
-This guide covers the latest source on `main`. On first use, open a private link or scan a setup QR code
-to choose a passphrase. The v0.2.0 release introduced 名片快手 backup import, LINE photo intake, personal rich
-menus, LIFF sign-in, Google Contacts sync and monthly AI limits. See the [quickstart](#quickstart) for a new installation.
-If you already have data, read [Before upgrading](#before-upgrading) first.
+| Edition | First use | Data location |
+|---|---|---|
+| [Web](https://ted-h-com.github.io/my-network/?lang=en#app) | Take a photo or select an image, check the recognized text and QR data, then save or download a .vcf. Wait for the offline readiness message before disconnecting. | IndexedDB in this browser. No account or card uploads. |
+| [Desktop](desktop/README.md) | Install on Windows x64, macOS Apple silicon or Linux x64 and choose a passphrase. No Docker or address to enter. | Local SQLite and files, with face matching, batch review, printing and full ZIP backups. |
+| [AI Skills](skills/README.en.md) | Convert with card-to-vcf or use my-network with a desktop or server MCP connection. | Your AI assistant may send photos or tool results to its provider. |
+| [Self-hosted](#quickstart) | Run your own server for access from multiple devices. | Your SQLite and files, or your own Supabase project. |
+
+The Web app downloads static files and recognition models on first use. The host sees ordinary site requests. Photos, recognized text and notes are processed in the browser. Browser data and .jsonl backups are unencrypted. Other pages on the same origin can access browser storage. Use a private device, back up regularly and export before moving or clearing site data. Restore only adds missing IDs. Browsers, home screen installs and Desktop do not automatically sync. Web backups work only in Web. Public .vcf files contain one card per role, excluding photos and private notes. For Desktop and Server, use the private vCard 4.0 transfer in Data and export options. It keeps one person’s roles and private notes together, without photos.
+
+Desktop builds lack publisher certificates and the macOS app is not notarized. Your OS may block installation. See [installation and verification](desktop/README.md). The full feature and server guide below describes the desktop core and self-hosted edition. Read [Before upgrading](#before-upgrading) first.
 
 <p>
 <img src="docs/screenshots/person-390-en.webp" width="200" alt="A person with three roles in three organizations">
@@ -72,7 +73,9 @@ src/server/   config, database (Kysely), blob store, imaging, faces, AI adapters
 src/web/      React web app, Traditional Chinese first, English second
 src/cli/      the mynetwork command
 tools/        local AI mock upstream, benchmark runner, showcase
-site/         the project site (GitHub Pages) and its in-browser card designer
+site/         project site, local Web app (IndexedDB) and digital card designer
+desktop/      Electron launcher and native packaging
+skills/       AI skills for contact exports and My Network MCP
 test/         fixtures, integration helpers, Playwright end-to-end tests
 ```
 
@@ -103,7 +106,7 @@ docker compose up -d --build --wait my-network
 docker compose exec my-network mynetwork --version
 ```
 
-Both the current `main` and the v0.2.0 release report `0.2.0` for `--version`.
+The v0.3.0 release reports `0.3.0` for `--version`.
 Reload the web app, sign in and check your data again.
 If you maintain an HTTP API client, review the [client upgrade notes](docs/api.md).
 
@@ -154,15 +157,14 @@ Run `docker compose up -d --build`. For passphrase sign-in, read the latest setu
 `docker compose exec my-network mynetwork setup-link http://127.0.0.1:8787` and enter the code
 at the prompt to generate a private link. Substitute your actual address and port if different.
 
-**Optional v0.2.0 release image.** GitHub Container Registry provides images for Linux amd64 and arm64.
-That release uses manual entry of the one-time code from the container logs. It predates private setup
-links, setup QR codes and the `setup-link` command. To use that release, prepare `.env` and the data
+**Optional v0.3.0 release image.** GitHub Container Registry provides images for Linux amd64 and arm64.
+Use the one-time code from the container logs or generate a private link with `setup-link` as described above. To use that release, prepare `.env` and the data
 directory as above, then create `compose.override.yaml` next to `compose.yaml`.
 
 ```yaml
 services:
   my-network:
-    image: ghcr.io/ted-h-com/my-network:0.2.0
+    image: ghcr.io/ted-h-com/my-network:0.3.0
 ```
 
 For the prebuilt image, skip the installer and local build. Run these commands.
@@ -206,12 +208,14 @@ English browser locales get English and all others get Traditional Chinese.
 Turn on **Show phone numbers of my region in local form** (off by default) to see valid `+` or `00` numbers
 from that region in local format on contacts and roles and as hints in card drafts, without changing saved values or exports.
 
+**On-device text recognition needs no API key.** Open a desktop or self-hosted draft, select **Read text on this device**, check the original text and choose which fields to fill. The browser reads the images from your installation and runs Tesseract locally. Vertical print, glare and mixed scripts can affect accuracy.
+
 **AI card reading is optional.** In Settings → AI card reading, choose a provider and model. Gemini, Claude
 and OpenAI require an API key. For an OpenAI-compatible server, enter its base URL and model ID.
 The key is optional if the server allows it. For environment setup, set `MYNETWORK_AI_PROVIDER`,
 `MYNETWORK_AI_MODEL` and the required key or URL. Setting the provider makes the app use only the
 AI connection settings from the environment. They appear read-only in Settings. Without AI, you can
-still store and crop cards, read QR codes and enter details yourself. Card search works on saved
+still store and crop cards, read QR codes, run local OCR and enter details yourself. Card search works on saved
 fields, including unlinked drafts. It does not read text from photos.
 
 **Editing settings on two devices.** The export and calendar language, default phone region, local number display, AI connection,

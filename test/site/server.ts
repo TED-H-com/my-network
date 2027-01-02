@@ -12,6 +12,10 @@ const types: Record<string, string> = {
 	".svg": "image/svg+xml",
 	".webp": "image/webp",
 	".png": "image/png",
+	".txt": "text/plain",
+	".wasm": "application/wasm",
+	".gz": "application/gzip",
+	".webmanifest": "application/manifest+json",
 };
 export async function serve() {
 	const server = createServer(async (req, res) => {

@@ -12,11 +12,11 @@ const clone = `git clone --branch main ${repo}.git && cd my-network`;
 export const copy = {
 	title: pair(
 		"我的人脈 My Network｜私人名片管理系統",
-		"My Network | Self-hosted business card manager",
+		"My Network | Private business card manager",
 	),
 	description: pair(
-		"架在自己機器上的私人名片管理系統。用一張臉串起多個身分與名片，中英文並列保存。",
-		"A private business card manager you host yourself. Link cards and roles with a face and keep both scripts together.",
+		"免註冊，直接在裝置上掃描名片，並列保存中英文與多重身分。支援瀏覽器、桌面版與自架。",
+		"Scan cards on your device without an account. Keep multiple roles and both scripts together in the browser, on desktop or on your own server.",
 	),
 	name: pair("我的人脈", "My Network"),
 	product: pair("我的人脈 · My Network", "My Network · 我的人脈"),
@@ -29,13 +29,15 @@ export const copy = {
 		privacy: pair("隱私", "Privacy"),
 		exports: pair("匯出", "Exports"),
 		performance: pair("效能", "Performance"),
-		install: pair("安裝", "Install"),
+		install: pair("自架", "Server"),
 	},
+	open: pair("立即使用", "Open web app"),
+	downloads: pair("下載與 Skills", "Downloads & Skills"),
 	lead: pair("一個人，", "One person."),
 	roles: pair("多重身分。", "Many roles."),
 	intro: pair(
-		"自己架設的私人名片管理系統。用一張臉串起同一個人的名片與身分，每個身分都能製作中英文並列的數位名片。",
-		"Host your own private business card manager. Link each person’s cards and roles by face and make a bilingual digital card for every role.",
+		"打開瀏覽器就能掃描名片，為每個身分製作中英文數位名片。免註冊，照片和聯絡人留在你的裝置。",
+		"Scan cards in your browser and create a bilingual digital card for each role. No account required. Photos and contacts stay on your device.",
 	),
 	release: pair(`最新發布版本 ${releaseTag}`, `Latest release ${releaseTag}`),
 	why: pair("為什麼要做我的人脈？", "Why My Network?"),
@@ -136,7 +138,7 @@ export const copy = {
 			pair("README.md#安全性", "README.en.md#security"),
 		],
 	] as const,
-	privacy: pair("資料與隱私", "Data and privacy"),
+	privacy: pair("桌面版與自架版的資料與隱私", "Desktop and server privacy"),
 	exports: pair("匯出與 API", "Exports and API"),
 	roundTrip: pair(
 		"將「我的人脈」的 CSV 或自用 vCard 4.0（每人一張）匯回為新聯絡人，可保留雙語姓名、讀音、暱稱、所有身分、職稱順序、聯絡方式的歸屬與沿革、標籤分類、備註與提醒。CSV 不含照片。搬移整套系統時，請用含圖片的 ZIP 備份保留來源名片與所有照片。",
@@ -201,7 +203,7 @@ export const copy = {
 			"Across five fresh processes with OpenCV in a worker, median peak event-loop delay was 39.0 ms for the first 3000×2250 JPEG and 40.1 ms for the next ten. Those ten took a median of 6.45 s in total.",
 		),
 	],
-	install: pair("三步驟開始使用", "Quick start"),
+	install: pair("自行架設伺服器", "Self-host a server"),
 	existingData: pair(
 		"已有資料嗎？新版第一次啟動時會更新資料庫。請先備份資料和主金鑰。",
 		"Already have data? The new version migrates the database on startup. Back up your data and master key first.",
@@ -209,8 +211,8 @@ export const copy = {
 	upgrade: pair("升級前的準備", "Before upgrading"),
 	upgradePath: pair("README.md#升級前的準備", "README.en.md#before-upgrading"),
 	needs: pair(
-		"需要 Git、Docker 與 Compose v2.24 以上。以下步驟會從 main 分支建置最新版，包含快速設定。v0.2.0 已支援 Google 聯絡人同步與 AI 每月額度，首次設定仍需手動輸入設定碼。",
-		"Requires Git, Docker and Compose v2.24 or newer. These steps build the latest source from main, including quick setup. The v0.2.0 release includes Google Contacts sync and monthly AI limits. Its setup screen requires manual entry of the code.",
+		"需要 Git、Docker 與 Compose v2.24 以上。以下步驟會從 main 分支建置最新版，包含快速設定。v0.3.0 支援私人設定連結與本機文字辨識。",
+		"Requires Git, Docker and Compose v2.24 or newer. These steps build the latest source from main, including quick setup. The v0.3.0 release includes private setup links and on-device text recognition.",
 	),
 	steps: [
 		pair("下載專案", "Clone the repository"),

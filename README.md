@@ -4,16 +4,20 @@
 [![Release](https://img.shields.io/github/v/release/TED-H-com/my-network)](https://github.com/TED-H-com/my-network/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**架在自己機器上的私人名片管理系統。** 一個人可以有許多身分與名片；姓名、組織、職稱、地址都同時保存中文與英文；
-用一張臉把這個人的所有名片串在一起；名片不只收進來，也能再輸出：等比例的名片掃描列印頁、每個身分重新排版的中英文
-數位名片（附 vCard QR code），以及手機和 Google 聯絡人匯入時不會把中文地址弄亂的檔案。
+**打開瀏覽器就能掃描名片，免註冊。** 同一位聯絡人可以有多個身分，姓名、組織、職稱和地址都能並列保存中英文。
 
-[English](README.en.md) · [專案網站](https://ted-h-com.github.io/my-network/) ·
-[最新發布版本 v0.2.0](https://github.com/TED-H-com/my-network/releases/tag/v0.2.0)
+[立即開啟名片夾](https://ted-h-com.github.io/my-network/?lang=zh-TW#app) · [桌面版下載](https://ted-h-com.github.io/my-network/?lang=zh-TW#download) · [AI Skills](skills/README.md) · [自行架設](#三步驟開始使用) · [English](README.en.md) · [最新發布版本 v0.3.0](https://github.com/TED-H-com/my-network/releases/tag/v0.3.0)
 
-這份說明以 `main` 的最新原始碼為準。初次設定時，打開私人連結或用手機掃描設定 QR code，就能設定通行密語。
-v0.2.0 已推出名片快手備份匯入、LINE 收圖、個人圖文選單、LIFF 登入、Google 聯絡人同步和 AI 每月額度。
-第一次使用請看[安裝步驟](#三步驟開始使用)。已有資料請先看[升級前的準備](#升級前的準備)。
+| 使用方式 | 第一次使用 | 資料位置 |
+|---|---|---|
+| [Web 版](https://ted-h-com.github.io/my-network/?lang=zh-TW#app) | 拍照或開啟圖片，核對中英文與 QR 內容，再儲存或下載 .vcf。等「已備妥離線掃描」出現後即可離線使用。 | 此瀏覽器的 IndexedDB。無帳號，不上傳名片。 |
+| [桌面版](desktop/README.md) | 下載 Windows x64、macOS Apple Silicon 或 Linux x64 版本。開啟後設定通行密語，無需 Docker 或網址。 | 電腦上的 SQLite 與照片資料夾。支援人臉比對、批次整理、列印及完整 ZIP 備份。 |
+| [AI Skills](skills/README.md) | 用 card-to-vcf 轉檔，或用 my-network 透過 MCP 查詢桌面版或自架版。 | 使用的 AI 助理可能將照片或查詢結果送給其服務商。 |
+| [自架版](#三步驟開始使用) | 需要自己的伺服器或跨裝置存取時使用。 | 自己的 SQLite 與檔案，或自己設定的 Supabase。 |
+
+Web 版第一次連線會下載網站與文字辨識模型，主機可以看到一般網頁請求。名片照片、辨識結果與備註由瀏覽器處理。瀏覽器資料及 .jsonl 備份未加密，同一來源的網頁可存取該瀏覽器儲存空間。請使用自己的裝置，定期備份並在換機或清除網站資料前匯出。還原只新增尚未存在的 ID。不同瀏覽器、主畫面安裝及桌面版不會自動同步。Web 備份限 Web 版還原。公開 .vcf 可帶到通訊錄，每個身分一張，不含照片及私人備註。「資料與匯出方式」下的私人 vCard 4.0 可搬到桌面版與自架版，保留同一人的多重身分和私人備註，不含照片。
+
+桌面安裝檔未使用發行者憑證簽署，macOS 版未經 Apple 公證，系統可能阻擋開啟。請參閱[安裝與檔案驗證](desktop/README.md)。下方完整功能與伺服器設定以桌面版核心和自架版為主，升級前請先[備份](#升級前的準備)。
 
 <p>
 <img src="docs/screenshots/person-390-zh-TW.webp" width="200" alt="一位在三個組織各有一個身分的聯絡人">
@@ -67,7 +71,9 @@ src/server/   設定、資料庫（Kysely）、檔案儲存、影像、人臉、
 src/web/      React 網頁 App，繁體中文優先，英文其次
 src/cli/      mynetwork 指令
 tools/        本機 AI 模擬伺服器、效能測試、展示截圖工具
-site/         專案網站（GitHub Pages）與在瀏覽器裡執行的名片設計器
+site/         專案網站、免安裝名片夾（IndexedDB）與數位名片設計器
+desktop/      Electron 桌面版與各平台打包程式
+skills/       名片轉檔與透過 MCP 管理聯絡人的 AI Skills
 test/         測試素材、整合測試輔助、Playwright 端到端測試
 ```
 
@@ -90,7 +96,7 @@ docker compose up -d --build --wait my-network
 docker compose exec my-network mynetwork --version
 ```
 
-目前 `main` 與 v0.2.0 發布版執行 `--version` 都會顯示 `0.2.0`。請重新載入網頁，登入後再核對資料。
+v0.3.0 發布版執行 `--version` 會顯示 `0.3.0`。請重新載入網頁，登入後再核對資料。
 若自行串接 HTTP API，請檢查[用戶端升級注意事項](docs/api.zh-TW.md)。
 
 若要退回舊版，先停止新版，保留升級後的資料，另用升級前的完整副本啟動舊版。副本不含升級後的編輯。
@@ -131,14 +137,14 @@ scripts/install.sh            # 建置映像檔，資料放在 ~/my-network-data
 容器日誌只顯示設定碼。可手動輸入，或執行 `docker compose exec my-network mynetwork setup-link http://127.0.0.1:8787`，
 依提示輸入設定碼以產生私人連結。若改過位址或連接埠，請換成實際使用的網址。
 
-**選用 v0.2.0 發布版映像檔。** GitHub Container Registry 提供 Linux amd64 和 arm64 映像檔。
-這個版本仍須手動輸入容器日誌中的一次性設定碼，沒有私人設定連結、設定 QR code 或 `setup-link` 指令。
+**選用 v0.3.0 發布版映像檔。** GitHub Container Registry 提供 Linux amd64 和 arm64 映像檔。
+此版本支援 `setup-link`，可依上方步驟開啟私人連結或輸入一次性設定碼。
 若選用這個版本，請依上段準備好 `.env` 和資料夾，再於 `compose.yaml` 旁建立 `compose.override.yaml`。
 
 ```yaml
 services:
   my-network:
-    image: ghcr.io/ted-h-com/my-network:0.2.0
+    image: ghcr.io/ted-h-com/my-network:0.3.0
 ```
 
 使用預建映像檔時，請略過安裝程式和本機建置步驟，執行下列指令。
@@ -177,11 +183,13 @@ Node 預設監聽 `127.0.0.1`。Compose 預設也只在主機的這個位址開�
 未儲存介面語言時，英文語系的瀏覽器顯示英文，其他語系顯示繁體中文。
 「以本地格式顯示我所在地區的電話號碼」預設關閉，開啟後，聯絡人與身分會以本地格式顯示該地區以 `+` 或 `00` 開頭的有效國際號碼，名片草稿也會提示本地格式，儲存與匯出的內容維持原樣。
 
+**本機文字辨識不需金鑰。** 在桌面版或自架版的名片草稿按「本機文字辨識」，核對原文並勾選要補入的欄位。瀏覽器會讀取此安裝中的名片圖片，在裝置上執行 Tesseract，無須將圖片送給外部 AI。草稿只提供建議，直排行距、反光和混合語言都可能影響辨識。
+
 **AI 名片辨識是選用功能。** 在「設定 → AI 名片辨識」選擇服務與模型。Gemini、Claude 和 OpenAI 需要 API 金鑰。
 相容 OpenAI 的伺服器需要填寫 API 基底網址和模型 ID，金鑰則依伺服器要求填寫。
 如要用環境變數設定，請填寫 `MYNETWORK_AI_PROVIDER`、`MYNETWORK_AI_MODEL` 和所需的金鑰或網址。
 設定 `MYNETWORK_AI_PROVIDER` 後，AI 連線只採用環境變數的設定，畫面上的連線設定也會改為唯讀。
-沒有 AI 時，一樣可以儲存、裁切名片、讀取 QR code 和自行輸入內容。搜尋名片時會比對已儲存的欄位，包含尚未連結聯絡人的草稿，不會從照片讀取文字。
+沒有 AI 時，一樣可以儲存、裁切名片、讀取 QR code、使用本機文字辨識和自行輸入內容。搜尋名片時會比對已儲存的欄位，包含尚未連結聯絡人的草稿，不會從照片讀取文字。
 
 **在多部裝置上編輯設定。** 匯出與日曆語言、預設電話地區、電話號碼顯示格式、AI 連線、人臉辨識門檻（含建議值），以及 Google 聯絡人的
 傳送對象與每日排程，尚未編輯的欄位會隨其他裝置的變更更新。選擇 Google 聯絡人的傳送對象時，若選取的標籤相同，

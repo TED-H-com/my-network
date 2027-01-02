@@ -2,13 +2,17 @@
 <html lang="zh-TW">
  <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>我的人脈 My Network｜私人名片管理系統</title>
-  <meta name="description" content="架在自己機器上的私人名片管理系統。用一張臉串起多個身分與名片，中英文並列保存。" />
+  <meta name="description" content="免註冊，直接在裝置上掃描名片，並列保存中英文與多重身分。支援瀏覽器、桌面版與自架。" />
   <meta property="og:title" content="我的人脈 My Network｜私人名片管理系統" />
-  <meta property="og:description" content="架在自己機器上的私人名片管理系統。用一張臉串起多個身分與名片，中英文並列保存。" />
+  <meta property="og:description" content="免註冊，直接在裝置上掃描名片，並列保存中英文與多重身分。支援瀏覽器、桌面版與自架。" />
   <meta property="og:image" content="https://ted-h-com.github.io/my-network/og.png" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="theme-color" content="#1e3a8a" />
+  <link rel="manifest" href="%BASE_URL%manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="%BASE_URL%apple-touch-icon.png" />
   <link rel="icon" href="%BASE_URL%icon.svg" type="image/svg+xml" />
  </head>
  <body>

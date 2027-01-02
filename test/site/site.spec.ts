@@ -49,12 +49,12 @@ for (const language of ["zh-TW", "en"]) {
 		await expect(tips).toContainText(zh ? "一次性設定碼" : "one-time setup code");
 		await expect(install).toContainText(
 			zh
-				? "v0.2.0 已支援 Google 聯絡人同步與 AI 每月額度"
-				: "v0.2.0 release includes Google Contacts sync and monthly AI limits",
+				? "v0.3.0 支援私人設定連結與本機文字辨識"
+				: "v0.3.0 release includes private setup links and on-device text recognition",
 		);
 		await expect(page.locator('#home a[href*="/releases/tag/"]')).toHaveAttribute(
 			"href",
-			"https://github.com/TED-H-com/my-network/releases/tag/v0.2.0",
+			"https://github.com/TED-H-com/my-network/releases/tag/v0.3.0",
 		);
 		await expectNoHorizontalOverflow(page);
 	});
