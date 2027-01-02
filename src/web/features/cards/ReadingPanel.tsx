@@ -50,7 +50,7 @@ export function ReadingPanel({ card, draft, onChange }: Props) {
 	return reading && <Offers draft={draft} reading={reading} onChange={onChange} />;
 }
 
-function Offers({ draft, reading, onChange }: Omit<Props, "card"> & { reading: CardDraft }) {
+export function Offers({ draft, reading, onChange }: Omit<Props, "card"> & { reading: CardDraft }) {
 	const t = useT();
 	const toast = useToast();
 	const region = usePreferences()?.defaultRegion;

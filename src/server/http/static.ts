@@ -17,6 +17,7 @@ const MIME: Record<string, string> = {
 	".ico": "image/x-icon",
 	".woff2": "font/woff2",
 	".wasm": "application/wasm",
+	".gz": "application/gzip",
 	".txt": "text/plain; charset=utf-8",
 	".map": "application/json; charset=utf-8",
 };
@@ -63,6 +64,12 @@ export function webClient(webDir: string): MiddlewareHandler {
 			c.header(
 				"Content-Security-Policy",
 				"default-src 'none'; connect-src 'self'; frame-ancestors 'none'",
+			);
+		}
+		if (file === join(root, "ocr", "worker.min.js")) {
+			c.header(
+				"Content-Security-Policy",
+				"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; frame-ancestors 'none'",
 			);
 		}
 		const headers = {

@@ -42,6 +42,7 @@ import {
 import { Alert } from "../../ui/recoveryFocus.tsx";
 import { LimitButton, TextLimitScope, useOverLimitField } from "../../ui/textLimits.tsx";
 import { DraftEditor } from "./DraftEditor.tsx";
+import { LocalReading } from "./LocalReading.tsx";
 import { Match } from "./Match.tsx";
 import { canPreview, editChanged, wallCardUrl, wallFilters, wallUrl } from "./model.ts";
 import { Pictures } from "./Pictures.tsx";
@@ -657,6 +658,7 @@ function DraftPanel({ review }: { review: ReviewState }) {
 	return (
 		<fieldset className="min-w-0 grid gap-3" disabled={busy}>
 			<SectionHeader title={t("cards.editor")} count={data.uncertain.length} />
+			<LocalReading key={card.imageRev} card={card} draft={data} onChange={change} />
 			<ReadingPanel card={card} draft={data} onChange={change} />
 			<DraftEditor addToNote={review.edits.addToNote} draft={data} onChange={change} />
 			<LimitButton

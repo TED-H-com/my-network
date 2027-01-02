@@ -1,0 +1,22 @@
+{
+  "name": "my-network-desktop",
+  "productName": "My Network",
+  "description": "A private, local business card and contact manager",
+  "version": "0.0.0",
+  "author": "TED-H-com",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": {
+    "prepare-runtime": "node prepare.mjs",
+    "start": "electron .",
+    "test": "node --test runtime.test.mjs",
+    "package": "node prepare.mjs && electron-builder --config builder.cjs --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.8.3",
+    "electron-builder": "26.18.0"
+  },
+  "desktopName": "my-network.desktop"
+}
