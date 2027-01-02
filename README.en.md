@@ -393,12 +393,12 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   empty installation on either backend.
 - **API and MCP.** A REST API with read or write tokens, and an MCP server (HTTP and stdio) so AI assistants can
   share the same address book.
-- **Version check.** **Settings → About** shows the server version. Pressing **Check for a newer version** asks
-  GitHub for the latest release, and a newer release links to its notes. Nothing is checked unless you press it, and
-  nothing is installed automatically.
+- **Version check.** **Settings → About** shows the server version. Choose **Check for a newer version**,
+  run `mynetwork release-check` or call `POST /api/settings/release-check` as the owner to query GitHub.
+  A newer release links to its notes. The app never checks for or installs updates automatically.
 - **Private by default.** One owner, passphrase sign-in by default, no telemetry. Face matching runs locally.
   Docker includes the models. Other installations fetch missing or damaged models by default.
-  Optional AI, Google authorization and sync, and Supabase storage use the services you configure.
+  Optional AI, Google authorization and sync, LINE and Supabase storage use the services you configure.
 
 ## Where your data lives
 
@@ -713,8 +713,9 @@ This optional sync was built and tested against the local emulator only. It stil
    of type Web application. Add the exact URI under Authorized redirect URIs. Enter the client ID and secret
    in Settings, select **Connect Google** and approve access within 10 minutes. Reconnect with the same account if prompted.
 4. Choose everyone active or people with any of up to 500 selected tags. Save changes and choose **Send now**. Daily sync is
-   off by default. When enabled, it runs once per local day and receives before sending. If the receive fails
-   or you cancel it, the send is skipped and the next scheduled run is tomorrow. During a send, cancellation
+   off by default. When enabled, it schedules at most one run per local day and receives before sending.
+   The same run can retry a temporary receive failure. If receiving ultimately fails or you cancel it,
+   the run skips sending. During a send, cancellation
    takes effect after the current batch.
    If a send cannot confirm its hold on Google for 30 seconds, for example because the database stops
    answering, it stops before the next change and retries automatically.
@@ -732,9 +733,10 @@ Sending preserves independent Google edits and asks before overwriting conflicti
 On receipt, Review shows previous values alongside changes or removals. Sending can stop automatically after a permanent deletion.
 The unlinked count and date come from the last successful full read. After you switch accounts, **Last receive** hides the previous account’s preview count and date.
 Importing contacts reduces that count by the number of new links.
-Google may take several minutes to show recent changes. After the first full read, only changes are requested.
-The sync token expires seven days after a full read. My Network then reads all contacts again and reuses
-open questions.
+Google may take several minutes to show recent changes. A full read requests the account’s Google contacts,
+including unlinked ones. Tag selection limits sends only. My Network normally requests changes after the
+first full read. If the sync token expires or the requested fields change, it reads all contacts again
+and reuses open questions.
 
 To bring in existing Google contacts, choose **Preview import** in **Settings → Google Contacts**.
 Settings shows the check time when there is nothing to import and tells you when a preview stopped.
@@ -992,9 +994,9 @@ month for the current one). Only an owner session can `PUT /api/settings/ai/limi
 `base`. Copy the three values from the usage response’s top-level `limits` into `base`. A stale base returns 409. Scripts can explicitly
 send `base: null` to skip the check.
 
-With Claude, the adapter turns on Anthropic's server-side refusal fallback (beta `server-side-fallback-2026-07-01`)
-for the models that accept it: a request the model declines is re-run on the model Anthropic chooses for that case,
-and that run is billed at the fallback model's rate.
+For some Claude models, the adapter requests Anthropic’s server-side refusal fallback
+(beta `server-side-fallback-2026-07-01`). If the beta request returns HTTP 400, the adapter retries
+without the beta. If a fallback model answers, check Anthropic’s rates for that model.
 
 **What was and was not tested.** Every adapter was built from the providers' documentation and is tested end to
 end against a local mock server (`tools/mock-upstream`) that speaks each provider's wire format, including errors,
@@ -1009,7 +1011,7 @@ Face detection and recognition run on your server with two models from
 both files (38.9 MB). Outside Docker, `MYNETWORK_FACE_MODELS=auto` checks SHA-256 by default, downloads missing
 or damaged files from a pinned GitHub commit and retries failed downloads. With `manual`, supply the files or run
 `mynetwork models fetch`. Check them with `mynetwork models status`. Use `off` to disable faces.
-The release check contacts `api.github.com` only when the owner asks through About or the command line.
+The release check contacts `api.github.com` only on request through About, the command line or the owner-only API endpoint.
 GitHub sees the server’s IP address. The request includes no contacts, settings or installed version.
 
 On a contact’s page, add or remove portraits, assign or reject face matches and set or clear an avatar.
@@ -1124,7 +1126,7 @@ and `cursor`. Pass `nextCursor` back as `cursor` until it is `null`. Use UUIDv7 
 | `get_dashboard` | read | `{}` | Get totals, due and upcoming reminders, recent contacts and open question counts by kind. |
 | `get_google_sync_status` | read | `{}` | Check connection, selection, last send and receive, pending import count and preview time, open Google question count and number of stopped contacts. |
 | `get_ai_usage` | read | Optional `month` (`YYYY-MM`, default current) | Get usage by purpose and model, limits and 12 months of totals ending in that month. |
-| `ask_contacts` | write | `question` (1–500 characters), `limit` | A billed AI search. If AI finds no search intent or filters, keyword search uses the whole question. Over about 200 characters, shorten it and ask again. Oversized interpretations are refused in full. To page locally without another AI call, use `search_contacts` with the returned `query` as `filters` and `people.nextCursor` as `cursor`. |
+| `ask_contacts` | write | `question` (1–500 characters), `limit` | An AI search that counts toward quota and may incur charges. If AI finds no search intent or filters, keyword search uses the whole question. Over about 200 characters, shorten it and ask again. Oversized interpretations are refused in full. To page locally without another AI call, use `search_contacts` with the returned `query` as `filters` and `people.nextCursor` as `cursor`. |
 | `log_contact` | write | `personId`, optional `date` | Log contact, defaulting to today in the installation’s time zone. |
 | `set_followup` | write | `personId`, `date`, optional `note` | Set the date or clear it with `"date": null`. Omit `note` to keep it, send `""` to clear it or supply new text. |
 | `append_note` | write | `personId`, nonblank `text` | Append a dated paragraph. The combined note must fit the 20,000-character limit. |
@@ -1429,7 +1431,7 @@ npm run test:supabase:down
 ## Current limits
 
 - See [limits and what is not confirmed for 名片快手 backups and LINE](#input-limits).
-- Receiving from Google Contacts covers linked people only. Use **Preview import** for unlinked Google contacts.
+- Review compares active linked contacts still syncing with Google. Use **Preview import** for unlinked Google contacts.
   Changes to names, organizations, titles, departments, addresses and notes are edited by hand.
 - CSV and vCard imports accept up to 20,000 contacts per file. New contacts are saved in batches of up to 400. Merges and
   photos are processed individually. If the connection drops, the current batch finishes and earlier saves

@@ -26,6 +26,16 @@ test.afterAll(async () => {
 });
 
 for (const language of ["zh-TW", "en"]) {
+	test(`${language} designer deep link opens at the card controls`, async ({ page }) => {
+		await page.goto(`${server.url}?lang=${language}#designer`);
+		await expect(page.locator("html")).toHaveAttribute("lang", language);
+		const designer = page.locator("#designer");
+		await expect(designer.locator("h2")).toBeInViewport({ ratio: 1 });
+		await expect(
+			designer.getByLabel(language === "en" ? "Person" : "聯絡人", { exact: true }),
+		).toBeInViewport({ ratio: 1 });
+	});
+
 	test(`${language} navigation, screens and local card designer`, async ({
 		page,
 		context,
