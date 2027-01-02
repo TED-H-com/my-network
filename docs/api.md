@@ -620,6 +620,9 @@ reserving a snapshot. The download checks the current data again.
 
 ## Google
 
+Google Contacts sync is optional. The integration tests use a local emulator. Confirm the connection,
+import and sync behaviour with your own Google account before relying on them.
+
 | Method | Path | Access | What it does |
 |---|---|---|---|
 | GET | `/api/google/status` | read | Check the account, selection, last send and receive (`lastReceive`), conflicts and `stopped` count. The connected account’s `importPreview` includes `count` and the check time `at`. A zero count means there is no preview to open. Owner sessions also receive `stoppedContacts`. Each entry includes `googleSyncCleared`, true if the sync record was cleared. In that case **Send again** makes a new contact on the next send and leaves the old Google contact unchanged. |
@@ -628,7 +631,7 @@ reserving a snapshot. The download checks the current data again.
 | GET | `/api/google/callback` | owner | Complete Google authorization and redirect to settings. A running send redirects the browser with `authorization=busy`. |
 | POST | `/api/google/start-over` | owner | Clear local links and pending creates to start over with the confirmed account. |
 | POST | `/api/google/disconnect` | owner | Disconnect the Google account and remove its local refresh token. |
-| PUT | `/api/google/options` | owner | Set contact selection and daily sending. Include the [original options](#settings) in `base`. |
+| PUT | `/api/google/options` | owner | Select contacts to send and configure daily sync. Include the [original options](#settings) in `base`. |
 | POST | `/api/google/import/preview` | owner | Queue a full read of unlinked contacts. Returns a job `id` (202). |
 | GET | `/api/google/import/preview` | owner | Read the current `previewId` and file-import style `contacts` with active duplicate candidates and organization matches. A contact includes `sharedWork: true` when work details will go into personal details because Google lists several organizations. |
 | POST | `/api/google/import/apply` | owner | Queue `{previewId, decisions}` using file import decisions. Omitted positions are skipped. Returns a job `id` (202). |
@@ -646,6 +649,8 @@ reserving a snapshot. The download checks the current data again.
 - Only `Sec-Fetch-Mode: navigate` turns callback application errors into 302 redirects to those settings with `authorization=busy`, `email` or `failed`. Other clients receive the application error, such as 503 `busy`.
 - `start-over` takes `{email, linkEmail, confirmed:true}` (nullable `linkEmail`) and returns 204. A 409 means the accounts changed or no longer differ. `disconnect` needs no body and returns `revoked`.
 - PUT `options` takes `tagIds`, boolean `daily` and [`base`](#settings). Set `tagIds` to `null` for all active contacts or pass 1–500 UUIDv7 tag IDs for active contacts with any listed tag. The `base` comparison ignores tag order and duplicates.
+- The tag selection limits sends. A full sync reads Google contacts across the account, including unlinked contacts. Review compares active linked contacts still syncing. Use `import/preview` and `import/apply` to add unlinked contacts.
+- With `daily: true`, each scheduled run receives first. It skips sending if the receive is cancelled or ultimately fails. The default is `false`.
 - POST `import/preview`, `receive` and `send` need no body. Like `import/apply`, they return 202 with `id` and `created`. Poll `import/jobs/:id` for import results.
 - GET `import/preview` then POST `import/apply` with `previewId` and [`decisions`](#import) as a JSON array. The job checks positions and requires a preview candidate for each merge. On 409 with reason `google_import_stale`, preview again.
 - If you cancel an apply between attempts, the worker uses the connected account’s preview without contacting Google again. Once `done`, a partially saved apply returns `cancelled: true`, `saved` and a `report` with the remaining positions in `skipped`. Cancelling before the first save while queued leaves the preview available and returns only `status` and `cancelled`.
@@ -687,8 +692,7 @@ For `PUT /api/settings/ai/limits`, send all three new values and copy the `limit
 }
 ```
 
-Each monthly limit accepts a nonnegative integer or `null` for unlimited use. Zero pauses billed
-calls. `warningPercent` is an integer from 1 to 100. A missing or incomplete `base` returns 400
+Each monthly limit accepts a nonnegative integer or `null` for unlimited use. Zero blocks new calls that count toward quota. Calls already in progress can still finish and incur charges. `warningPercent` is an integer from 1 to 100. A missing or incomplete `base` returns 400
 `bad_request`. Scripts can send `"base": null` to replace all three values unconditionally.
 
 Success returns the three saved values. If any original value differs, the server writes nothing
@@ -740,7 +744,7 @@ Nothing is saved. Tests use a local emulator only. `MYNETWORK_TEST_RELEASES_ORIG
 **Requests**
 
 - Preferences require `language` (`zh-TW` or `en`) and `defaultRegion` (supported two-letter country code). The boolean `showLocalNumbers` controls local display of valid international numbers from that region. It defaults to `false` when omitted from stored preferences, the request or its `base`. Face settings require `0 ≤ suggestThreshold ≤ strongThreshold ≤ 1`. Both PUTs require `base`.
-- GET `ai/usage` accepts only `month?` (`YYYY-MM`, default current month). `months` covers the 12 months ending then. `byPurpose` lists `card_read`, `search`, `tags`, `letter`, `probe`, `models` and `eval`. Only `models` is exempt from quota. PUT `ai/limits` takes `monthlyCalls`, `monthlyTokens`, `warningPercent` and `base`.
+- GET `ai/usage` accepts only `month?` (`YYYY-MM`, default current month). `months` covers the 12 months ending then. `byPurpose` lists `card_read`, `search`, `tags`, `research`, `letter`, `probe`, `models` and `eval`. Only `models` is exempt from quota. PUT `ai/limits` takes `monthlyCalls`, `monthlyTokens`, `warningPercent` and `base`.
 - PUT `ai` requires `provider` (gemini, anthropic, openai, openai-compatible or null), `model` (trimmed, up to 200 characters), `baseUrl` (HTTP or HTTPS URL, empty string or null), `apiKey` (up to 500 characters or null) and `base`.
 - Exclude `apiKey`, `hasApiKey` and `fromEnvironment` from `base`. The comparison cannot detect a key-only change. Key reuse ignores scheme and host case and trailing slashes, but preserves path case.
 - POST `ai/models` takes `provider` (non-null), `baseUrl` and `apiKey` and returns `provider` and `models`.

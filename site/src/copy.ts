@@ -237,8 +237,8 @@ export const copy = {
 	limits: pair("目前的限制", "Current limits"),
 	limitations: [
 		pair(
-			"從 Google 聯絡人接收只涵蓋已連結的聯絡人。如需加入未連結的 Google 聯絡人，請到「設定 → Google 聯絡人」選「預覽匯入」。姓名、組織、職稱、部門、地址和備註的變更請手動編輯。",
-			"Receiving from Google Contacts covers linked people only. In Settings → Google Contacts, choose Preview import for unlinked Google contacts. Changes to names, organizations, titles, departments, addresses and notes are edited by hand.",
+			"完整接收會讀取帳戶內的 Google 聯絡人，包含未連結者。標籤只限制傳送範圍。如需加入未連結的 Google 聯絡人，請到「設定 → Google 聯絡人」選「預覽匯入」。姓名、組織、職稱、部門、地址和備註的變更請手動編輯。",
+			"A full sync reads the account’s Google contacts, including unlinked contacts. Tag selection limits sends only. In Settings → Google Contacts, choose Preview import for unlinked Google contacts. Changes to names, organizations, titles, departments, addresses and notes are edited by hand.",
 		),
 		pair(
 			"每個 CSV 或 vCard 檔案最多 20,000 位聯絡人。新增時每批最多 400 位，合併與照片逐筆處理。斷線時會完成當前批次，已儲存的資料會保留。重試前請重新預覽。",
@@ -389,8 +389,8 @@ export const privacy = [
 	[
 		pair("手動檢查版本", "Manual version check"),
 		pair(
-			"「設定 → 關於」會顯示伺服器版本。只有在這裡或命令列要求檢查時，才會向 api.github.com 查詢最新版本。GitHub 會看到伺服器的 IP 位址，請求不含聯絡人、帳號、設定或目前版本。",
-			"Settings → About shows the server version. Only a check from About or the CLI asks api.github.com for the latest release. GitHub sees the server’s IP address. The request includes no contacts, account, settings or installed version.",
+			"「設定 → 關於」會顯示伺服器版本。只有透過「關於」、命令列或擁有者的 API 請求主動檢查新版本時，才會向 api.github.com 查詢。GitHub 會看到伺服器的 IP 位址，請求不含聯絡人、帳號、設定或目前版本。",
+			"Settings → About shows the server version. The app checks api.github.com for the latest release only on request through About, the CLI or the owner-only API endpoint. GitHub sees the server’s IP address. The request includes no contacts, account, settings or installed version.",
 		),
 	],
 	[
@@ -608,7 +608,10 @@ export const tools = [
 	[
 		"ask_contacts",
 		"write",
-		pair("一句話轉成篩選條件（AI 計費）", "Turn a question into filters (billed AI call)"),
+		pair(
+			"一句話轉成篩選條件（計入 AI 額度，可能產生費用）",
+			"Turn a question into filters (counts toward AI quota and may incur charges)",
+		),
 	],
 	["log_contact", "write", pair("記錄聯絡日期", "Log an interaction")],
 	[

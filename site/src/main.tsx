@@ -10,7 +10,7 @@ import {
 	ScanLine,
 	X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AppError } from "../../src/shared/errors.ts";
 import type { UiLanguage } from "../../src/shared/vocab.ts";
@@ -190,6 +190,11 @@ function App() {
 		url.searchParams.set("lang", other);
 		history.replaceState(null, "", url);
 	}
+	useLayoutEffect(() => {
+		// The browser can look for the initial fragment before React mounts the sections.
+		const id = location.hash.slice(1);
+		if (id) document.getElementById(id)?.scrollIntoView();
+	}, []);
 	useEffect(() => {
 		document.documentElement.lang = language;
 		document.title = c.title[language];

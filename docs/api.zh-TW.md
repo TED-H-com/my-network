@@ -603,6 +603,8 @@ GET 會在開始下載 ZIP 前，依圖片記錄的大小和清單的最大可�
 
 ## Google 聯絡人
 
+Google 聯絡人同步是選用功能。整合測試使用本機模擬服務，實際使用前請先用自己的 Google 帳戶確認連線、匯入和同步結果。
+
 | 方法 | 路徑 | 權限 | 用途 |
 |---|---|---|---|
 | GET | `/api/google/status` | read | 查詢連結的帳戶、傳送範圍、上次傳送與接收（`lastReceive`）的結果、衝突筆數與停止傳送人數（`stopped`）。目前帳戶的匯入預覽 `importPreview` 提供筆數 `count` 及檢查時間 `at`。筆數為 0 時，沒有可開啟的預覽。擁有者另可查看 `stoppedContacts` 清單。每筆都有 `googleSyncCleared`，為 true 表示同步紀錄已清除。此時選擇「恢復傳送」，下次傳送會在 Google 新增聯絡人，原有的 Google 聯絡人維持原狀。 |
@@ -611,7 +613,7 @@ GET 會在開始下載 ZIP 前，依圖片記錄的大小和清單的最大可�
 | GET | `/api/google/callback` | owner | 完成 Google 授權並重新導向設定頁面。若正在傳送，瀏覽器重新導向時會帶入 `authorization=busy`。 |
 | POST | `/api/google/start-over` | owner | 清除本機連結與待確認的新增紀錄，改用已確認的帳戶重新開始。 |
 | POST | `/api/google/disconnect` | owner | 中斷 Google 帳戶連結並移除本機的更新權杖。 |
-| PUT | `/api/google/options` | owner | 依標籤選取聯絡人或納入所有使用中的聯絡人，並設定是否每天傳送。`base` 須包含[原本的選項](#設定)。 |
+| PUT | `/api/google/options` | owner | 選擇要傳送的聯絡人並設定是否每天自動同步。`base` 須包含[原本的選項](#設定)。 |
 | POST | `/api/google/import/preview` | owner | 將完整讀取未連結聯絡人的作業排入佇列，回傳作業 `id`（202）。 |
 | GET | `/api/google/import/preview` | owner | 讀取目前的 `previewId` 與 `contacts`，格式同檔案匯入，包含仍在使用中且可能重複的人選與組織比對結果。若 Google 列出多個組織，匯入時會將公司聯絡方式放在個人聯絡方式中，該筆聯絡人會包含 `sharedWork: true`。 |
 | POST | `/api/google/import/apply` | owner | 傳入 `{previewId, decisions}`，選項同檔案匯入，未指定的項目略過。回傳作業 `id`（202）。 |
@@ -629,6 +631,8 @@ GET 會在開始下載 ZIP 前，依圖片記錄的大小和清單的最大可�
 - 只有 `Sec-Fetch-Mode: navigate` 會將回呼處理時的應用程式錯誤轉成 302，導回上述設定頁並加上 `authorization=busy`、`email` 或 `failed`。其他用戶端會收到原本的應用程式錯誤，例如 503 `busy`。
 - `start-over` 傳 `{email, linkEmail, confirmed:true}`（`linkEmail` 可為 null），回傳 204。帳戶仍須不一致且與畫面資料相符，否則回傳 409。`disconnect` 不需本文，回傳 `revoked`。
 - PUT `options` 傳 `tagIds`、布林值 `daily` 和 [`base`](#設定)。`tagIds` 填 `null` 可選取所有使用中的聯絡人，或傳 1–500 個 UUIDv7 標籤 ID，選取符合任一標籤的使用中聯絡人。比對 `base` 時忽略標籤順序及重複值。
+- 標籤只限制傳送範圍。完整接收時會讀取帳戶內的 Google 聯絡人，包含未連結者。「待確認」會比對已連結且未停止同步的使用中聯絡人。要加入未連結的聯絡人，請使用 `import/preview` 和 `import/apply`。
+- `daily` 預設為 `false`。設為 `true` 後，每次排程會先接收再傳送。若接收時取消或最終接收失敗，當次就不會傳送。
 - POST `import/preview`、`receive` 和 `send` 不需本文。這三者和 `import/apply` 都回傳 202 及 `id`、`created`。請用 `import/jobs/:id` 輪詢匯入結果。
 - 先 GET `import/preview`，再 POST `import/apply`，傳 `previewId` 和 JSON 陣列格式的 [`decisions`](#匯入)。作業會檢查項次，合併對象須為預覽中的候選人。若收到 409 且原因為 `google_import_stale`，請重新預覽。
 - 如果在匯入等待重試時取消，背景作業會使用目前連結帳戶的預覽，不會再向 Google 發出請求。若已儲存部分資料，狀態為 `done` 時會回傳 `cancelled: true`、`saved` 和 `report`，其餘項次會列在 `skipped`。若作業仍在排隊且尚未儲存任何資料，取消後會保留預覽，只回傳 `status` 和 `cancelled`。
@@ -658,7 +662,7 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 `base` 和 `stored` 均不含憑證。由環境變數管理的 AI 連線仍為唯讀。
 
 `PUT /api/settings/ai/limits` 須傳入三個新值，並將 `GET /api/settings/ai/usage` 回應中的 `limits`
-物件放入 `base`。以下範例只調整提醒比例，計費呼叫仍維持暫停。
+物件放入 `base`。以下範例只調整提醒比例，新的計次呼叫仍維持暫停。
 
 ```json
 {
@@ -669,7 +673,7 @@ AI 的 `apiKey` 只放在請求最外層。填入新金鑰可取代原金鑰，�
 }
 ```
 
-每月次數與 Token 上限可填非負整數或 `null`（不限），填 0 可暫停計費呼叫。`warningPercent` 須為 1 到 100 的整數。
+每月次數與 Token 上限可填非負整數或 `null`（不限），填 0 可暫停新的計次呼叫。進行中的呼叫仍可能完成並產生費用。`warningPercent` 須為 1 到 100 的整數。
 若省略 `base` 或未提供完整的三個原值，會回傳 400 `bad_request`。指令碼可明確傳入 `"base": null` 略過檢查，直接覆寫三個值。
 
 成功時會回傳儲存後的三個值。若任一原值已變更，伺服器不會寫入任何資料，並回傳 409 `conflict`。
@@ -720,7 +724,7 @@ GitHub 回傳 404 時結果為 `none`。本機版本號無效時回傳 `unknown`
 **請求**
 
 - 偏好設定須傳 `language`（`zh-TW` 或 `en`）及 `defaultRegion`（支援的兩碼國家代碼）。布林值 `showLocalNumbers` 控制是否以本地格式顯示該地區的有效國際號碼，儲存的偏好設定、請求或 `base` 省略此欄時預設為 `false`。人臉設定須符合 `0 ≤ suggestThreshold ≤ strongThreshold ≤ 1`。兩種 PUT 都須傳 `base`。
-- GET `ai/usage` 只接受 `month?`（`YYYY-MM`，預設當月）。`months` 包含截至該月的 12 個月。`byPurpose` 列出 `card_read`、`search`、`tags`、`letter`、`probe`、`models` 及 `eval`。只有 `models` 不計入額度。PUT `ai/limits` 傳 `monthlyCalls`、`monthlyTokens`、`warningPercent` 及 `base`。
+- GET `ai/usage` 只接受 `month?`（`YYYY-MM`，預設當月）。`months` 包含截至該月的 12 個月。`byPurpose` 列出 `card_read`、`search`、`tags`、`research`、`letter`、`probe`、`models` 及 `eval`。只有 `models` 不計入額度。PUT `ai/limits` 傳 `monthlyCalls`、`monthlyTokens`、`warningPercent` 及 `base`。
 - PUT `ai` 須傳 `provider`（gemini、anthropic、openai、openai-compatible 或 null）、`model`（去除頭尾空白後最多 200 個字元）、`baseUrl`（HTTP 或 HTTPS 網址、空字串或 null）、`apiKey`（最多 500 個字元或 null）及 `base`。
 - `base` 不可含 `apiKey`、`hasApiKey` 或 `fromEnvironment`。只變更金鑰時，比對無法察覺。判斷能否沿用金鑰時，會忽略通訊協定及主機名稱的大小寫與結尾斜線，路徑則區分大小寫。
 - POST `ai/models` 傳不可為 null 的 `provider`，以及 `baseUrl` 和 `apiKey`，回傳 `provider` 和 `models`。
