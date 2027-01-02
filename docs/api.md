@@ -2,7 +2,10 @@
 
 [繁體中文](api.zh-TW.md)
 
-**Upgrading a v0.1.0 client to v0.2.0**
+This reference covers the current `main` branch. See the [installation guide](../README.en.md#quickstart)
+for the differences between first-time setup on `main` and the v0.2.0 release image.
+
+**Upgrading a v0.1.0 client**
 
 Include the original values in `base` when editing [tags](#tags) or updating [settings](#settings)
 such as preferences, AI connections and face thresholds. Omitting `base` returns 400.
@@ -88,6 +91,7 @@ For `POST /api/mcp` setup and tool permissions, see [API and MCP](../README.en.m
 **Requests**
 
 - `GET /api/session`, setup and login return `authenticated`, `setupRequired`, `loginMethod`, `passphraseMinLength`, `via` and `scope`.
+- On `main`, private setup links and terminal QR codes use `/setup#code=XXXX-XXXX-XXXX`. The fragment stays in the browser during navigation. The web app removes it from the address bar, then sends the code in the JSON body of `POST /api/setup` when you submit the passphrase. Keep the link and code private. After a reload, reopen the link or enter the code manually. A restart invalidates the previous code.
 - Setup takes `{code, passphrase}` (trimmed `code` 1–64 Unicode code points). Login takes `{passphrase, email?}`. For Supabase, supply `email` (trimmed, up to 320 code points) and put the password in `passphrase`.
 - Successful setup and login set the session cookie. Only requests without `Authorization` also get a signed device cookie for a separate failed sign-in limit.
 - Change the passphrase with `{current, next}` (204). Each passphrase or password field accepts 1–2,000 Unicode code points including spaces. New local passphrases need at least 10 characters and at most 1,024 UTF-8 bytes after NFKC normalization.
@@ -221,6 +225,7 @@ Contact details and edits include bilingual `familyName` and `givenName`. On POS
 - Malformed JSON, unknown or duplicate parts, invalid draft fields or corners, and missing prerequisites give 400 `bad_request` naming the part. A back outline requires `back`.
 - A supplied draft creates an unassigned card with `status: "draft"`, `hasImportDraft: true`, `draftSource: "import"` and `extractionStatus: "not_requested"`. The app prepares the pictures locally and keeps the supplied fields. Processing continues to `ready`. Codes stay visible alongside the draft. Edits change the source to `owner`. Reset without `to` restores the supplied fields.
 - No AI reading of that card takes place until the signed-in owner calls this card’s `reprocess` route (tokens get 403 on the first request). Until then, picture changes and `read-waiting` skip AI reading. The first reading keeps the draft even with `replaceDraft: true`. Later picture changes can trigger another reading. After confirmation, separate requests for public research or tag suggestions can send saved contact and role details without any prior AI reading.
+- When filling a draft from a QR code alone, the server does not guess how to split a single mixed-script vCard `FN` into local and Latin name fields. This can also affect a digital card PNG uploaded back into the app. If no separate names are available, check `codes[].text` and supply the missing names in the draft before confirmation.
 - Each plain-text QR code (`kind: "text"`) allows up to 500 UTF-16 code units before whitespace cleanup. Longer text is left out in full from local draft filling and every AI request, including late readings and comparisons. The photos still go to the provider as usual. There is no extra call. This limit does not apply to vCards or URLs.
 - Card details retain the full original in `codes[].text`. A structured QR code that exceeds a reading limit is omitted whole from local filling and the decoded hints sent to the provider. If merging an otherwise valid code would exceed a limit, only that code is left out of the result. The reading and other codes remain usable.
 - Match `codeId` to `codes[].id` in `extraction.omittedQrCodes`, or in the card’s top-level `omittedQrCodes` for local checks while a reading is pending, skipped or failed. Match the current code IDs because a previous reading can remain after a retake. Completed comparisons use `items[].omittedQrCodes`. Entries are `{codeId, reason: "text_too_long", limit: 500}` for plain text or `{codeId, reason: "field_too_long", field, limit}` for structured data.

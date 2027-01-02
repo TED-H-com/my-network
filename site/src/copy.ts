@@ -7,7 +7,7 @@ export type Translate = (label: Label) => string;
 const pair = (zh: string, en: string): Label => ({ "zh-TW": zh, en });
 export const repo = "https://github.com/TED-H-com/my-network";
 export const releaseTag = `v${version}`;
-const clone = `git clone --branch ${releaseTag} ${repo}.git && cd my-network`;
+const clone = `git clone --branch main ${repo}.git && cd my-network`;
 
 export const copy = {
 	title: pair(
@@ -209,8 +209,8 @@ export const copy = {
 	upgrade: pair("升級前的準備", "Before upgrading"),
 	upgradePath: pair("README.md#升級前的準備", "README.en.md#before-upgrading"),
 	needs: pair(
-		`需要 Docker 與 Compose v2.24 以上。以下步驟會從原始碼建置並安裝 ${releaseTag}。`,
-		`Requires Docker with Compose v2.24 or newer. These steps build and install ${releaseTag} from source.`,
+		"需要 Git、Docker 與 Compose v2.24 以上。以下步驟會從 main 分支建置最新版，包含快速設定。v0.2.0 已支援 Google 聯絡人同步與 AI 每月額度，首次設定仍需手動輸入設定碼。",
+		"Requires Git, Docker and Compose v2.24 or newer. These steps build the latest source from main, including quick setup. The v0.2.0 release includes Google Contacts sync and monthly AI limits. Its setup screen requires manual entry of the code.",
 	),
 	steps: [
 		pair("下載專案", "Clone the repository"),
@@ -224,8 +224,22 @@ export const copy = {
 			"scripts/install.sh            # builds the image, keeps data in ~/my-network-data, listens on 127.0.0.1:8787",
 		),
 		pair(
-			"# 打開 http://127.0.0.1:8787，輸入安裝程式印出的一次性設定碼，設定通行密語",
-			"# open http://127.0.0.1:8787, enter the one-time setup code the installer printed, choose a passphrase",
+			"# 打開終端機顯示的私人設定連結，設定通行密語",
+			"# open the private setup link printed in the terminal and choose a passphrase",
+		),
+	],
+	setupTips: [
+		pair(
+			"打開私人連結後，只需輸入一次至少 10 個字元的通行密語。若連結無法開啟，請在安裝的電腦上打開預設網址 http://127.0.0.1:8787，手動輸入設定碼和通行密語。",
+			"Choose a passphrase of at least 10 characters. You only need to type it once. If the link fails, open the default address http://127.0.0.1:8787 on the host computer and enter the setup code manually along with your passphrase.",
+		),
+		pair(
+			"預設網址僅限本機使用，不會顯示 QR code。若已有手機可連線的 HTTPS 反向代理，第二步可改用 scripts/install.sh --setup-origin https://cards.example.net，換成自己的網址，再用手機掃描終端機的 QR code。此選項只改變顯示的網址，不會開放連線。",
+			"The default address works only on the host, so no QR code appears. If your phone can reach an existing HTTPS reverse proxy, use scripts/install.sh --setup-origin https://cards.example.net in step 2 with your own address. On your phone, scan the QR code in the terminal. This option changes only the displayed address. It does not change network access.",
+		),
+		pair(
+			"連結和 QR code 都含有一次性設定碼，請勿轉傳或分享截圖。重新整理頁面後，請重開連結或手動輸入設定碼。伺服器重新啟動後，請用最新的設定碼。",
+			"The link and QR code contain the one-time setup code. Keep both private, including screenshots. If you refresh the page, reopen the link or type the code. Use the latest code after a server restart.",
 		),
 	],
 	installer: pair(

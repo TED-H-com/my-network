@@ -11,7 +11,8 @@
 [English](README.en.md) · [專案網站](https://ted-h-com.github.io/my-network/) ·
 [最新發布版本 v0.2.0](https://github.com/TED-H-com/my-network/releases/tag/v0.2.0)
 
-v0.2.0 新增名片快手備份匯入、LINE 收圖、個人圖文選單、LIFF 登入、Google 聯絡人同步和 AI 每月額度。
+這份說明以 `main` 的最新原始碼為準。初次設定時，打開私人連結或用手機掃描設定 QR code，就能設定通行密語。
+v0.2.0 已推出名片快手備份匯入、LINE 收圖、個人圖文選單、LIFF 登入、Google 聯絡人同步和 AI 每月額度。
 第一次使用請看[安裝步驟](#三步驟開始使用)。已有資料請先看[升級前的準備](#升級前的準備)。
 
 <p>
@@ -72,22 +73,25 @@ test/         測試素材、整合測試輔助、Playwright 端到端測試
 
 ## 升級前的準備
 
-從 v0.1.0 升級至 v0.2.0 時，伺服器第一次啟動就會將資料庫從 `0001` 更新至 `0015`，尚未完成的名片辨識也可能繼續執行並產生費用。
+從 v0.1.0 升級至目前的 `main` 時，伺服器第一次啟動就會將資料庫從 `0001` 更新至 `0015`。v0.2.0 已使用 `0015`。
+尚未完成的名片辨識可能會繼續執行並產生費用。已設定通行密語的安裝沿用原本的密語。
 
 1. 先讓背景工作完成，暫停編輯。在「匯出與備份」下載含照片的 ZIP，確認沒有缺圖。ZIP 本身未加密，也不含登入密碼或主金鑰。
 2. 停止舊版伺服器，保留原本的程式版本、`.env` 和完整資料夾副本。若使用 Supabase，還要保留同一時間點的 Postgres 資料與 Storage 檔案。請妥善保管 `master.key` 或原本設定的 `MYNETWORK_MASTER_KEY`。
 3. 先在隔離的副本上試升級，避免連到正式資料庫、檔案儲存空間或外部服務。核對聯絡人數量、照片與草稿。正式升級時沿用原本的資料位置和主金鑰，確認舊服務已停止再啟動新版。
 
-若原本使用安裝程式從原始碼建置，請在原專案目錄確認沒有未儲存的 Git 變更，並確認 `.env` 中的 `MYNETWORK_DATA_PATH` 指向原資料夾。完成上述準備後執行下列指令。
+若原本使用安裝程式從原始碼建置，請確認原專案目錄沒有尚未提交的 Git 變更，而且 `.env` 中的 `MYNETWORK_DATA_PATH` 指向原資料夾。
+完成上述準備後，在原專案目錄取得並建置 `main` 最新的提交。請記下顯示的短版提交編號，方便日後核對。
 
 ```sh
-git fetch origin tag v0.2.0
-git switch --detach v0.2.0
+git fetch origin main && git switch --detach FETCH_HEAD
+git rev-parse --short HEAD
 docker compose up -d --build --wait my-network
 docker compose exec my-network mynetwork --version
 ```
 
-確認顯示 `0.2.0`，重新載入網頁，登入後再核對資料。若自行串接 HTTP API，請檢查[用戶端升級注意事項](docs/api.zh-TW.md)。
+目前 `main` 與 v0.2.0 發布版執行 `--version` 都會顯示 `0.2.0`。請重新載入網頁，登入後再核對資料。
+若自行串接 HTTP API，請檢查[用戶端升級注意事項](docs/api.zh-TW.md)。
 
 若要退回舊版，先停止新版，保留升級後的資料，另用升級前的完整副本啟動舊版。副本不含升級後的編輯。
 如要用 ZIP 搬到空白安裝，請看[還原說明](#資料放在哪裡)。
@@ -96,13 +100,25 @@ docker compose exec my-network mynetwork --version
 
 已有資料請先看[升級前的準備](#升級前的準備)。以下步驟適用於全新安裝。
 
-需要 Docker 與 Compose v2.24 以上。以下步驟採用預設的通行密語登入方式。
+需要 Git、Docker 與 Compose v2.24 以上。以下步驟會建置 `main` 的最新原始碼，採用預設的通行密語登入方式。
 
 ```sh
-git clone --branch v0.2.0 https://github.com/TED-H-com/my-network.git && cd my-network
+git clone --branch main https://github.com/TED-H-com/my-network.git && cd my-network
 scripts/install.sh            # 建置映像檔，資料放在 ~/my-network-data，只在 127.0.0.1:8787 提供服務
-# 打開 http://127.0.0.1:8787，輸入安裝程式印出的一次性設定碼，設定通行密語
+# 打開終端機顯示的私人設定連結，設定通行密語
 ```
+
+**在這台電腦設定。** 打開私人連結後，只要輸入一次至少 10 個字元的通行密語，就能完成設定並登入。
+若連結無法開啟，請到 `http://127.0.0.1:8787`，手動輸入終端機顯示的一次性設定碼和新通行密語。
+設定連結與 QR code 都含有設定碼，請勿轉傳或分享截圖。網頁讀取後會移除網址中的設定碼。
+若在完成前重新整理頁面，請重開連結或手動輸入設定碼。伺服器重新啟動後，請使用最新的設定碼。
+
+**用手機設定。** 預設的 `127.0.0.1` 只能在安裝的電腦上使用，不會顯示 QR code。
+若已設好手機可連線的 HTTPS 反向代理，第二步可改用 `scripts/install.sh --setup-origin https://cards.example.net`，
+把範例換成自己的網址（只含通訊協定、主機與選填的連接埠），再掃描終端機中的 QR code。
+`--setup-origin` 只改變這次顯示的連結與 QR code，不會開放連線或變更 `.env`。
+也可以用 `--bind` 指定主機在受信任內網的 IP 位址。這會對該網路開放服務，直接連線使用未加密的 HTTP。
+若指定 `0.0.0.0` 或 `::`，設定連結預設仍指向本機，請用 `--setup-origin` 指定手機可達的網址。
 
 `scripts/install.sh --help` 會列出選項。用 `--yes` 可略過建置確認。`--data` 指定的資料夾路徑不能含冒號或控制字元。
 用 `--bind` 指定 IPv4 或 IPv6 位址，用 `--port` 指定主機連接埠（1–65535）。初次安裝時可用 `--time-zone` 取代偵測到的主機時區。
@@ -111,9 +127,13 @@ scripts/install.sh            # 建置映像檔，資料放在 ~/my-network-data
 
 手動安裝時，請執行 `cp .env.example .env` 並建立資料夾。請讓 UID 1000 能寫入該資料夾，或選用有寫入權限的非 root 使用者，
 在 `.env` 中將 `MYNETWORK_CONTAINER_USER` 設為該使用者的 UID:GID。
-再執行 `docker compose up -d --build`。使用通行密語登入時，可用 `docker compose logs my-network` 查看設定碼。
+再執行 `docker compose up -d --build`。使用通行密語登入時，可用 `docker compose logs my-network` 查看最新設定碼。
+容器日誌只顯示設定碼。可手動輸入，或執行 `docker compose exec my-network mynetwork setup-link http://127.0.0.1:8787`，
+依提示輸入設定碼以產生私人連結。若改過位址或連接埠，請換成實際使用的網址。
 
-也可以使用 **GitHub Container Registry 的預建映像檔**（Linux amd64 和 arm64）。依上段準備好 `.env` 和資料夾後，在 `compose.yaml` 旁建立 `compose.override.yaml`，將映像檔固定在 `0.2.0`。`0.2` 標籤會隨後續的 0.2.x 版本更新。
+**選用 v0.2.0 發布版映像檔。** GitHub Container Registry 提供 Linux amd64 和 arm64 映像檔。
+這個版本仍須手動輸入容器日誌中的一次性設定碼，沒有私人設定連結、設定 QR code 或 `setup-link` 指令。
+若選用這個版本，請依上段準備好 `.env` 和資料夾，再於 `compose.yaml` 旁建立 `compose.override.yaml`。
 
 ```yaml
 services:
@@ -129,14 +149,14 @@ docker compose up -d --no-build --wait my-network
 docker compose logs my-network
 ```
 
-若直接使用 Node 22.18 以上版本，請先依上方的 `git clone` 指令取得 v0.2.0，再於專案目錄執行下列指令。
+**直接使用 Node 22.18 以上版本。** 請先依上方的 `git clone` 指令取得 `main`，略過 Docker 安裝步驟，在專案目錄執行下列指令。
 
 ```sh
 npm ci && npm run build
-node dist/cli/main.js serve --data-dir ~/my-network-data    # 需要設定通行密語時會印出設定碼
+node dist/cli/main.js serve --data-dir ~/my-network-data    # 初次設定時會印出私人連結和設定碼
 ```
 
-使用這套安裝時，請把 `mynetwork` 換成 `node dist/cli/main.js`，每個指令都加上 `--data-dir ~/my-network-data`，
+使用這套安裝時，請把 `mynetwork` 換成 `node dist/cli/main.js`，需要使用安裝資料的指令都加上 `--data-dir ~/my-network-data`，
 或在每個 shell 先執行一次 `export MYNETWORK_DATA_DIR="$HOME/my-network-data"`。
 例如，執行 `node dist/cli/main.js doctor --data-dir ~/my-network-data` 可檢查列印字型。
 請安裝 Noto Sans CJK（Debian / Ubuntu 為 `fonts-noto-cjk`），讓 PNG 和 PDF 正確顯示中文與日文。
@@ -187,6 +207,7 @@ Node 預設監聽 `127.0.0.1`。Compose 預設也只在主機的這個位址開�
 - **辨識。** 每次辨識會將名片正面與背面（若有）一起送給 Gemini、Claude、OpenAI 或相容 OpenAI 的伺服器。
   系統會請 AI 照原文抄錄繁體中文、簡體中文、英文與日文。伺服器會整理文字格式，並與本機解碼的 QR code（vCard、MECARD、網址、LINE、WeChat）核對，可補上缺漏或替換辨識結果並標示差異。
   vCard QR code 沒有提供完整顯示名稱時，草稿裡的中文、日文和韓文姓名會把姓氏放在前面。同一支電話的不同分機會分別保留。
+  若將數位名片 PNG 傳回來只靠 QR code 填寫草稿，且 vCard 僅在同一個 `FN` 欄位混寫中文和拉丁字母，沒有可分辨的個別姓名欄位，系統會保留原始 QR code 文字，姓名欄留空。確認名片前請手動分欄填寫。
   純文字 QR code 超過約 500 字時，仍可在名片上查看全文。本機填寫草稿與 AI 辨識（含比對）都會整段略過解碼文字，照片仍會送給 AI 服務。字數在去除空白前計算，vCard 與網址不受此限。
   每個身分都有統一編號欄位，未通過財政部公布的檢核規則時，仍會保留號碼並標為待確認。
   電話標示可快速選取，也可以把其他印刷文字加入名片備註。
@@ -905,12 +926,13 @@ curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8787/api/people?q=王"
 
 用 `mynetwork -v` 或 `mynetwork --version` 查版本。每個指令都可加 `-h` 或 `--help` 查看說明。
 使用 [Node 範例](#三步驟開始使用)時，請執行 `node dist/cli/main.js`，並在最後一層子指令（包括 `doctor`）加上
-`-d <dir>` 或 `--data-dir <dir>` 指定資料夾。若已匯出 `MYNETWORK_DATA_DIR` 即可省略。
+`-d <dir>` 或 `--data-dir <dir>` 指定資料夾。若已匯出 `MYNETWORK_DATA_DIR` 即可省略。`setup-link` 不接受資料夾參數。
 要在執行中的容器內診斷，請用 `docker compose exec my-network mynetwork doctor`。還原 SQLite 時，請依照[停機與重新啟動步驟](#資料放在哪裡)。
 
 | 接在 `mynetwork` 後的指令 | 選項與行為 |
 |---|---|
 | `serve` | `-H` / `--host <host>` 指定位址，`-p` / `--port <port>` 指定連接埠（0–65535）。在 Docker 之外設為 0 可自動選用空閒連接埠。 |
+| `setup-link <origin>` | 從標準輸入讀取目前的設定碼，在本機產生私人連結。非本機回送位址另附設定 QR code。這個指令不會核發或驗證設定碼。 |
 | `setup [--passphrase-stdin]` | 在主機設定第一組本機通行密語。加上選項可從標準輸入讀取一行。 |
 | `passphrase reset [--yes]` | 移除通行密語、登出所有裝置並顯示新設定碼。API 權杖須另行撤銷。 |
 | `token create <name>`、`mcp` | 建立權杖與本機 stdio 都可用 `--scope read`（預設）或 `--scope write`。 |

@@ -26,6 +26,39 @@ test.afterAll(async () => {
 });
 
 for (const language of ["zh-TW", "en"]) {
+	test(`${language} install deep link shows main setup and distinguishes the published release`, async ({
+		page,
+	}) => {
+		const zh = language === "zh-TW";
+		await page.goto(`${server.url}?lang=${language}#install`);
+		await expect(page.locator("html")).toHaveAttribute("lang", language);
+		const install = page.locator("#install");
+		await expect(install.locator("h2")).toBeInViewport({ ratio: 1 });
+		const steps = install.locator(".snippet code");
+		await expect(steps).toHaveCount(3);
+		await expect(steps.first()).toBeInViewport({ ratio: 1 });
+		await expect(steps.first()).toHaveText(
+			"git clone --branch main https://github.com/TED-H-com/my-network.git && cd my-network",
+		);
+		await expect(steps.nth(1)).toContainText("scripts/install.sh");
+		await expect(steps.last()).toContainText(zh ? "私人設定連結" : "private setup link");
+		const tips = install.locator(".notes");
+		await expect(tips).toContainText(zh ? "手機掃描" : "scan the QR code");
+		await expect(tips).toContainText("--setup-origin https://cards.example.net");
+		await expect(tips).toContainText(zh ? "手動輸入設定碼" : "enter the setup code manually");
+		await expect(tips).toContainText(zh ? "一次性設定碼" : "one-time setup code");
+		await expect(install).toContainText(
+			zh
+				? "v0.2.0 已支援 Google 聯絡人同步與 AI 每月額度"
+				: "v0.2.0 release includes Google Contacts sync and monthly AI limits",
+		);
+		await expect(page.locator('#home a[href*="/releases/tag/"]')).toHaveAttribute(
+			"href",
+			"https://github.com/TED-H-com/my-network/releases/tag/v0.2.0",
+		);
+		await expectNoHorizontalOverflow(page);
+	});
+
 	test(`${language} designer deep link opens at the card controls`, async ({ page }) => {
 		await page.goto(`${server.url}?lang=${language}#designer`);
 		await expect(page.locator("html")).toHaveAttribute("lang", language);

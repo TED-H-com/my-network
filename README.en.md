@@ -13,8 +13,9 @@ can import without mangling the Chinese address.
 [繁體中文](README.md) · [Project site](https://ted-h-com.github.io/my-network/) ·
 [Latest release v0.2.0](https://github.com/TED-H-com/my-network/releases/tag/v0.2.0)
 
-v0.2.0 adds 名片快手 backup import, LINE photo intake, personal rich menus, LIFF sign-in,
-Google Contacts sync and monthly AI limits. See the [quickstart](#quickstart) for a new installation.
+This guide covers the latest source on `main`. On first use, open a private link or scan a setup QR code
+to choose a passphrase. The v0.2.0 release introduced 名片快手 backup import, LINE photo intake, personal rich
+menus, LIFF sign-in, Google Contacts sync and monthly AI limits. See the [quickstart](#quickstart) for a new installation.
 If you already have data, read [Before upgrading](#before-upgrading) first.
 
 <p>
@@ -77,8 +78,9 @@ test/         fixtures, integration helpers, Playwright end-to-end tests
 
 ## Before upgrading
 
-When upgrading from v0.1.0 to v0.2.0, the server migrates the database from `0001` to `0015` on first startup.
-Pending card readings can resume and incur charges.
+When upgrading from v0.1.0 to the current `main`, the server migrates the database from `0001` to `0015`
+on first startup. v0.2.0 already uses `0015`. Pending card readings can resume and incur charges.
+If you already have a passphrase, keep using it.
 
 1. Let background work finish and pause edits. In **Export & backup**, download a ZIP with photos
    and check for missing pictures. The archive is unencrypted and excludes sign-in secrets and the master key.
@@ -91,16 +93,18 @@ Pending card readings can resume and incur charges.
 
 If you used the installer to build from source, check that the original checkout has no uncommitted
 changes and that `MYNETWORK_DATA_PATH` in `.env` points to the original data directory. After the
-steps above, run these commands in that checkout.
+steps above, run these commands in that checkout to build the latest commit on `main`. Record the
+short commit ID so you can identify the build later.
 
 ```sh
-git fetch origin tag v0.2.0
-git switch --detach v0.2.0
+git fetch origin main && git switch --detach FETCH_HEAD
+git rev-parse --short HEAD
 docker compose up -d --build --wait my-network
 docker compose exec my-network mynetwork --version
 ```
 
-Check for `0.2.0`, reload the web app, sign in and check your data again.
+Both the current `main` and the v0.2.0 release report `0.2.0` for `--version`.
+Reload the web app, sign in and check your data again.
 If you maintain an HTTP API client, review the [client upgrade notes](docs/api.md).
 
 To roll back, stop the new server, preserve the upgraded data and start the old version on a separate
@@ -111,13 +115,30 @@ installation, see [Where your data lives](#where-your-data-lives).
 
 Already have data? Read [Before upgrading](#before-upgrading) first. These steps are for a fresh installation.
 
-Needs Docker with Compose v2.24 or newer. These steps use the default passphrase sign-in.
+You need Git and Docker with Compose v2.24 or newer. These steps build the latest source on `main`
+and use the default passphrase sign-in.
 
 ```sh
-git clone --branch v0.2.0 https://github.com/TED-H-com/my-network.git && cd my-network
+git clone --branch main https://github.com/TED-H-com/my-network.git && cd my-network
 scripts/install.sh            # builds the image, keeps data in ~/my-network-data, listens on 127.0.0.1:8787
-# open http://127.0.0.1:8787, enter the one-time setup code the installer printed, choose a passphrase
+# open the private setup link printed in the terminal and choose a passphrase
 ```
+
+**On this computer.** Open the private link and enter a passphrase of at least 10 characters once
+to finish setup and sign in. If you cannot open the link, visit `http://127.0.0.1:8787` and enter
+the terminal’s one-time code and your new passphrase manually. The link and QR code both contain the
+setup code. Keep them private, including in screenshots. The app removes the code from the address bar
+after reading it. If you reload before finishing, reopen the link or enter the code manually.
+After a server restart, use the latest code.
+
+**On a phone.** The default `127.0.0.1` address works only on the host computer and produces no QR code.
+If your phone can already reach the app through a trusted HTTPS reverse proxy, use
+`scripts/install.sh --setup-origin https://cards.example.net` in the second step. Substitute your own
+origin (scheme, host and optional port), then scan the terminal QR code. This option changes only the
+link and QR code printed for this run. It leaves network access and `.env` unchanged.
+Alternatively, `--bind` with the host’s specific LAN IP exposes the service on that network.
+Direct connections use unencrypted HTTP. Use only a trusted network. With a wildcard bind
+(`0.0.0.0` or `::`), the link defaults to loopback. Use `--setup-origin` for an address your phone can reach.
 
 Run `scripts/install.sh --help` for options. Use `--yes` to skip the build prompt. The data path
 (`--data`) cannot contain colons or control characters. Use `--bind` for an IPv4 or IPv6 address and
@@ -128,11 +149,15 @@ rejects `--time-zone`. Edit `MYNETWORK_TIME_ZONE` in `.env` and recreate the con
 
 To install manually, run `cp .env.example .env` and create the data folder. Give UID 1000 write access
 or set `MYNETWORK_CONTAINER_USER` in `.env` to a non-root UID:GID that can write to the folder.
-Run `docker compose up -d --build`. For passphrase sign-in, read the setup code with `docker compose logs my-network`.
+Run `docker compose up -d --build`. For passphrase sign-in, read the latest setup code with
+`docker compose logs my-network`. The container logs show only the code. Enter it manually or run
+`docker compose exec my-network mynetwork setup-link http://127.0.0.1:8787` and enter the code
+at the prompt to generate a private link. Substitute your actual address and port if different.
 
-You can also use the **prebuilt GitHub Container Registry image** for Linux amd64 and arm64.
-Prepare the `.env` and data directory as above, then create `compose.override.yaml` next to
-`compose.yaml` to pin the image to `0.2.0`. The `0.2` tag tracks subsequent 0.2.x releases.
+**Optional v0.2.0 release image.** GitHub Container Registry provides images for Linux amd64 and arm64.
+That release uses manual entry of the one-time code from the container logs. It predates private setup
+links, setup QR codes and the `setup-link` command. To use that release, prepare `.env` and the data
+directory as above, then create `compose.override.yaml` next to `compose.yaml`.
 
 ```yaml
 services:
@@ -148,16 +173,16 @@ docker compose up -d --no-build --wait my-network
 docker compose logs my-network
 ```
 
-For a Node installation (22.18 or newer), use the `git clone` command above to get v0.2.0,
-then run these commands in the project directory.
+**Node 22.18 or newer.** Use the `git clone` command above to get `main`, skip the Docker steps
+and run these commands in the project directory.
 
 ```sh
 npm ci && npm run build
-node dist/cli/main.js serve --data-dir ~/my-network-data    # prints a code if passphrase setup is required
+node dist/cli/main.js serve --data-dir ~/my-network-data    # prints a private link and code for first-time setup
 ```
 
 For this installation, replace `mynetwork` with `node dist/cli/main.js` and add `--data-dir ~/my-network-data`
-to every command, or run `export MYNETWORK_DATA_DIR="$HOME/my-network-data"` once per shell.
+to commands that use installation data, or run `export MYNETWORK_DATA_DIR="$HOME/my-network-data"` once per shell.
 For example, `node dist/cli/main.js doctor --data-dir ~/my-network-data` checks for printing fonts.
 Install Noto Sans CJK (`fonts-noto-cjk` on Debian or Ubuntu) for Chinese and Japanese in PNGs and PDFs.
 
@@ -220,6 +245,9 @@ and shows the saved values. Review them, then choose **Apply mine over these** o
   as printed. The server normalizes the text and checks it against locally decoded QR codes (vCard, MECARD,
   URL, LINE, WeChat). It can fill gaps or replace a reading and flag the discrepancy. When a vCard QR code has no formatted name, the draft puts
   Chinese, Japanese and Korean family names first. It keeps distinct extensions on the same phone number.
+  If you upload a digital card PNG back into the app and rely only on the QR code, a single vCard
+  `FN` combining Chinese and Latin text without separate name fields can leave both name fields blank.
+  The original QR text is available on the card. Enter the names separately before confirming.
   If a plain-text QR code has more than about 500 characters, you can still see it on the card.
   The app omits its entire decoded text from local draft filling and AI readings, including comparisons.
   The photos still go to the provider. The limit applies before trimming and excludes vCards and URLs.
@@ -1140,13 +1168,15 @@ The tool opens no Review question. In **Review**, choose **Scan all contacts for
 
 Run `mynetwork -v` or `mynetwork --version` for the version. Use `-h` or `--help` on any command.
 For the [Node example](#quickstart), use `node dist/cli/main.js` and put `-d <dir>` or `--data-dir <dir>` on the final
-subcommand, including `doctor`, unless you exported `MYNETWORK_DATA_DIR`. For diagnostics in a running
+subcommand, including `doctor`, unless you exported `MYNETWORK_DATA_DIR`. The `setup-link` command
+does not accept a data directory. For diagnostics in a running
 container, use `docker compose exec my-network mynetwork doctor`. For SQLite restore, follow the
 [stop and restart steps](#where-your-data-lives).
 
 | After `mynetwork` | Options and behavior |
 |---|---|
 | `serve` | `-H` / `--host <host>`, `-p` / `--port <port>` (0–65535). Outside Docker, 0 selects a free port. |
+| `setup-link <origin>` | Read the current code from standard input and generate a private link locally. Non-loopback origins also get a setup QR code. The command does not issue or verify codes. |
 | `setup [--passphrase-stdin]` | Set the first local passphrase on the host. The flag reads one line from standard input. |
 | `passphrase reset [--yes]` | Remove the passphrase, sign out all devices and print a fresh setup code. Revoke API tokens separately. |
 | `token create <name>`, `mcp` | Token creation and local stdio both accept `--scope read` (default) or `--scope write`. |

@@ -63,7 +63,12 @@ for (const language of UI_LANGUAGES) {
 
 	it(`links to the same release and uses the install steps and HTTP reference from ${file}`, () => {
 		expect(readme).toContain(`[${copy.release[language]}](${repo}/releases/tag/${releaseTag})`);
-		expect(copy.commands[0]?.[language]).toContain(`--branch ${releaseTag} `);
+		expect(copy.commands[0]?.[language]).toBe(
+			`git clone --branch main ${repo}.git && cd my-network`,
+		);
+		expect(copy.commands[2]?.[language]).toContain(
+			language === "en" ? "private setup link" : "私人設定連結",
+		);
 		expect(readme).toContain(copy.commands.map((line) => line[language]).join("\n"));
 		expect(readme).toContain(`](docs/${copy.apiFile[language]})`);
 	});

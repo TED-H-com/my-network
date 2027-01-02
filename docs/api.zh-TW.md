@@ -2,7 +2,9 @@
 
 [English](api.md)
 
-**從 v0.1.0 升級至 v0.2.0 的用戶端注意事項**
+本手冊適用於目前的 `main` 分支。`main` 與 v0.2.0 發布版映像檔的初次設定方式不同，請參閱[安裝步驟](../README.md#三步驟開始使用)。
+
+**從 v0.1.0 升級的用戶端注意事項**
 
 編輯[標籤](#標籤)或更新偏好設定、AI 連線、人臉門檻等[設定](#設定)時，請在 `base` 傳入原值。省略 `base` 會收到 400。
 若收到 409 衝突，請先比對目前儲存的值和草稿再重試。預覽或重設[名片草稿](#名片)時，請附上當時畫面的 `cardBase`。確認時請傳入預覽回傳的版本。
@@ -83,6 +85,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 **請求**
 
 - `GET /api/session`、設定及登入都會回傳 `authenticated`、`setupRequired`、`loginMethod`、`passphraseMinLength`、`via` 和 `scope`。
+- `main` 的私人設定連結與終端機設定 QR code 使用 `/setup#code=XXXX-XXXX-XXXX`。開啟頁面時，網址片段只留在瀏覽器中。網頁會從網址列移除設定碼，等你提交通行密語時，再將設定碼放入 `POST /api/setup` 的 JSON 本文。請妥善保管連結與設定碼。重新整理後，請重開連結或手動輸入設定碼。伺服器重新啟動後，舊碼即失效。
 - 初次設定傳 `{code, passphrase}`（`code` 去除頭尾空白後為 1–64 個 Unicode 碼位）。登入傳 `{passphrase, email?}`。使用 Supabase 時，請填 `email`（去除頭尾空白後最多 320 個碼位），並把密碼填入 `passphrase`。
 - 兩者成功時都會設定工作階段 Cookie。只有未附 `Authorization` 標頭時，伺服器才會另發經簽署的裝置 Cookie，讓這個瀏覽器有獨立的登入失敗次數上限。
 - 變更通行密語傳 `{current, next}`（204）。各密碼或通行密語欄位限 1–2,000 個 Unicode 碼位，空白也計入。本機新通行密語經 NFKC 正規化後須至少 10 個字元，且以 UTF-8 編碼後不得超過 1,024 位元組。
@@ -210,6 +213,7 @@ Google 衝突問題會比對預計寫入的內容（`mine`）與 `google`。兩�
 - JSON 格式錯誤、欄位不明或重複、草稿或座標無效、缺少必要的搭配欄位，都會回傳 400 `bad_request` 並指出欄位名稱。提供背面輪廓時須附上 `back`。
 - 附上草稿時，新名片尚未連結聯絡人，狀態為 `status: "draft"`、`hasImportDraft: true`、`draftSource: "import"`、`extractionStatus: "not_requested"`。系統會在本機處理照片並保留提供的欄位資料，處理完成後為 `ready`。可對照條碼內容與草稿。修改草稿後來源改為 `owner`，重設時若省略 `to`，就會還原為匯入時提供的欄位資料。
 - 擁有者登入並對這張名片呼叫 `reprocess` 前，系統不會將這張名片送給 AI 辨識，修改照片和 `read-waiting` 都不會觸發 AI 辨識。首次要求辨識時使用權杖會收到 403。首次辨識即使設定 `replaceDraft: true` 也會保留草稿。之後修改照片可能會再次觸發辨識。確認名片後，另行要求查詢公開背景或建議標籤時，即使名片未經 AI 辨識，也可能傳送已儲存的聯絡人與身分資料。
+- 只靠 QR 碼填寫草稿時，若 vCard 的單一 `FN` 混用多種文字，伺服器不會猜測如何拆成原文與拉丁字母姓名。重新上傳數位名片 PNG 時也可能遇到這種情況。若沒有可分辨的個別姓名，請核對 `codes[].text`，在確認前補齊草稿中的姓名。
 - 每個純文字 QR 碼（`kind: "text"`）上限為 500 個 UTF-16 碼元，整理空白前計算。超過上限時，本機填寫草稿及每次送交 AI 辨識時都會略過整段文字，包括稍後才完成的辨識和重新比對。名片照片仍照常傳送，不會增加呼叫次數。此限制不適用於 vCard 或網址。
 - 名片詳情的 `codes[].text` 保留完整原文。結構化 QR 碼超過辨識上限時，本機填寫草稿及傳送解碼資料給 AI 時都會略過整個碼。若合併原本合格的 QR 碼才會超限，結果只略過該碼，仍可使用辨識結果和其他 QR 碼。
 - `extraction.omittedQrCodes` 的 `codeId` 對應 `codes[].id`。辨識尚未完成、略過或失敗時，本機核對結果列在名片最外層的 `omittedQrCodes`。重拍後仍可能保留上次辨識結果，請以目前的 QR 碼識別碼比對。比對完成後則列在 `items[].omittedQrCodes`。純文字的格式為 `{codeId, reason: "text_too_long", limit: 500}`，結構化資料為 `{codeId, reason: "field_too_long", field, limit}`。

@@ -191,6 +191,11 @@ export function Reference(props: Locale) {
 							/>
 						))}
 					</div>
+					<ul className="notes">
+						{c.setupTips.map((tip) => (
+							<li key={tip.en}>{t(tip)}</li>
+						))}
+					</ul>
 					<p className="mt-5 text-ink-secondary">
 						{t(c.installer)}{" "}
 						<a className="text-brand-700 underline" href={`${repo}/blob/main/${t(c.cliPath)}`}>
