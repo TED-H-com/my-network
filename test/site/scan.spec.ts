@@ -55,7 +55,29 @@ test("web app reloads offline and scans English, Chinese and vCard without any u
 		await page.getByRole("button", { name: "儲存聯絡人" }).click();
 		await expect(page.getByText(/Jamie Chen/).first()).toBeVisible();
 		await page.reload();
-		await expect(page.getByText(/Jamie Chen/).first()).toBeVisible();
+		const saved = page.getByRole("button", { name: /Jamie Chen/ });
+		await expect(saved).toBeVisible();
+		const backup = page.waitForEvent("download");
+		await page.getByRole("button", { name: "備份", exact: true }).click();
+		const path = await (await backup).path();
+		await saved.click();
+		page.once("dialog", (d) => d.accept());
+		await page.getByRole("button", { name: "刪除聯絡人", exact: true }).click();
+		await expect(saved).toHaveCount(0);
+		page.once("dialog", (d) => d.accept());
+		await page.locator("#local-restore").setInputFiles(path);
+		await saved.click();
+		await page.getByText("名片照片", { exact: true }).click();
+		for (const name of ["名片正面", "名片背面"]) {
+			const image = page.getByRole("img", { name, exact: true });
+			await expect(image).toBeVisible();
+			await expect
+				.poll(() =>
+					image.evaluate((img) => (img as unknown as { naturalWidth: number }).naturalWidth),
+				)
+				.toBeGreaterThan(0);
+		}
+		await page.reload();
 		await photo.setInputFiles({
 			name: "qr.png",
 			mimeType: "image/png",

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { bytesToBase64 } from "../../../src/shared/encoding.ts";
 import { AppError, badRequest } from "../../../src/shared/errors.ts";
-import { contactSchema, type LocalContact, roleSchema } from "./contacts.ts";
+import { contactSchema, type LocalContact, type LocalRole, roleSchema } from "./contacts.ts";
 
 const table = "contacts";
 function open() {
@@ -42,49 +42,106 @@ async function transaction<T>(
 	}
 }
 
+type ImageData = Blob | ArrayBuffer | null;
+type StoredRole = Omit<LocalRole, "photo" | "back"> & { photo: ImageData; back: ImageData };
+type Stored = Omit<LocalContact, "roles"> & { roles: StoredRole[] };
+
+function fromStorage(contact: Stored): LocalContact {
+	const image = (data: ImageData) =>
+		data instanceof ArrayBuffer ? new Blob([data], { type: "image/jpeg" }) : data;
+	return {
+		...contact,
+		roles: contact.roles.map((role) => ({
+			...role,
+			photo: image(role.photo),
+			back: image(role.back),
+		})),
+	};
+}
+
+// Some WebKit profiles accept IndexedDB records but fail at commit for Blobs.
+// Retry only those storage errors, in a fresh transaction with the same IDs
+// and revision checks. Prepare bytes first so the transaction cannot go idle.
+let useBytes = false;
+async function saveImages<T>(contacts: LocalContact[], commit: (rows: Stored[]) => Promise<T>) {
+	if (!contacts.some((p) => p.roles.some((r) => r.photo || r.back))) return commit(contacts);
+	if (!useBytes) {
+		try {
+			return await commit(contacts);
+		} catch (error) {
+			if (
+				!(error instanceof DOMException) ||
+				!["UnknownError", "DataCloneError"].includes(error.name)
+			)
+				throw error;
+		}
+	}
+	const rows: Stored[] = [];
+	for (const contact of contacts) {
+		const roles: StoredRole[] = [];
+		for (const role of contact.roles)
+			roles.push({
+				...role,
+				photo: (await role.photo?.arrayBuffer()) ?? null,
+				back: (await role.back?.arrayBuffer()) ?? null,
+			});
+		rows.push({ ...contact, roles });
+	}
+	const result = await commit(rows);
+	useBytes = true;
+	return result;
+}
+
 export function listContacts() {
 	return transaction<LocalContact[]>("readonly", [], (store, done) => {
 		const request = store.getAll();
-		request.onsuccess = () =>
+		request.onsuccess = () => {
+			const rows: Stored[] = request.result;
 			done(
-				request.result.sort(
-					(a: LocalContact, b: LocalContact) =>
-						Number(b.isSelf) - Number(a.isSelf) || b.updated.localeCompare(a.updated),
-				),
+				rows
+					.map(fromStorage)
+					.sort(
+						(a, b) => Number(b.isSelf) - Number(a.isSelf) || b.updated.localeCompare(a.updated),
+					),
 			);
+		};
 	});
 }
 
 export function changeContact(contact: LocalContact, action: "create" | "update" | "delete") {
 	const next = { ...contact, revision: crypto.randomUUID(), updated: new Date().toISOString() };
-	return transaction("readwrite", next, (store) => {
-		if (action === "create") {
-			store.add(next);
-			return;
-		}
-		const current = store.get(contact.id);
-		current.onsuccess = () => {
-			if (current.result?.revision !== contact.revision) store.transaction.abort();
-			else if (action === "delete") store.delete(contact.id);
-			else store.put(next);
-		};
-	});
+	return saveImages(action === "delete" ? [] : [next], ([stored]) =>
+		transaction("readwrite", next, (store) => {
+			if (action === "create") {
+				store.add(stored);
+				return;
+			}
+			const current = store.get(contact.id);
+			current.onsuccess = () => {
+				if (current.result?.revision !== contact.revision) store.transaction.abort();
+				else if (action === "delete") store.delete(contact.id);
+				else store.put(stored);
+			};
+		}),
+	);
 }
 
 export function restoreContacts(contacts: LocalContact[]) {
-	return transaction("readwrite", 0, (store, done) => {
-		const request = store.getAllKeys();
-		request.onsuccess = () => {
-			const existing = new Set(request.result);
-			let added = 0;
-			for (const contact of contacts) {
-				if (existing.has(contact.id)) continue;
-				store.add(contact);
-				added++;
-			}
-			done(added);
-		};
-	});
+	return saveImages(contacts, (rows) =>
+		transaction("readwrite", 0, (store, done) => {
+			const request = store.getAllKeys();
+			request.onsuccess = () => {
+				const existing = new Set(request.result);
+				let added = 0;
+				for (const contact of rows) {
+					if (existing.has(contact.id)) continue;
+					store.add(contact);
+					added++;
+				}
+				done(added);
+			};
+		}),
+	);
 }
 
 // One record at a time prevents a large collection of photos from becoming a single
